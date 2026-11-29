@@ -141,8 +141,123 @@
 
   const STOCK={
     rows:[],loading:false,err:null,q:'',sector:'all',preset:'all',
-    sort:'vol',dir:-1,bench:'SPYUSDT',snapT:0,liveAt:0,timer:null,dynamicSet:new Set()
+    sort:'vol',dir:-1,bench:'SPYUSDT',snapT:0,liveAt:0,timer:null,dynamicSet:new Set(),
+    gexSym:'NVDAUSDT',gexOpen:true
   };
+
+  /* ---------- 全局期权 GEX / CallWall / PutWall / HVL 状态中心（股票+加密共用，支持 Deribit 浏览器直连刷新） ---------- */
+  const GEX={map:new Map(),list:[],updatedAt:0,source:'',loading:null,liveBusy:false};
+  const GEX_ALIAS={NVDLUSDT:'NVDAUSDT',TSLLUSDT:'TSLAUSDT',MUUUSDT:'MUUSDT',AMDLUSDT:'AMDUSDT',MSTUUSDT:'MSTRUSDT',MVLLUSDT:'MRVLUSDT'};
+
+  async function gexLoadQuiet(force){
+    if(!force&&GEX.list.length)return GEX;
+    if(GEX.loading)return GEX.loading;
+    GEX.loading=(async()=>{
+      try{
+        const r=await fetch('gex-snapshot.json?t='+Math.floor(Date.now()/300000));
+        if(!r.ok)return GEX;
+        const d=await r.json();
+        if(d&&Array.isArray(d.symbols)){
+          GEX.map.clear();
+          for(const s of d.symbols)if(s?.sym)GEX.map.set(s.sym,s);
+          GEX.list=d.symbols;
+          GEX.updatedAt=d.updatedAt||Date.now();
+          GEX.source=d.source||'';
+        }
+      }catch(e){}
+      finally{GEX.loading=null}
+      return GEX;
+    })();
+    return GEX.loading;
+  }
+
+  function gexOf(sym){
+    const s=String(sym||'').toUpperCase();
+    const direct=GEX.map.get(s);
+    if(direct)return direct;
+    const al=GEX_ALIAS[s];
+    if(al&&GEX.map.get(al))return {...GEX.map.get(al),aliasOf:al};
+    return null;
+  }
+
+  /* 浏览器直连 Deribit CORS 实时刷新 BTC/ETH/SOL 期权 GEX（沿用轻量 BS Gamma 与零点翻转） */
+  function _bsGammaDelta(spot,k,tYrs,iv,isCall){
+    if(!(spot>0&&k>0&&tYrs>0&&iv>0))return [0,0];
+    const ivc=Math.max(0.05,Math.min(4.0,iv)),tEff=Math.max(1/365,tYrs),sq=Math.sqrt(tEff);
+    const d1=(Math.log(spot/k)+(0.042+0.5*ivc*ivc)*tEff)/(ivc*sq);
+    const pdf=Math.exp(-0.5*d1*d1)/Math.sqrt(2*Math.PI);
+    const a=Math.abs(d1),t=1/(1+0.2316419*a);
+    const cdf1=1-pdf*t*(0.31938153+t*(-0.356563782+t*(1.781477937+t*(-1.821255978+t*1.330274429))));
+    const cdf=d1>=0?cdf1:(1-cdf1);
+    return [pdf/(spot*ivc*sq),isCall?cdf:(cdf-1)];
+  }
+  async function gexRefreshCryptoLive(){
+    if(GEX.liveBusy)return;
+    GEX.liveBusy=true;
+    try{
+      await gexLoadQuiet(false);
+      const nowMs=Date.now();
+      const mons={JAN:0,FEB:1,MAR:2,APR:3,MAY:4,JUN:5,JUL:6,AUG:7,SEP:8,OCT:9,NOV:10,DEC:11};
+      const [bR,eR,uR]=await Promise.all([
+        fetch('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option').then(r=>r.json()).catch(()=>null),
+        fetch('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=ETH&kind=option').then(r=>r.json()).catch(()=>null),
+        fetch('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=USDC&kind=option').then(r=>r.json()).catch(()=>null)
+      ]);
+      const specs=[
+        [bR?.result,'BTC','BTCUSDT'],
+        [eR?.result,'ETH','ETHUSDT'],
+        [uR?.result,'SOL_USDC','SOLUSDT']
+      ];
+      let upd=0;
+      for(const [arr,pfx,sym] of specs){
+        if(!Array.isArray(arr))continue;
+        const rows=arr.filter(x=>x.instrument_name?.startsWith(pfx+'-')&&x.open_interest>0);
+        if(!rows.length)continue;
+        const spot=+(rows[0].underlying_price||0);
+        if(!(spot>0))continue;
+        const cs=[],sMap=new Map(),eMap=new Map();
+        for(const r of rows){
+          const ps=r.instrument_name.split('-');if(ps.length<4)continue;
+          const er=ps[ps.length-3],k=+ps[ps.length-2],cp=ps[ps.length-1];
+          const day=parseInt(er.slice(0,-5),10),mon=mons[er.slice(-5,-2).toUpperCase()],yr=2000+parseInt(er.slice(-2),10);
+          if(!isFinite(k)||mon==null)continue;
+          const expMs=Date.UTC(yr,mon,day,8,0,0),tYrs=Math.max(0.25,(expMs-nowMs)/86400000)/365;
+          if(tYrs>0.35)continue;
+          const expStr=new Date(expMs).toISOString().slice(0,10);
+          const oi=+r.open_interest,iv=(+r.mark_iv||55)/100,isCall=(cp==='C');
+          const [gam]=_bsGammaDelta(spot,k,tYrs,iv,isCall);
+          const gex=oi*gam*spot*spot*0.01,sg=isCall?gex:-gex;
+          cs.push({exp:expStr,tYrs,k,isCall,oi,iv});
+          const cur=sMap.get(k)||[0,0,0,0,0];
+          if(isCall){cur[0]+=oi;cur[2]+=sg;cur[3]+=gex}else{cur[1]+=oi;cur[2]+=sg;cur[4]+=gex}
+          sMap.set(k,cur);
+          const em=eMap.get(expStr)||{c:0,p:0};if(isCall)em.c+=oi;else em.p+=oi;eMap.set(expStr,em);
+        }
+        if(!sMap.size)continue;
+        const ks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.65);
+        const cwKs=ks.filter(k=>k>=spot*0.98),pwKs=ks.filter(k=>k<=spot*1.02);
+        const cw=(cwKs.length?cwKs:ks).reduce((a,b)=>(sMap.get(b)[3]*1e-6+sMap.get(b)[0]*1e-3)>(sMap.get(a)[3]*1e-6+sMap.get(a)[0]*1e-3)?b:a);
+        const pw=(pwKs.length?pwKs:ks).reduce((a,b)=>(sMap.get(b)[4]*1e-6+sMap.get(b)[1]*1e-3)>(sMap.get(a)[4]*1e-6+sMap.get(a)[1]*1e-3)?b:a);
+        let netGex=0,totC=0,totP=0;for(const v of sMap.values()){totC+=v[0];totP+=v[1];netGex+=v[2]}
+        const act=cs.sort((a,b)=>b.oi-a.oi).slice(0,320);
+        const gv=[];for(let gi=0;gi<31;gi++){const st=spot*0.65+(spot*0.70)*gi/30;let gs=0;for(const c of act){const [g]=_bsGammaDelta(st,c.k,c.tYrs,c.iv,c.isCall);gs+=(c.isCall?1:-1)*c.oi*g*st*st*0.01}gv.push([st,gs])}
+        let hvl=null,bd=1e18;for(let gi=0;gi<gv.length-1;gi++){const [s1,g1]=gv[gi],[s2,g2]=gv[gi+1];if((g1<=0&&g2>=0)||(g1>=0&&g2<=0)){const dn=Math.abs(g1)+Math.abs(g2);const sx=dn>0?s1+(s2-s1)*Math.abs(g1)/dn:(s1+s2)/2;if(Math.abs(sx-spot)<bd){bd=Math.abs(sx-spot);hvl=sx}}}
+        const prev=GEX.map.get(sym)||{};
+        const sks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.55).sort((a,b)=>a-b);
+        const nextObj={
+          ...prev,sym,src:'Deribit实时',spot:+spot.toFixed(4),netGex:+(netGex/1e6).toFixed(2),
+          cw,pw,hvl:hvl?+hvl.toFixed(4):null,pcr:+(totP/Math.max(1,totC)).toFixed(2),
+          strikes:sks.slice(0,34).map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)])
+        };
+        GEX.map.set(sym,nextObj);upd++;
+      }
+      GEX.list=[...GEX.map.values()].sort((a,b)=>Math.abs(b.netGex)-Math.abs(a.netGex));
+      if(upd>0){GEX.updatedAt=nowMs;toast(`已实时刷新 ${upd} 个加密期权 GEX / HVL 墙数据 (Deribit)`)}
+    }catch(e){}
+    finally{GEX.liveBusy=false;stockRender()}
+  }
+
+  root.GexState={get raw(){return GEX},loadQuiet:gexLoadQuiet,of:gexOf,refreshCryptoLive:gexRefreshCryptoLive};
 
   function isTradFiSymbol(sym){
     const s=String(sym||'').toUpperCase();
@@ -214,11 +329,12 @@
     STOCK.loading=true;
     if(!STOCK.rows.length)stockRender();
     try{
-      /* 1. 先读 cap-snapshot.json 获取全部 245 个标的的 OI 基准，同时并发拉实时 24h 行情与实时标记价/费率/基差 */
+      /* 1. 先读 cap-snapshot.json 与 gex-snapshot.json 获取全部标的 OI 与期权 GEX 基准，同时并发拉实时 24h 行情与标记价/费率/基差 */
       const [snapRes,tickArr,premArr]=await Promise.all([
         fetch('cap-snapshot.json').then(r=>r.ok?r.json():null).catch(()=>null),
         jget(API+'/fapi/v1/ticker/24hr',25000).catch(()=>null),
-        jget(API+'/fapi/v1/premiumIndex',25000).catch(()=>null)
+        jget(API+'/fapi/v1/premiumIndex',25000).catch(()=>null),
+        gexLoadQuiet(false)
       ]);
       const snapMap=new Map();
       if(snapRes&&Array.isArray(snapRes.coins)){
@@ -393,6 +509,12 @@
     const rowsHtml=shown.map((r,i)=>{
       const basisCls=r.basis==null?'':(Math.abs(r.basis)>=0.15?(r.basis>0?'up':'down'):'mut');
       const frCls=r.fr==null?'':(r.fr>=0.0002?'up':(r.fr<=-0.0001?'down':''));
+      const gx=gexOf(r.sym);
+      const pwCell=gx?.pw!=null?`<button type="button" class="btn mini" data-sk-gx="${esc(gx.sym)}" style="padding:1px 6px;font-size:11px;color:#f6465d;border-color:rgba(246,70,93,.32)">${fPrice(gx.pw)}</button>`:'<span class="mut">—</span>';
+      const cwCell=gx?.cw!=null?`<button type="button" class="btn mini" data-sk-gx="${esc(gx.sym)}" style="padding:1px 6px;font-size:11px;color:#2ebd85;border-color:rgba(46,189,133,.32)">${fPrice(gx.cw)}</button>`:'<span class="mut">—</span>';
+      const hvlCell=gx
+        ?`<span class="${gx.netGex>=0?'up':'down'}" style="font-size:11px" title="净GEX ${gx.netGex>=0?'+':''}${gx.netGex}M · ${gx.netGex>=0?'正Gamma控盘':'负Gamma加速'}">${gx.hvl?fPrice(gx.hvl):'—'} <small>${gx.netGex>=0?'+Γ':'-Γ'}</small></span>`
+        :'<span class="mut">—</span>';
       return `<tr>`+
         `<td class="muted">${i+1}</td>`+
         `<td class="ta-l sk-sticky"><a href="javascript:void(0)" data-sk-sym="${esc(r.sym)}"><b>${esc(r.base)}</b></a>`+
@@ -400,13 +522,59 @@
         `<td>${fPrice(r.px)}</td>`+
         `<td class="${clsP(r.chg)}">${pct(r.chg)}</td>`+
         `<td class="${clsP(r.excess)}">${pct(r.excess)}</td>`+
+        `<td>${pwCell}</td><td>${cwCell}</td><td>${hvlCell}</td>`+
         `<td>${r.oiv!=null?'$'+fC(r.oiv):'—'}</td>`+
         `<td>${r.vol!=null?'$'+fC(r.vol):'—'}</td>`+
         `<td class="${(r.turnRatio||0)>=25?'up':'mut'}">${r.turnRatio!=null?r.turnRatio.toFixed(1)+'%':'—'}</td>`+
         `<td class="${basisCls}">${r.basis!=null?pct(r.basis,3):'—'}</td>`+
         `<td class="${frCls}">${r.fr!=null?(r.fr*100).toFixed(4)+'%':'—'}</td>`+
       `</tr>`;
-    }).join('')||`<tr><td colspan="10" style="text-align:center;color:var(--dim);padding:20px">当前板块/预设下无匹配标的</td></tr>`;
+    }).join('')||`<tr><td colspan="13" style="text-align:center;color:var(--dim);padding:20px">当前板块/预设下无匹配标的</td></tr>`;
+
+    /* 期权 GEX 微观结构看板 HTML */
+    let gexHtml='';
+    if(GEX.list.length){
+      const curGx=gexOf(STOCK.gexSym)||GEX.list[0];
+      if(curGx)STOCK.gexSym=curGx.sym;
+      const gOpts=GEX.list.map(x=>`<option value="${esc(x.sym)}"${x.sym===curGx.sym?' selected':''}>${esc(x.sym.replace(/USDT$/,''))} · 净Γ ${x.netGex>=0?'+':''}${x.netGex}M (${esc(x.src)})</option>`).join('');
+      const isPosG=curGx.netGex>=0;
+      const hvlSide=(curGx.hvl&&curGx.spot)?(curGx.spot>=curGx.hvl?'HVL上方 · 正Γ控盘':'HVL下方 · 负Γ加速'):(isPosG?'正Γ控盘':'负Γ波动');
+      const expRows=(curGx.exps||[]).map(e=>`<tr>`+
+        `<td>${esc(e[0])}</td>`+
+        `<td>${fC(e[1])}</td>`+
+        `<td class="${e[4]>=1.2?'down':(e[4]<=0.7?'up':'')}">${e[4].toFixed(2)}</td>`+
+        `<td><b>${e[5]!=null?fPrice(e[5]):'—'}</b></td>`+
+        `<td class="up">${e[6]!=null?fPrice(e[6]):'—'}</td>`+
+        `<td class="down">${e[7]!=null?fPrice(e[7]):'—'}</td>`+
+      `</tr>`).join('')||'<tr><td colspan="6" class="mut">暂无到期日明细</td></tr>';
+      gexHtml=`<details class="card sk-gex-box" id="skGexFold" ${STOCK.gexOpen?'open':''}>`+
+        `<summary class="sk-gex-sum">`+
+          `<span class="row" style="gap:8px;align-items:center">`+
+            `<b>🎯 期权 GEX 墙 & HVL 零 Gamma 看板</b>`+
+            `<select id="skGexSel" class="sk-gex-sel" onclick="event.stopPropagation()">${gOpts}</select>`+
+            `<button type="button" class="btn mini" id="skGexGoBtn" onclick="event.stopPropagation()">📊 K线叠墙 ›</button>`+
+          `</span>`+
+          `<span class="row" style="gap:6px;align-items:center">`+
+            `<small class="mut">${curGx.src} · 覆盖 ${GEX.list.length} 标的</small>`+
+            `<button type="button" class="btn mini" id="skGexLiveBtn" onclick="event.stopPropagation()" ${GEX.liveBusy?'disabled':''}>↻ 实时加密GEX</button>`+
+          `</span>`+
+        `</summary>`+
+        `<div class="sk-gex-kpis">`+
+          `<div class="sk-gex-kpi"><span>期权锚定现价 (${esc(curGx.src)})</span><b style="color:var(--txt)">$${fPrice(curGx.spot)}</b><small>总 Put/Call OI 比 ${curGx.pcr}</small></div>`+
+          `<div class="sk-gex-kpi"><span>真 GEX Call Wall 压力墙</span><b class="up">$${fPrice(curGx.cw)}</b><small>多单止盈参考 / 顶部正Γ压制</small></div>`+
+          `<div class="sk-gex-kpi"><span>真 GEX Put Support 支撑墙</span><b class="down">$${fPrice(curGx.pw)}</b><small>空单止盈参考 / 底部买盘承接</small></div>`+
+          `<div class="sk-gex-kpi"><span>HVL 零 Gamma 翻转点</span><b style="color:${isPosG?'#ffd666':'#fb7185'}">${curGx.hvl?'$'+fPrice(curGx.hvl):'—'} | ${isPosG?'正Γ':'负Γ'} ${curGx.netGex>=0?'+':''}${curGx.netGex}M</b><small>${hvlSide}</small></div>`+
+          `<div class="sk-gex-kpi"><span>25Δ 买卖区 & RR 偏度</span><b style="font-size:14px">${curGx.buy25?'买'+fPrice(curGx.buy25):'—'} / ${curGx.sell25?'卖'+fPrice(curGx.sell25):'—'}</b><small>25Δ RR: ${curGx.rr25!=null?(curGx.rr25>=0?'+':'')+curGx.rr25.toFixed(1)+'%':'—'} (${curGx.rr25!=null?(curGx.rr25>=0?'Call偏贵':'Put溢价'):'—'})</small></div>`+
+          `<div class="sk-gex-kpi"><span>主力交割日 & Max Pain</span><b style="color:var(--blue)">${curGx.maxPain?'$'+fPrice(curGx.maxPain):'—'}</b><small>主交割 ${esc(curGx.mainExp||'—')}</small></div>`+
+        `</div>`+
+        `<div class="sk-gex-grid">`+
+          `<div class="sk-gex-panel"><h4><span>各 Strike 多空 OI 分布 (绿=Call向上 / 红=Put向下)</span><small class="mut">竖线：现价 / PutWall / HVL / CallWall</small></h4><canvas id="skGexStrikeCv"></canvas></div>`+
+          `<div class="sk-gex-panel"><h4><span>各到期日 OI / Max Pain / GEX 墙明细</span><small class="mut">定位主交割日</small></h4>`+
+            `<div class="tblwrap"><table class="tbl" style="font-size:11.5px"><thead><tr><th>到期日</th><th>总OI</th><th>P/C比</th><th>MaxPain</th><th>CallWall</th><th>PutWall</th></tr></thead><tbody>${expRows}</tbody></table></div>`+
+          `</div>`+
+        `</div>`+
+      `</details>`;
+    }
 
     host.innerHTML=
       `<div class="sk-session ${sess.cls}">`+
@@ -414,6 +582,7 @@
         `<span class="mut">全市场 ${STOCK.rows.length} 标的 · 24h总成交 <b style="color:var(--txt)">$${fC(totalVol)}</b> · 总OI <b style="color:var(--txt)">$${fC(totalOi)}</b></span></div>`+
         `<p>${sess.tip}</p>`+
       `</div>`+
+      gexHtml+
       `<div class="sk-benches">${benchHtml}</div>`+
       `<div class="res-presets">${presetHtml}</div>`+
       `<div class="seg sk-sectors" style="margin-bottom:8px">${secHtml}</div>`+
@@ -425,11 +594,20 @@
       `</div>`+
       `<div class="tblwrap"><table class="tbl sk-tbl"><thead><tr>`+
         `<th>#</th>${sortTh('sym','代码 / 标的')}${sortTh('px','标记价')}${sortTh('chg','24h%')}${sortTh('excess','较'+benchName+'超额')}`+
+        `<th>GEX支撑</th><th>GEX压力</th><th>HVL / Γ态</th>`+
         `${sortTh('oiv','OI 名义')}${sortTh('vol','24h 成交额')}${sortTh('turn','OI/成交比')}${sortTh('basis','标记基差%')}${sortTh('fr','实时费率')}`+
       `</tr></thead><tbody>${rowsHtml}</tbody></table></div>`+
-      `<p class="muted hint" style="margin-top:6px">口径说明：数据来自 Binance 传统金融永续合约（TRADIFI_PERPETUAL，USDT结算，最高10x–20x，24/7连续交易）。标记基差=(合约标记价/底层指数价−1)；已严格隔离加密同名代币市值，避免假市值占比。点击任意标的进入「单币作战室」查看 15m/1h SMC 结构、多空比与以损定量算仓。</p>`;
+      `<p class="muted hint" style="margin-top:6px">口径说明：合约行情来自 Binance TRADIFI_PERPETUAL；期权 GEX 墙 / HVL / Max Pain 来自 gex-snapshot（Yahoo 美股期权 + Deribit 加密期权，支持加密浏览器实时直连刷新）。点击表格中 GEX 墙价位可切换上方 Strike 分布图，点击标的名直达作战室看 K 线叠墙图。</p>`;
+
+    /* 绘制 Strike 多空 OI 柱状图 */
+    if(GEX.list.length)drawGexStrikeChart(gexOf(STOCK.gexSym)||GEX.list[0]);
 
     /* 绑定事件 */
+    const gFold=$('#skGexFold');if(gFold)gFold.ontoggle=()=>{STOCK.gexOpen=gFold.open;if(gFold.open&&GEX.list.length)drawGexStrikeChart(gexOf(STOCK.gexSym)||GEX.list[0])};
+    const gSel=$('#skGexSel');if(gSel)gSel.onchange=()=>{STOCK.gexSym=gSel.value;stockRender()};
+    const gGo=$('#skGexGoBtn');if(gGo)gGo.onclick=()=>{if(typeof jumpSym==='function')jumpSym(STOCK.gexSym)};
+    const gLive=$('#skGexLiveBtn');if(gLive)gLive.onclick=()=>gexRefreshCryptoLive();
+    host.querySelectorAll('[data-sk-gx]').forEach(b=>b.onclick=()=>{STOCK.gexSym=b.dataset.skGx;STOCK.gexOpen=true;stockRender()});
     const sq=$('#skSearch');
     if(sq)sq.oninput=()=>{
       STOCK.q=sq.value;stockRender();
@@ -442,7 +620,7 @@
       if(e.target.closest('[data-sk-jump]'))return;
       const s=d.dataset.skB;
       if(s==='SPYUSDT'||s==='QQQUSDT'){STOCK.bench=s;stockRender()}
-      else{setJumpContext(shown.map(x=>x.sym),'股票合约榜');jumpSym(s)}
+      else{if(gexOf(s))STOCK.gexSym=gexOf(s).sym;setJumpContext(shown.map(x=>x.sym),'股票合约榜');jumpSym(s)}
     });
     host.querySelectorAll('[data-sk-jump]').forEach(b=>b.onclick=e=>{
       e.stopPropagation();
@@ -461,6 +639,48 @@
     });
     const rl=$('#skReload');if(rl)rl.onclick=()=>stockLoad(true);
     const orf=$('#skOiRefresh');if(orf)orf.onclick=()=>stockRefreshLiveOi();
+  }
+
+  function drawGexStrikeChart(gx){
+    const cv=$('#skGexStrikeCv');if(!cv||!gx||!Array.isArray(gx.strikes)||!gx.strikes.length)return;
+    const W=cv.parentElement.clientWidth-20||380,H=220,dpr=window.devicePixelRatio||1;
+    cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);
+    const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+    const rows=gx.strikes;
+    const padL=38,padR=10,padT=18,padB=22,pw=Math.max(40,W-padL-padR),ph=H-padT-padB;
+    const midY=padT+ph*0.5;
+    let maxOi=1;for(const r of rows)maxOi=Math.max(maxOi,r[1],r[2]);
+    g.strokeStyle='rgba(148,163,184,.35)';g.lineWidth=1;
+    g.beginPath();g.moveTo(padL,midY);g.lineTo(padL+pw,midY);g.stroke();
+    const bw=pw/rows.length,barW=Math.max(2,Math.min(18,bw*0.72));
+    g.font='9.5px -apple-system,sans-serif';g.textBaseline='middle';
+    g.fillStyle='#64748b';g.textAlign='right';
+    g.fillText('C '+fC(maxOi),padL-4,padT+6);
+    g.fillText('0',padL-4,midY);
+    g.fillText('P '+fC(maxOi),padL-4,padT+ph-6);
+
+    const stepLbl=Math.max(1,Math.ceil(rows.length/9));
+    rows.forEach((r,idx)=>{
+      const [k,co,po]=r,x=padL+bw*(idx+0.5);
+      const hc=(co/maxOi)*(ph*0.46),hp=(po/maxOi)*(ph*0.46);
+      if(hc>0){g.fillStyle=k===gx.cw?'#34d399':'rgba(46,189,133,.72)';g.fillRect(x-barW/2,midY-hc,barW,hc)}
+      if(hp>0){g.fillStyle=k===gx.pw?'#fb7185':'rgba(246,70,93,.72)';g.fillRect(x-barW/2,midY,barW,hp)}
+      if(idx%stepLbl===0){
+        g.fillStyle='#8b94a9';g.textAlign='center';
+        g.fillText(fPrice(k),x,H-9);
+      }
+    });
+    const xOfPx=p=>{
+      if(!(p>0))return null;
+      let bi=0;for(let i=0;i<rows.length;i++)if(Math.abs(rows[i][0]-p)<Math.abs(rows[bi][0]-p))bi=i;
+      return padL+bw*(bi+0.5);
+    };
+    [['现价',gx.spot,'#cbd5e1',[3,2]],['PutWall',gx.pw,'#f6465d',[4,3]],['HVL',gx.hvl,'#fbbf24',[4,3]],['CallWall',gx.cw,'#2ebd85',[4,3]]].forEach(([lbl,p,col,dash],idx)=>{
+      const xx=xOfPx(p);if(xx==null)return;
+      g.save();g.strokeStyle=col;g.lineWidth=1.2;g.setLineDash(dash);
+      g.beginPath();g.moveTo(xx,padT);g.lineTo(xx,padT+ph);g.stroke();
+      g.fillStyle=col;g.textAlign='center';g.fillText(lbl,xx,8+(idx%2)*8);g.restore();
+    });
   }
 
   function stockInit(){

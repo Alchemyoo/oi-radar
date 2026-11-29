@@ -501,10 +501,11 @@
   }
 
   async function gatherUniverse(){
-    const [capRows,cgRes,whaleData,tickArr,premArr,bookArr]=await Promise.all([
+    const [capRows,cgRes,whaleData,gexSnap,tickArr,premArr,bookArr]=await Promise.all([
       typeof capEnsureQuiet==='function'?capEnsureQuiet():Promise.resolve(null),
       (typeof CG!=='undefined'&&CG.rows)?Promise.resolve({coins:CG.rows}):fetch('cg-snapshot.json').then(r=>r.ok?r.json():null).catch(()=>null),
       typeof whaleEnsureQuiet==='function'?whaleEnsureQuiet():Promise.resolve(null),
+      (typeof GexState!=='undefined'&&typeof GexState.loadQuiet==='function')?GexState.loadQuiet():Promise.resolve(null),
       jget(API+'/fapi/v1/ticker/24hr',25000),
       jget(API+'/fapi/v1/premiumIndex',25000).catch(()=>[]),
       jget(API+'/fapi/v1/ticker/bookTicker',25000).catch(()=>[]),
@@ -626,7 +627,7 @@
         spreadPct,
         fr:pr?.fr??null,minsToFunding:pr?.minsToFunding??null,basis:pr?.basis??null,
         oiv:cr?.oiv??(cg?.oi??null),ratioPct,
-        liqTot,longLiqPct,whale:wh,preScore
+        liqTot,longLiqPct,whale:wh,gex:(typeof GexState!=='undefined'&&typeof GexState.of==='function')?GexState.of(sym):null,preScore
       });
     }
 
@@ -911,13 +912,15 @@
     const wall=oppObs.find(o=>isLong?(o.bottom>entry&&(o.bottom-entry)<riskNow*0.70):(o.top<entry&&(entry-o.top)<riskNow*0.70));
     if(wall&&execMode==='market')return null;
 
-    /* v6 高胜率止盈几何：常规 0.85R / 吊灯 1.15R / 波动轨 ±2σ，均先平 70% 落袋推保本 */
+    /* v6 高胜率止盈几何 + 期权 GEX 墙磁吸联动：CallWall 作多单压力目标，PutWall 作空单支撑目标 */
     const magnets=[];
+    const gx=meta.gex||null;
     const minClearPx=isLong?(livePx+riskNow*0.55):Math.max(entry*0.15,livePx-riskNow*0.55);
     if(isLong){
       for(const b of (ltfSmc.bsl||[]))if(b.price>Math.max(entry,minClearPx))magnets.push({p:b.price,src:'小周期未扫前高流动性(BSL)'});
       for(const b of (htfSmc.bsl||[]))if(b.price>Math.max(entry,minClearPx))magnets.push({p:b.price,src:'大周期未扫前高流动性(BSL)'});
       for(const e of (ltfSmc.eq||[]))if(!e.swept&&e.price>Math.max(entry,minClearPx))magnets.push({p:e.price,src:'等高止损池(EQH)'});
+      if(gx?.cw>Math.max(entry,minClearPx))magnets.push({p:gx.cw,src:'期权 GEX Call Wall 压力墙'});
       if(meta.whale?.nearShortPx>Math.max(entry,minClearPx))magnets.push({p:meta.whale.nearShortPx,src:'HL巨鲸空单强平簇'});
       if(htfSmc.swingHigh>Math.max(entry,minClearPx))magnets.push({p:htfSmc.swingHigh,src:'大周期摆动高点'});
       magnets.sort((a,b)=>a.p-b.p);
@@ -925,6 +928,7 @@
       for(const s of (ltfSmc.ssl||[]))if(s.price>0&&s.price<Math.min(entry,minClearPx))magnets.push({p:s.price,src:'小周期未扫前低流动性(SSL)'});
       for(const s of (htfSmc.ssl||[]))if(s.price>0&&s.price<Math.min(entry,minClearPx))magnets.push({p:s.price,src:'大周期未扫前低流动性(SSL)'});
       for(const e of (ltfSmc.eq||[]))if(!e.swept&&e.price>0&&e.price<Math.min(entry,minClearPx))magnets.push({p:e.price,src:'等低止损池(EQL)'});
+      if(gx?.pw>0&&gx.pw<Math.min(entry,minClearPx))magnets.push({p:gx.pw,src:'期权 GEX Put Support 支撑墙'});
       if(meta.whale?.nearLongPx>0&&meta.whale.nearLongPx<Math.min(entry,minClearPx))magnets.push({p:meta.whale.nearLongPx,src:'HL巨鲸多单强平簇'});
       if(htfSmc.swingLow>0&&htfSmc.swingLow<Math.min(entry,minClearPx))magnets.push({p:htfSmc.swingLow,src:'大周期摆动低点'});
       magnets.sort((a,b)=>b.p-a.p);
@@ -1017,6 +1021,24 @@
       }else if(wfStats.avgR>=0.05){
         score+=7;
         reasons.push(`近30天因果回测 ${wfStats.n} 次：胜率 ${wfStats.wr.toFixed(0)}% · 净期望 +${wfStats.avgR.toFixed(2)}R`);
+      }
+    }
+
+    /* 期权 GEX 墙与 HVL 零 Gamma 状态联动评分 */
+    if(gx){
+      if(gx.hvl>0){
+        if(livePx>gx.hvl&&gx.netGex>0){
+          score+=(archetype.tag.includes('波动轨')||archetype.tag.includes('回踩'))?5:2;
+          reasons.push(`期权处于 HVL(${fmtScale(gx.hvl,livePx)}) 上方正 Gamma(+${gx.netGex.toFixed(1)}M) 控盘区，支撑 ${fmtScale(gx.pw,livePx)} / 压力 ${fmtScale(gx.cw,livePx)}`);
+        }else if(livePx<gx.hvl&&gx.netGex<0){
+          score+=(archetype.tag.includes('吊灯')||archetype.tag.includes('确认'))?5:2;
+          reasons.push(`期权跌破 HVL(${fmtScale(gx.hvl,livePx)}) 进入负 Gamma(${gx.netGex.toFixed(1)}M) 波动加速区，趋势爆发力强`);
+        }
+      }
+      if(isLong&&gx.cw>entry&&(gx.cw-entry)<riskNow*0.70){
+        score-=6;reasons.push(`⚠️ 注意前方 ${fmtScale(gx.cw,entry)} 紧邻 Call Wall 强压墙，到位易受阻回落`);
+      }else if(!isLong&&gx.pw>0&&gx.pw<entry&&(entry-gx.pw)<riskNow*0.70){
+        score-=6;reasons.push(`⚠️ 注意下方 ${fmtScale(gx.pw,entry)} 紧邻 Put Support 强支撑墙，谨防贴墙反弹`);
       }
     }
 
