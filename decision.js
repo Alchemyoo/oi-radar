@@ -108,79 +108,11 @@
     });
   }
 
-  function calcEmaSeries(vals,span){
-    const out=new Array(vals.length).fill(0);
-    if(!vals.length)return out;
-    const k=2/(span+1);
-    out[0]=vals[0];
-    for(let i=1;i<vals.length;i++)out[i]=vals[i]*k+out[i-1]*(1-k);
-    return out;
-  }
-
-  function calcAtrSeries(bars,period=14){
-    const n=bars.length,out=new Array(n).fill(0);
-    for(let i=0;i<n;i++){
-      if(i===0){out[i]=bars[0].h-bars[0].l;continue}
-      const pc=bars[i-1].c;
-      const tr=Math.max(bars[i].h-bars[i].l,Math.abs(bars[i].h-pc),Math.abs(bars[i].l-pc));
-      out[i]=(out[i-1]*(period-1)+tr)/period;
-    }
-    return out;
-  }
-
-  function calcRsiSeries(closes,period=14){
-    const n=closes.length,out=new Array(n).fill(50);
-    if(n<=period)return out;
-    let ag=0,al=0;
-    for(let i=1;i<=period;i++){
-      const d=closes[i]-closes[i-1];
-      ag+=Math.max(0,d);al+=Math.max(0,-d);
-    }
-    ag/=period;al/=period;
-    out[period]=al===0?100:100-100/(1+ag/al);
-    for(let i=period+1;i<n;i++){
-      const d=closes[i]-closes[i-1];
-      ag=(ag*(period-1)+Math.max(0,d))/period;
-      al=(al*(period-1)+Math.max(0,-d))/period;
-      out[i]=al===0?100:100-100/(1+ag/al);
-    }
-    return out;
-  }
-
-  function calcAdxSeries(bars,period=14){
-    const n=bars.length,out=new Array(n).fill(20);
-    if(n<period*2+2)return out;
-    let trS=0,pdmS=0,ndmS=0;
-    const dxs=[];
-    for(let i=1;i<n;i++){
-      const up=bars[i].h-bars[i-1].h,dn=bars[i-1].l-bars[i].l;
-      const pdm=(up>dn&&up>0)?up:0,ndm=(dn>up&&dn>0)?dn:0;
-      const pc=bars[i-1].c;
-      const tr=Math.max(bars[i].h-bars[i].l,Math.abs(bars[i].h-pc),Math.abs(bars[i].l-pc));
-      if(i<=period){
-        trS+=tr;pdmS+=pdm;ndmS+=ndm;
-        if(i===period&&trS>0){
-          const pdi=100*pdmS/trS,ndi=100*ndmS/trS;
-          dxs.push([i,100*Math.abs(pdi-ndi)/Math.max(1e-9,pdi+ndi)]);
-        }
-      }else{
-        trS=trS-trS/period+tr;pdmS=pdmS-pdmS/period+pdm;ndmS=ndmS-ndmS/period+ndm;
-        const pdi=100*pdmS/Math.max(1e-9,trS),ndi=100*ndmS/Math.max(1e-9,trS);
-        dxs.push([i,100*Math.abs(pdi-ndi)/Math.max(1e-9,pdi+ndi)]);
-      }
-    }
-    if(dxs.length>=period){
-      let cur=0;
-      for(let k=0;k<period;k++)cur+=dxs[k][1];
-      cur/=period;
-      out[dxs[period-1][0]]=cur;
-      for(let k=period;k<dxs.length;k++){
-        cur=(cur*(period-1)+dxs[k][1])/period;
-        out[dxs[k][0]]=cur;
-      }
-    }
-    return out;
-  }
+  /* ---------- 指标算子复用 SmcCore 统一实现，消除跨文件重复 ---------- */
+  const calcEmaSeries=SmcCore.ema;
+  const calcAtrSeries=SmcCore.wilderAtr;
+  const calcRsiSeries=SmcCore.rsi;
+  const calcAdxSeries=SmcCore.adx;
 
   function calcEffRatio(bars,endIdx,win=16){
     if(endIdx<win)return 0;

@@ -139,7 +139,7 @@ input[type=number]{text-align:right}
 #stTime{overflow-wrap:anywhere;max-width:100%}
 #toast.on{opacity:1;transform:translateX(-50%)}
 </style>
-<link rel="stylesheet" href="layout.css?v=20261115-cg104">
+<link rel="stylesheet" href="layout.css?v=20261115-cg105">
 </head>
 <body>
 <header id="hdr">
@@ -439,10 +439,10 @@ input[type=number]{text-align:right}
 <script src="rolling-scan.js?v=20261125-rs2"></script>
 <script src="whale.js?v=20261125-live6"></script>
 <script src="stock.js?v=20261129-gex1"></script>
-<script src="capview.js?v=20261125-cap12"></script>
+<script src="capview.js?v=20261129-cap2"></script>
 <script src="cg.js?v=20261115-cg24"></script>
-<script src="smc.js?v=20261127-rs6"></script>
-<script src="decision.js?v=20261129-dc7"></script>
+<script src="smc.js?v=20261129-rs7"></script>
+<script src="decision.js?v=20261129-dc8"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -631,26 +631,7 @@ function loadOiHist(sym,n){
   return jget(`${API}/futures/data/openInterestHist?symbol=${sym}&period=1d&limit=${n}`)
     .then(d=>d.map(r=>({t:+r.timestamp,oiv:+r.sumOpenInterestValue,oi:+r.sumOpenInterest})));
 }
-/* ================= 即时中继（可选数据源，仅加分不改判定） ================= */
 const RELAY='https://oi-history-relay.shen123lan.workers.dev';
-let relayBusy=false;
-async function relayQuery(symbols,period,limit,timeoutMs=70000){
-  if(relayBusy)throw Error('中继忙碌：上一查询仍在进行');
-  relayBusy=true;const t0=Date.now();
-  try{
-    const q=await fetch(RELAY+'/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbols,period,limit})});
-    if(!q.ok)throw Error('中继入队失败 HTTP '+q.status);
-    const {jobId}=await q.json();
-    while(Date.now()-t0<timeoutMs){
-      const r=await fetch(RELAY+'/result/'+jobId);
-      if(r.status===200)return await r.json();
-      if(r.status===410)throw Error('中继结果过期');
-      if(r.status===502){const e=await r.json();throw Error('中继任务失败：'+(e.error||'未知'))}
-      await new Promise(x=>setTimeout(x,1500));
-    }
-    throw Error('中继等待超时');
-  }finally{relayBusy=false}
-}
 async function pool(items,n,fn,stopFn){
   let i=0;
   await Promise.all(Array.from({length:Math.max(1,Math.min(n,items.length))},async()=>{
@@ -1901,8 +1882,7 @@ async function ensureCoinLiveContext(sym){
   }catch(e){}
   await Promise.allSettled([
     typeof capEnsureQuiet==='function'?capEnsureQuiet():Promise.resolve(),
-    typeof whaleEnsureQuiet==='function'?whaleEnsureQuiet():Promise.resolve(),
-    typeof alphaEnsureQuiet==='function'?alphaEnsureQuiet():Promise.resolve()
+    typeof whaleEnsureQuiet==='function'?whaleEnsureQuiet():Promise.resolve()
   ]);
   if(S.dt.sym===sym){
     dtLiveStripRender(sym);

@@ -122,14 +122,67 @@ const SmcCore=(function(){
       score:Math.min(100,score),scoreParts:parts,events,barCount:n,lastClose:close,lastBar:last,bars};
   }
 
+  /* 公共指标算子（供 calcRegimeSwitch 与 decision.js 共用，消除重复实现） */
+  function calcEma(vals,span){
+    const n=vals.length,out=new Array(n).fill(0);
+    if(!n)return out;
+    const k=2/(span+1);out[0]=vals[0];
+    for(let i=1;i<n;i++)out[i]=vals[i]*k+out[i-1]*(1-k);
+    return out;
+  }
+  function calcWilderAtr(bars,period=14){
+    const n=bars.length,out=new Array(n).fill(0);
+    for(let i=0;i<n;i++){
+      if(i===0){out[i]=bars[0].h-bars[0].l;continue}
+      const pc=bars[i-1].c;
+      const tr=Math.max(bars[i].h-bars[i].l,Math.abs(bars[i].h-pc),Math.abs(bars[i].l-pc));
+      out[i]=(out[i-1]*(period-1)+tr)/period;
+    }
+    return out;
+  }
+  function calcRsi(closes,period=14){
+    const n=closes.length,out=new Array(n).fill(50);
+    if(n<=period)return out;
+    let ag=0,al=0;
+    for(let i=1;i<=period;i++){const d=closes[i]-closes[i-1];ag+=Math.max(0,d);al+=Math.max(0,-d)}
+    ag/=period;al/=period;out[period]=al===0?100:100-100/(1+ag/al);
+    for(let i=period+1;i<n;i++){
+      const d=closes[i]-closes[i-1];
+      ag=(ag*(period-1)+Math.max(0,d))/period;al=(al*(period-1)+Math.max(0,-d))/period;
+      out[i]=al===0?100:100-100/(1+ag/al);
+    }
+    return out;
+  }
+  function calcAdx(bars,period=14){
+    const n=bars.length,out=new Array(n).fill(20);
+    if(n<period*2+2)return out;
+    let trS=0,pdmS=0,ndmS=0;const dxs=[];
+    for(let i=1;i<n;i++){
+      const up=bars[i].h-bars[i-1].h,dn=bars[i-1].l-bars[i].l;
+      const pdm=(up>dn&&up>0)?up:0,ndm=(dn>up&&dn>0)?dn:0,pc=bars[i-1].c;
+      const tr=Math.max(bars[i].h-bars[i].l,Math.abs(bars[i].h-pc),Math.abs(bars[i].l-pc));
+      if(i<=period){
+        trS+=tr;pdmS+=pdm;ndmS+=ndm;
+        if(i===period&&trS>0){const pdi=100*pdmS/trS,ndi=100*ndmS/trS;dxs.push([i,100*Math.abs(pdi-ndi)/Math.max(1e-9,pdi+ndi)])}
+      }else{
+        trS=trS-trS/period+tr;pdmS=pdmS-pdmS/period+pdm;ndmS=ndmS-ndmS/period+ndm;
+        const pdi=100*pdmS/Math.max(1e-9,trS),ndi=100*ndmS/Math.max(1e-9,trS);
+        dxs.push([i,100*Math.abs(pdi-ndi)/Math.max(1e-9,pdi+ndi)]);
+      }
+    }
+    if(dxs.length>=period){
+      let cur=0;for(let k=0;k<period;k++)cur+=dxs[k][1];cur/=period;out[dxs[period-1][0]]=cur;
+      for(let k=period;k<dxs.length;k++){cur=(cur*(period-1)+dxs[k][1])/period;out[dxs[k][0]]=cur}
+    }
+    return out;
+  }
+
   /* RegimeSwitch 双态数学核心：EMA200 ± 1σ/2σ/3σ 波动轨 + 吊灯通道(22,3.0) + 前一根4H成交重心POC */
   function calcRegimeSwitch(bars,pocBars){
     const n=Array.isArray(bars)?bars.length:0;
     if(n<40)return null;
     const closes=bars.map(b=>b.c);
-    const e200=new Array(n).fill(closes[0]);
-    const k200=2/201;
-    for(let i=1;i<n;i++)e200[i]=closes[i]*k200+e200[i-1]*(1-k200);
+    const e200=calcEma(closes,200);
 
     /* 滚动残差标准差 σ（窗口100根） */
     const sigma=new Array(n).fill(0);
@@ -142,14 +195,7 @@ const SmcCore=(function(){
       sigma[i]=Math.sqrt(vSum/cnt);
     }
 
-    /* Wilder ATR(22) 与 吊灯趋势止损带 Chandelier(22, 3.0) */
-    const atr22=new Array(n).fill(0);
-    for(let i=0;i<n;i++){
-      if(i===0){atr22[i]=bars[0].h-bars[0].l;continue}
-      const pc=bars[i-1].c;
-      const tr=Math.max(bars[i].h-bars[i].l,Math.abs(bars[i].h-pc),Math.abs(bars[i].l-pc));
-      atr22[i]=(atr22[i-1]*21+tr)/22;
-    }
+    const atr22=calcWilderAtr(bars,22);
     const chanLo=new Array(n).fill(0),chanHi=new Array(n).fill(0),chanDir=new Array(n).fill(1);
     for(let i=0;i<n;i++){
       const s=Math.max(0,i-21);
@@ -166,31 +212,7 @@ const SmcCore=(function(){
         else chanDir[i]=chanDir[i-1];
       }
     }
-
-    /* 14周期 ADX 序列（与 decision.js 对齐） */
-    const adx=new Array(n).fill(20);
-    if(n>=30){
-      let trS=0,pdmS=0,ndmS=0;const dxs=[];
-      for(let i=1;i<n;i++){
-        const up=bars[i].h-bars[i-1].h,dn=bars[i-1].l-bars[i].l;
-        const pdm=(up>dn&&up>0)?up:0,ndm=(dn>up&&dn>0)?dn:0;
-        const pc=bars[i-1].c;
-        const tr=Math.max(bars[i].h-bars[i].l,Math.abs(bars[i].h-pc),Math.abs(bars[i].l-pc));
-        if(i<=14){
-          trS+=tr;pdmS+=pdm;ndmS+=ndm;
-          if(i===14&&trS>0){const pdi=100*pdmS/trS,ndi=100*ndmS/trS;dxs.push([i,100*Math.abs(pdi-ndi)/Math.max(1e-9,pdi+ndi)])}
-        }else{
-          trS=trS-trS/14+tr;pdmS=pdmS-pdmS/14+pdm;ndmS=ndmS-ndmS/14+ndm;
-          const pdi=100*pdmS/Math.max(1e-9,trS),ndi=100*ndmS/Math.max(1e-9,trS);
-          dxs.push([i,100*Math.abs(pdi-ndi)/Math.max(1e-9,pdi+ndi)]);
-        }
-      }
-      if(dxs.length>=14){
-        let cur=0;for(let k=0;k<14;k++)cur+=dxs[k][1];cur/=14;
-        adx[dxs[13][0]]=cur;
-        for(let k=14;k<dxs.length;k++){cur=(cur*13+dxs[k][1])/14;adx[dxs[k][0]]=cur}
-      }
-    }
+    const adx=calcAdx(bars,14);
 
     /* 前一根已闭合 4H K 线成交分布重心 POC（由子周期棒近似构建 12 分箱分布，零额外网络请求） */
     const srcPoc=Array.isArray(pocBars)&&pocBars.length?pocBars:bars;
@@ -247,7 +269,7 @@ const SmcCore=(function(){
       chanStopNow:chanDir[last]===1?chanLo[last]:chanHi[last]
     };
   }
-  return {analyze,calcRegimeSwitch};
+  return {analyze,calcRegimeSwitch,ema:calcEma,wilderAtr:calcWilderAtr,rsi:calcRsi,adx:calcAdx};
 })();
 
 /* ---------- 详情页面板 + 以损定量风控速算 ---------- */
