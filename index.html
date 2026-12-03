@@ -438,7 +438,7 @@ input[type=number]{text-align:right}
 <script src="rolling-oi.js?v=20261007-rolling1"></script>
 <script src="rolling-scan.js?v=20261125-rs2"></script>
 <script src="whale.js?v=20261125-live6"></script>
-<script src="stock.js?v=20261129-gex1"></script>
+<script src="stock.js?v=20261203-gex2"></script>
 <script src="capview.js?v=20261129-cap2"></script>
 <script src="cg.js?v=20261115-cg24"></script>
 <script src="smc.js?v=20261129-rs7"></script>
@@ -1948,7 +1948,12 @@ async function dtTacticalLoad(sym,tf){
       SmcState.smcEnsureData(sym,tf).then(()=>{if(S.dt.sym===sym)dtTacticalDraw()}).catch(()=>{});
     }
     if(typeof GexState!=='undefined'&&typeof GexState.loadQuiet==='function'){
-      GexState.loadQuiet(false).then(()=>{if(S.dt.sym===sym)dtTacticalDraw()}).catch(()=>{});
+      GexState.loadQuiet(false).then(()=>{
+        if(S.dt.sym===sym)dtTacticalDraw();
+        if(/^(BTC|ETH|SOL|XRP)USDT$/.test(sym)&&Date.now()-(GexState.raw?.updatedAt||0)>900000&&typeof GexState.refreshCryptoLive==='function'){
+          GexState.refreshCryptoLive(true);
+        }
+      }).catch(()=>{});
     }
     dtTacticalDraw();
   }catch(e){
@@ -1983,9 +1988,16 @@ function dtTacticalDraw(){
   const smcRes=smcHit?.res||null;
   const rs=T.rs;
   const gx=(typeof GexState!=='undefined'&&typeof GexState.of==='function')?GexState.of(T.sym):null;
+  const gxReady=!!(typeof GexState!=='undefined'&&GexState.raw?.list?.length);
+  const gexBtn=$('#dtTacLayers [data-ly="gex"]');
+  if(gexBtn){
+    gexBtn.textContent=(gxReady&&!gx)?'GEX墙(无链)':'GEX墙';
+    gexBtn.style.opacity=(gxReady&&!gx)?'.68':'';
+    gexBtn.title=(gxReady&&!gx)?'该标的无公开上市期权链（未上市Pre-IPO或暂无期权市场）':'期权 GEX 墙与 HVL 零 Gamma 线（美股正股/ETF + BTC/ETH/SOL/XRP）';
+  }
   const wh=typeof whaleGetCoinSummary==='function'?whaleGetCoinSummary(T.sym):null;
   const rk=(typeof SmcState!=='undefined')?SmcState.riskCalc():null;
-  const nearLim=last*0.09;
+  const nearLim=last*0.12;
   if(T.layers.rk&&rk&&rk.validSide){
     [rk.en,rk.sl,rk.tp].forEach(p=>{if(p>0&&Math.abs(p-last)<=nearLim){if(p<lo)lo=p;if(p>hi)hi=p}});
   }
@@ -2108,19 +2120,30 @@ function dtTacticalDraw(){
       g.fillStyle=col;g.textAlign='left';g.fillText(lbl,padL+4,yy-6);
     });
   }
-  /* 期权 GEX 墙与 HVL 零 Gamma 翻转线 */
+  /* 期权 GEX 墙与 HVL 零 Gamma 翻转线（视窗内画横线，视窗外于上下边缘标出方向指引） */
   if(T.layers.gex&&gx){
-    [['GEX支撑(PutWall)',gx.pw,'#f6465d',[5,3]],
-     ['HVL零Γ翻转',gx.hvl,'#fbbf24',[4,2]],
-     ['GEX压力(CallWall)',gx.cw,'#2ebd85',[5,3]]
-    ].forEach(([lbl,p,col,dash])=>{
-      if(!(p>0)||p<lo||p>hi)return;
+    const topPins=[],botPins=[];
+    [['GEX支撑(PutWall)','支撑',gx.pw,'#f6465d',[5,3]],
+     ['HVL零Γ翻转','HVL',gx.hvl,'#fbbf24',[4,2]],
+     ['GEX压力(CallWall)','压力',gx.cw,'#2ebd85',[5,3]]
+    ].forEach(([lbl,shortLbl,p,col,dash])=>{
+      if(!(p>0))return;
+      if(p>hi){topPins.push([`▲ ${shortLbl} $${fPrice(p)}`,col]);return}
+      if(p<lo){botPins.push([`▼ ${shortLbl} $${fPrice(p)}`,col]);return}
       const yy=Y(p);
       g.save();g.setLineDash(dash);g.strokeStyle=col;g.lineWidth=1.3;g.globalAlpha=.85;
       g.beginPath();g.moveTo(padL,yy);g.lineTo(padL+pw,yy);g.stroke();
       g.fillStyle=col;g.textAlign='left';g.fillText(`${lbl} $${fPrice(p)}`,padL+5,yy-6);
       g.restore();
     });
+    if(topPins.length){
+      let tx=padL+5;
+      topPins.forEach(([txt,col])=>{g.fillStyle=col;g.textAlign='left';g.fillText(txt,tx,padT+10);tx+=g.measureText(txt).width+10});
+    }
+    if(botPins.length){
+      let bx=padL+5;
+      botPins.forEach(([txt,col])=>{g.fillStyle=col;g.textAlign='left';g.fillText(txt,bx,padT+ph-6);bx+=g.measureText(txt).width+10});
+    }
   }
   /* Hyperliquid 最近强平簇磁吸线 */
   if(wh){
@@ -2172,10 +2195,10 @@ function dtTacticalDraw(){
     });
   }
   /* 右上角 RegimeSwitch & 期权 GEX 实时状态 HUD */
-  if((T.layers.rs&&rs)||(T.layers.gex&&gx)){
-    const hasGx=!!(T.layers.gex&&gx);
+  if((T.layers.rs&&rs)||T.layers.gex){
+    const hasGxRow=!!T.layers.gex;
     const hasRs=!!(T.layers.rs&&rs);
-    const hudW=Math.min(pw-12,288),hudH=(hasRs?66:18)+(hasGx?15:0),hx=padL+pw-hudW-4,hy=padT+2;
+    const hudW=Math.min(pw-12,hasRs?292:258),hudH=(hasRs?66:8)+(hasGxRow?16:0),hx=padL+pw-hudW-4,hy=padT+2;
     g.save();
     g.fillStyle='rgba(11,15,24,.84)';g.strokeStyle='rgba(148,163,184,.30)';g.lineWidth=1;
     g.beginPath();
@@ -2192,13 +2215,22 @@ function dtTacticalDraw(){
       g.fillText(`现价 ${rs.zNow>=0?'+':''}${rs.zNow.toFixed(2)}σ · EMA200 ${fPrice(rs.mNow)} · 量${rs.volRatio.toFixed(2)}x`,hx+7,cy);cy+=14;
       g.fillText(`上4H POC ${rs.pocNow?fPrice(rs.pocNow)+(rs.pocZ!=null?' ('+(rs.pocZ>=0?'+':'')+rs.pocZ.toFixed(2)+'σ)':''):'—'}`,hx+7,cy);cy+=14;
       g.fillStyle=rs.slopeDir<0?'#fca5a5':'#86efac';
-      const stratHint=isChop?(rs.slopeDir<0?'中继震荡：仅做空 (-1σ→-2σ)':'中继震荡：仅做多 (+1σ→+2σ)'):(rs.chanDirNow===1?'吊灯多头：1.15R平70%推保本':'吊灯空头：1.15R平70%推保本');
+      const stratHint=isChop?(rs.slopeDir<0?'中继震荡：仅做空 (-1σ→-2σ)':'中继震荡：仅做多 (+1σ→+2σ)'):(rs.chanDirNow===1?'吊灯多头：0.80R平72%推保本':'吊灯空头：0.80R平72%推保本');
       g.fillText(stratHint,hx+7,cy);cy+=14;
     }
-    if(hasGx){
+    if(hasGxRow){
       g.font='10px -apple-system,sans-serif';
-      g.fillStyle=gx.netGex>=0?'#65e4b0':'#fda4af';
-      g.fillText(`期权GEX:${gx.netGex>=0?'+Γ':'-Γ'}${gx.netGex.toFixed(1)}M · 撑${fPrice(gx.pw)} · 压${fPrice(gx.cw)}${gx.hvl?' · HVL'+fPrice(gx.hvl):''}`,hx+7,cy);
+      if(gx){
+        g.fillStyle=gx.netGex>=0?'#65e4b0':'#fda4af';
+        g.fillText(`期权GEX:${gx.netGex>=0?'+Γ':'-Γ'}${gx.netGex.toFixed(1)}M · 撑${fPrice(gx.pw)} · 压${fPrice(gx.cw)}${gx.hvl?' · HVL'+fPrice(gx.hvl):''}`,hx+7,cy);
+      }else if(!gxReady){
+        g.fillStyle='#94a3b8';
+        g.fillText('期权GEX：正在读取期权快照…',hx+7,cy);
+      }else{
+        const isPre=typeof stockMetaOf==='function'&&stockMetaOf(T.sym)?.s==='preipo';
+        g.fillStyle='#fbbf24';
+        g.fillText(`期权GEX：${isPre?'未上市 Pre-IPO 无公开期权链':'该合约暂无公开上市期权链'}`,hx+7,cy);
+      }
     }
     g.restore();
   }

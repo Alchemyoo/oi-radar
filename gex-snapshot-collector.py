@@ -8,7 +8,7 @@ Sources:
 
 Outputs compact gex-snapshot.json (~80-160 KB) matching oi-radar static-snapshot convention.
 """
-import argparse, datetime, json, math, os, subprocess, sys, tempfile, time
+import argparse, datetime, json, math, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -18,10 +18,12 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 # Symbols mapped to Binance TRADIFI_PERPETUAL contract names
 DEFAULT_US_TICKERS = [
-    "SPY", "QQQ", "IWM", "SOXL", "TQQQ", "SQQQ", "SMH", "IBIT",
+    "SPY", "QQQ", "IWM", "SOXL", "SOXS", "TQQQ", "SQQQ", "SMH", "IBIT", "BITO", "GDX", "XLE",
     "NVDA", "AMD", "MU", "SNDK", "AVGO", "ASML", "TSM", "MRVL", "SMCI", "INTC", "ARM",
-    "TSLA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "ORCL", "PLTR", "NFLX",
-    "COIN", "MSTR", "HOOD", "MARA", "BABA", "PDD"
+    "TSLA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "ORCL", "PLTR", "NFLX", "ANT",
+    "CRWD", "PANW", "SHOP", "UBER", "COST", "LLY", "JPM", "UNH", "XOM",
+    "COIN", "MSTR", "HOOD", "MARA", "CRCL", "OKLO", "RKLB", "ASTS", "IONQ", "GME", "DJT",
+    "BABA", "PDD"
 ]
 
 def log(*a):
@@ -111,7 +113,11 @@ def compute_metrics(sym, src_name, spot, contracts, mult=100.0):
     net_gex_m = sum(v[2] for v in strike_map.values()) / 1e6
 
     # Call Wall (压力墙 >= 0.98*S) & Put Wall (支撑墙 <= 1.02*S)
-    near_ks = [k for k in strike_map if 0.55 * spot <= k <= 1.65 * spot] or list(strike_map.keys())
+    near_ks = [k for k in strike_map if 0.55 * spot <= k <= 1.65 * spot]
+    tot_oi_all = sum(v[0] + v[1] for v in strike_map.values())
+    # Guard against Yahoo pre-market OI=0 reset leaving only sparse LEAPS strikes
+    if len(near_ks) < 5 or (mult >= 50 and tot_oi_all < 500):
+        return None
     cw_ks = [k for k in near_ks if k >= spot * 0.98] or near_ks
     pw_ks = [k for k in near_ks if k <= spot * 1.02] or near_ks
     call_wall = max(cw_ks, key=lambda k: strike_map[k][3] * 1e-6 + strike_map[k][0] * 1e-3)
@@ -265,6 +271,96 @@ def fetch_yahoo_symbol(ticker, cj, crumb):
                 })
     return compute_metrics(ticker + "USDT", "Yahoo期权", spot, contracts, mult=100.0)
 
+def _bs_price(spot, strike, t_yrs, sigma, is_call, r=0.042):
+    sq_t = math.sqrt(t_yrs)
+    d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * t_yrs) / (sigma * sq_t)
+    d2 = d1 - sigma * sq_t
+    if is_call:
+        return spot * norm_cdf(d1) - strike * math.exp(-r * t_yrs) * norm_cdf(d2)
+    return strike * math.exp(-r * t_yrs) * norm_cdf(-d2) - spot * norm_cdf(-d1)
+
+def _solve_iv(spot, strike, t_yrs, px, is_call):
+    if px <= 0 or spot <= 0 or strike <= 0 or t_yrs <= 0:
+        return 0.55
+    intrinsic = max(0.0, spot - strike if is_call else strike - spot)
+    if px <= intrinsic + 1e-4:
+        return 0.45
+    lo, hi = 0.05, 3.0
+    for _ in range(18):
+        mid = 0.5 * (lo + hi)
+        if _bs_price(spot, strike, t_yrs, mid, is_call) > px:
+            hi = mid
+        else:
+            lo = mid
+    return 0.5 * (lo + hi)
+
+def _parse_num(val):
+    s = str(val or "").replace(",", "").strip()
+    if not s or s == "--":
+        return 0.0
+    try:
+        return float(s)
+    except Exception:
+        return 0.0
+
+def fetch_nasdaq_symbol(ticker):
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    now_ts = now_dt.timestamp()
+    d_from = now_dt.strftime("%Y-%m-%d")
+    d_to = (now_dt + datetime.timedelta(days=125)).strftime("%Y-%m-%d")
+    for ac in ("stocks", "etf"):
+        url = (f"https://api.nasdaq.com/api/quote/{ticker}/option-chain"
+               f"?assetclass={ac}&limit=5000&fromdate={d_from}&todate={d_to}"
+               f"&excode=oprac&callput=callput&money=all&type=all")
+        try:
+            cmd = ["curl", "-sS", "-L", "--compressed", "-m", "15", "-A", UA, "-H", "Accept: application/json", url]
+            r = subprocess.run(cmd, capture_output=True)
+            if r.returncode != 0 or not r.stdout:
+                continue
+            d = json.loads(r.stdout.decode("utf-8", "ignore"))
+        except Exception:
+            continue
+        data = d.get("data") or {}
+        rows = (data.get("table") or {}).get("rows") or []
+        if not rows:
+            continue
+        m = re.search(r"\$([0-9,.]+)", data.get("lastTrade") or "")
+        if not m:
+            continue
+        spot = _parse_num(m.group(1))
+        if spot <= 0:
+            continue
+        contracts = []
+        for row in rows:
+            drill = row.get("drillDownURL") or ""
+            dm = re.search(r"---(\d{6})c", drill)
+            if not dm or not row.get("strike"):
+                continue
+            yy, mm, dd = int("20" + dm.group(1)[:2]), int(dm.group(1)[2:4]), int(dm.group(1)[4:6])
+            exp_dt = datetime.datetime(yy, mm, dd, 21, 0, tzinfo=datetime.timezone.utc)
+            t_yrs = max(1.0, (exp_dt.timestamp() - now_ts) / 86400.0) / 365.0
+            if t_yrs > 0.35:
+                continue
+            exp_str = f"{yy:04d}-{mm:02d}-{dd:02d}"
+            k = _parse_num(row["strike"])
+            if k <= 0:
+                continue
+            for is_call, oik, bk, ak, lk in [
+                (True, "c_Openinterest", "c_Bid", "c_Ask", "c_Last"),
+                (False, "p_Openinterest", "p_Bid", "p_Ask", "p_Last"),
+            ]:
+                oi = _parse_num(row.get(oik))
+                if oi <= 0:
+                    continue
+                b, a, l = _parse_num(row.get(bk)), _parse_num(row.get(ak)), _parse_num(row.get(lk))
+                px = 0.5 * (b + a) if (b > 0 and a >= b) else l
+                iv = _solve_iv(spot, k, t_yrs, px, is_call)
+                contracts.append({"exp": exp_str, "t_yrs": t_yrs, "strike": k, "is_call": is_call, "oi": oi, "iv": iv})
+        res = compute_metrics(ticker + "USDT", "Nasdaq期权", spot, contracts, mult=100.0)
+        if res:
+            return res
+    return None
+
 def fetch_deribit_crypto():
     out = []
     now_ms = time.time() * 1000.0
@@ -315,34 +411,63 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "gex-snapshot.json"))
     ap.add_argument("--tickers", nargs="*", default=DEFAULT_US_TICKERS)
+    ap.add_argument("--merge-existing", action="store_true", help="Preserve prior valid US/crypto symbols if live fetch returns empty/pre-market reset")
     args = ap.parse_args()
 
     items = {}
+    if args.merge_existing and os.path.exists(args.out):
+        try:
+            old = json.loads(Path(args.out).read_text(encoding="utf-8"))
+            for s in (old.get("symbols") or []):
+                if s and s.get("sym"):
+                    items[s["sym"]] = s
+            log(f"Loaded {len(items)} existing symbols from {args.out} for merge")
+        except Exception as e:
+            log("Merge load skipped:", e)
+
     log("Fetching Deribit Crypto options...")
     for m in fetch_deribit_crypto():
         items[m["sym"]] = m
         log(f"  [Crypto] {m['sym']:8s} spot={m['spot']:<9g} netGex={m['netGex']:+7.2f}M PW={m['pw']} HVL={m['hvl']} CW={m['cw']}")
 
-    log(f"Fetching Yahoo US Stock/ETF options ({len(args.tickers)} tickers)...")
-    cj = None
-    try:
-        cj, crumb = yahoo_session()
+    if args.tickers:
+        log(f"Fetching Nasdaq (primary) + Yahoo (fallback) US Stock/ETF options ({len(args.tickers)} tickers)...")
+        cj, crumb = None, None
         def worker(tk):
-            try: return fetch_yahoo_symbol(tk, cj, crumb)
-            except Exception as e: return None
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            for m in pool.map(worker, args.tickers):
+            res = None
+            try: res = fetch_nasdaq_symbol(tk)
+            except Exception: res = None
+            return tk, res
+        missing = []
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for tk, m in pool.map(worker, args.tickers):
                 if m:
                     items[m["sym"]] = m
-                    log(f"  [US]     {m['sym']:8s} spot={m['spot']:<9g} netGex={m['netGex']:+7.2f}M PW={m['pw']} HVL={m['hvl']} CW={m['cw']}")
-    finally:
-        if cj and os.path.exists(cj):
-            os.remove(cj)
+                    log(f"  [US]     {m['sym']:8s} ({m['src']}) spot={m['spot']:<9g} netGex={m['netGex']:+7.2f}M PW={m['pw']} HVL={m['hvl']} CW={m['cw']}")
+                else:
+                    missing.append(tk)
+        if missing:
+            log(f"Yahoo fallback for {len(missing)} remaining tickers...")
+            try:
+                cj, crumb = yahoo_session()
+                def y_worker(tk):
+                    try: return fetch_yahoo_symbol(tk, cj, crumb)
+                    except Exception: return None
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    for m in pool.map(y_worker, missing):
+                        if m:
+                            items[m["sym"]] = m
+                            log(f"  [US-Y]   {m['sym']:8s} ({m['src']}) spot={m['spot']:<9g} netGex={m['netGex']:+7.2f}M PW={m['pw']} HVL={m['hvl']} CW={m['cw']}")
+            except Exception as e:
+                log("Yahoo fallback skipped:", e)
+            finally:
+                if cj and os.path.exists(cj):
+                    os.remove(cj)
 
     payload = {
         "updatedAt": int(time.time() * 1000),
         "updatedIso": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source": "Deribit + Yahoo Finance Options (Black-Scholes GEX/HVL)",
+        "source": "Deribit + Nasdaq/Yahoo Options (Black-Scholes GEX/HVL)",
         "count": len(items),
         "symbols": sorted(items.values(), key=lambda x: abs(x["netGex"]), reverse=True)
     }

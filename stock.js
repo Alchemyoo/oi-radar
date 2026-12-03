@@ -64,7 +64,7 @@
 
     SPCX:{n:'SpaceX (未上市估值)',s:'preipo'},OPENAI:{n:'OpenAI (未上市估值)',s:'preipo'},
     UNITREE:{n:'宇树科技 Unitree',s:'preipo'},ZHIPU:{n:'智谱 AI',s:'preipo'},
-    MINIMAX:{n:'MiniMax 稀宇科技',s:'preipo'},ANT:{n:'蚂蚁集团 Ant',s:'preipo'},
+    MINIMAX:{n:'MiniMax 稀宇科技',s:'preipo'},
     MOONSHOT:{n:'月之暗面 Kimi',s:'preipo'},CXMT:{n:'长鑫存储 CXMT',s:'preipo'},
     OURA:{n:'Oura 智能指环',s:'preipo'},KSTR:{n:'Kstar 独角兽',s:'preipo'},
 
@@ -109,6 +109,7 @@
     USDBRL:{n:'美元/巴西雷亚尔',s:'macro'},USDEX:{n:'美元指数合约',s:'macro'},
 
     COST:{n:'好市多 Costco',s:'us_other',tv:'NASDAQ:COST'},LLY:{n:'礼来制药 Eli Lilly',s:'us_other',tv:'NYSE:LLY'},
+    ANT:{n:'Anthropic (AI 正股)',s:'us_other',tv:'NASDAQ:ANT'},
     BRKB:{n:'伯克希尔哈撒韦 B',s:'us_other',tv:'NYSE:BRK.B'},JPM:{n:'摩根大通 JPMorgan',s:'us_other',tv:'NYSE:JPM'},
     GS:{n:'高盛集团 Goldman',s:'us_other',tv:'NYSE:GS'},V:{n:'Visa 维萨',s:'us_other',tv:'NYSE:V'},
     WMT:{n:'沃尔玛 Walmart',s:'us_other',tv:'NYSE:WMT'},UNH:{n:'联合健康 UNH',s:'us_other',tv:'NYSE:UNH'},
@@ -191,7 +192,7 @@
     const cdf=d1>=0?cdf1:(1-cdf1);
     return [pdf/(spot*ivc*sq),isCall?cdf:(cdf-1)];
   }
-  async function gexRefreshCryptoLive(){
+  async function gexRefreshCryptoLive(silent){
     if(GEX.liveBusy)return;
     GEX.liveBusy=true;
     try{
@@ -206,7 +207,8 @@
       const specs=[
         [bR?.result,'BTC','BTCUSDT'],
         [eR?.result,'ETH','ETHUSDT'],
-        [uR?.result,'SOL_USDC','SOLUSDT']
+        [uR?.result,'SOL_USDC','SOLUSDT'],
+        [uR?.result,'XRP_USDC','XRPUSDT']
       ];
       let upd=0;
       for(const [arr,pfx,sym] of specs){
@@ -252,9 +254,9 @@
         GEX.map.set(sym,nextObj);upd++;
       }
       GEX.list=[...GEX.map.values()].sort((a,b)=>Math.abs(b.netGex)-Math.abs(a.netGex));
-      if(upd>0){GEX.updatedAt=nowMs;toast(`已实时刷新 ${upd} 个加密期权 GEX / HVL 墙数据 (Deribit)`)}
+      if(upd>0){GEX.updatedAt=nowMs;if(!silent)toast(`已实时刷新 ${upd} 个加密期权 GEX / HVL 墙数据 (Deribit)`)}
     }catch(e){}
-    finally{GEX.liveBusy=false;stockRender()}
+    finally{GEX.liveBusy=false;stockRender();if(typeof dtTacticalDraw==='function')dtTacticalDraw()}
   }
 
   root.GexState={get raw(){return GEX},loadQuiet:gexLoadQuiet,of:gexOf,refreshCryptoLive:gexRefreshCryptoLive};
