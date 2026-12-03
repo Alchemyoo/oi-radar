@@ -254,7 +254,16 @@ const SmcCore=(function(){
     const vs=Math.max(0,last-20);
     for(let k=vs;k<last;k++)avgV20+=(bars[k].q||bars[k].v*bars[k].c||0);
     avgV20=last>vs?avgV20/(last-vs):vNow;
-    const volRatio=avgV20>0?vNow/avgV20:1;
+    let volRatio=avgV20>0?vNow/avgV20:1;
+    /* 当前实时K线刚开盘时成交量不足前20根均量的40%，回退采用最新已收盘K线评估量能，避免误报0.05x */
+    if(last>=22&&volRatio<0.4){
+      const vClosed=bars[last-1].q||bars[last-1].v*bars[last-1].c||0;
+      const vsClosed=Math.max(0,last-21);
+      let avgClosed=0;
+      for(let k=vsClosed;k<last-1;k++)avgClosed+=(bars[k].q||bars[k].v*bars[k].c||0);
+      avgClosed=(last-1)>vsClosed?avgClosed/(last-1-vsClosed):vClosed;
+      if(avgClosed>0)volRatio=vClosed/avgClosed;
+    }
     const bws=[];for(let k=Math.max(20,last-100);k<=last;k++)if(sigma[k]>0&&closes[k]>0)bws.push(sigma[k]/closes[k]);
     bws.sort((a,b)=>a-b);
     const medBw=bws.length?bws[Math.floor(bws.length/2)]:(sNow/Math.max(1e-9,cNow));
@@ -425,7 +434,13 @@ function smcPaint(r){
   h+='</tbody></table></div>';
   h+='<p class="muted hint" style="margin-top:6px">口径：合约 '+SMCUI.tf+' K线 320 根 · 摆动长度 10 · 已突破/已扫过的历史 EQH/EQL 自动剔除，默认仅展示 ±8%（或 4×ATR）内的近端可挂单区域。</p>';
   body.innerHTML=h;
-  body.querySelectorAll('[data-smc-tf]').forEach(b=>b.onclick=()=>{SMCUI.tf=b.dataset.smcTf;smcRender()});
+  body.querySelectorAll('[data-smc-tf]').forEach(b=>b.onclick=()=>{
+    SMCUI.tf=b.dataset.smcTf;
+    if(typeof dtTacticalLoad==='function'&&typeof S!=='undefined'&&S.dt&&S.dt.sym&&S.tac&&S.tac.tf!==SMCUI.tf){
+      dtTacticalLoad(S.dt.sym,SMCUI.tf);
+    }
+    smcRender();
+  });
   const tfBtn=body.querySelector('#smcToggleFar');
   if(tfBtn)tfBtn.onclick=()=>{SMCUI.showFar=!SMCUI.showFar;smcPaint(r)};
   body.querySelectorAll('[data-rk-en],[data-rk-sl],[data-rk-tp]').forEach(b=>b.onclick=()=>{

@@ -437,12 +437,12 @@ input[type=number]{text-align:right}
 <script src="radar.js?v=20261004-3"></script>
 <script src="rolling-oi.js?v=20261007-rolling1"></script>
 <script src="rolling-scan.js?v=20261125-rs2"></script>
-<script src="whale.js?v=20261125-live6"></script>
-<script src="stock.js?v=20261203-gex2"></script>
+<script src="whale.js?v=20261203-live7"></script>
+<script src="stock.js?v=20261203-gex3"></script>
 <script src="capview.js?v=20261129-cap2"></script>
 <script src="cg.js?v=20261115-cg24"></script>
-<script src="smc.js?v=20261129-rs7"></script>
-<script src="decision.js?v=20261130-dc10"></script>
+<script src="smc.js?v=20261203-rs8"></script>
+<script src="decision.js?v=20261203-dc11"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -834,6 +834,11 @@ async function dtLoad(){
   if(!sym){toast('请输入合约');return}
   const validSym=!S.symSet.size||S.symSet.has(sym)||(S.allSymSet&&S.allSymSet.has(sym))||(typeof isTradFiSymbol==='function'&&isTradFiSymbol(sym));
   if(!validSym){ban('#dtBan','err',`未找到 USDT 永续合约 <b>${escText(sym)}</b>`);return}
+  /* 若用户通过输入框/联想切了新币，确保作战室实时条、K线战术图与清算卡同步切换 */
+  if(S.tac&&S.tac.sym!==sym){
+    if(typeof dtCockpitSync==='function')dtCockpitSync(sym);
+    if(typeof cgDetail==='function')cgDetail(sym);
+  }
   let t0=Date.parse($('#dtStart').value),t1=Date.parse($('#dtEnd').value);
   if(!isFinite(t0)||!isFinite(t1)){toast('请选择日期范围');return}
   if(t1<t0)[t0,t1]=[t1,t0];
@@ -1047,7 +1052,7 @@ function bind(){
   si.onfocus=dtDropRender;
   $('#dtDrop').onclick=e=>{
     const d=e.target.closest('div[data-s]');
-    if(d){dtSetSym(d.dataset.s);$('#dtDrop').classList.remove('on');dtLoad()}
+    if(d){$('#dtDrop').classList.remove('on');dtOpen(d.dataset.s)}
   };
   document.addEventListener('click',e=>{if(!e.target.closest('.picker'))$('#dtDrop').classList.remove('on')});
   $('#dtStar').onclick=dtStarToggle;
@@ -1183,7 +1188,7 @@ function init(){
   if(scRestore(last)){
     $$('#scUni button').forEach(b=>b.classList.toggle('on',+b.dataset.u===S.sc.U));
     $$('#scMode button').forEach(b=>b.classList.toggle('on',b.dataset.m===(S.sc.mode||'pct')));
-    if(S.sc.mode==='z'){$('#scOiLbl').textContent='OI净变z≥';$('#scOiUnit').textContent='σ';$('#scOiPct').value=2}
+    if(S.sc.mode==='z'){const lbl=$('#scOiLbl'),unit=$('#scOiUnit');if(lbl)lbl.textContent='OI净变z≥';if(unit)unit.textContent='σ';$('#scOiPct').value=2}
     if(S.sc.params){$('#scOiPct').value=S.sc.params.oiPct;$('#scPxPct').value=S.sc.params.pxPct;$('#scMinOi').value=S.sc.params.minOi}
     scRender();scMeta();
 
@@ -1932,6 +1937,7 @@ async function dtTacticalLoad(sym,tf){
   const T=S.tac;
   tf=tf||T.tf||'15m';
   T.sym=sym;T.tf=tf;T.loading=true;T.err='';T.rs=null;
+  $$('#dtTacTf button').forEach(b=>b.classList.toggle('on',b.dataset.tf===tf));
   dtTacticalDraw();
   try{
     const reqs=[jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=320`,15000)];
@@ -1945,7 +1951,9 @@ async function dtTacticalLoad(sym,tf){
       ?SmcCore.calcRegimeSwitch(T.bars,T.pocBars):null;
     T.loading=false;
     if(typeof SmcState!=='undefined'&&SmcState.SMCUI){
-      SmcState.smcEnsureData(sym,tf).then(()=>{if(S.dt.sym===sym)dtTacticalDraw()}).catch(()=>{});
+      /* 同步 SMC 面板周期，避免战术图切 1h 后多周期分析卡片停在旧周期 */
+      SmcState.SMCUI.tf=tf;
+      SmcState.smcEnsureData(sym,tf).then(()=>{if(S.dt.sym===sym){if(typeof smcRender==='function')smcRender();dtTacticalDraw()}}).catch(()=>{});
     }
     if(typeof GexState!=='undefined'&&typeof GexState.loadQuiet==='function'){
       GexState.loadQuiet(false).then(()=>{

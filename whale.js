@@ -106,8 +106,9 @@ function whaleRender(){
   host.innerHTML=html;
   const sel=$('#whaleSel');if(sel)sel.onchange=()=>{WHALE.coin=sel.value;whaleRender()};
   const ck=$('#whaleToCockpit');if(ck)ck.onclick=()=>{
-    const base=whaleSym(c.coin),cand=(typeof S!=='undefined'&&S.symSet&&!S.symSet.has(base+'USDT')&&S.symSet.has('1000'+base+'USDT'))?'1000'+base+'USDT':base+'USDT';
-    if(typeof setJumpContext==='function')setJumpContext(coins.map(x=>whaleSym(x.coin)+'USDT'),'巨鲸持仓');
+    const toSym=cCoin=>{const base=whaleSym(cCoin);return(typeof S!=='undefined'&&S.symSet&&!S.symSet.has(base+'USDT')&&S.symSet.has('1000'+base+'USDT'))?'1000'+base+'USDT':base+'USDT'};
+    const cand=toSym(c.coin);
+    if(typeof setJumpContext==='function')setJumpContext(coins.map(x=>toSym(x.coin)),'巨鲸持仓');
     if(typeof jumpSym==='function')jumpSym(cand);
   };
   $$('#whaleTabs button').forEach(b=>b.onclick=()=>{WHALE.tab=b.dataset.t;whaleRender();if(WHALE.tab==='liq')whaleLiveStart(c.coin);else whaleLiveStop()});
@@ -254,19 +255,21 @@ function whaleLiveStart(coin){
   };
   run();
   WHALE.liveTimer=setInterval(()=>{
-    if(WHALE.tab!=='liq'||!document.querySelector('#whaleHost'))return;
+    /* 仅在当前停留于巨鲸标签且页面可见时轮询实时清算，避免切走标签后持续消耗后台请求 */
+    if(WHALE.tab!=='liq'||WHALE.coin!==coin||document.hidden||(typeof Layout!=='undefined'&&Layout.current!=='whale')||!document.querySelector('#whaleHost'))return;
     run();
   },15000);
 }
 async function whaleLiveTick(coin){
   const snap=WHALE.data&&WHALE.data.coins.find(x=>x.coin===coin);
   const meta=await hlPost({type:'metaAndAssetCtxs'},10000);
+  if(WHALE.coin!==coin)return;
   let mark=null;
   try{
     const i=meta[0].universe.findIndex(u=>u.name===coin);
     if(i>=0)mark=+meta[1][i].markPx;
   }catch(e){}
-  WHALE.live={coin,ts:Date.now(),mark:mark!=null?mark:(snap&&snap.mark)||null,deep:(WHALE.live&&WHALE.live.deep)||null,err:null};
+  WHALE.live={coin,ts:Date.now(),mark:mark!=null?mark:(snap&&snap.mark)||null,deep:(WHALE.live&&WHALE.live.coin===coin&&WHALE.live.deep)||null,err:null};
   const box=$('#liqLiveBox');
   if(box)box.innerHTML=whaleLiveBlock(WHALE.live);
 }
@@ -279,10 +282,12 @@ async function whaleLiveDeep(coin){
   const addrs=[...new Set((snap.holders||[]).slice(0,40).map(h=>whaleFull(h.a)))];
   const out=[];
   for(let i=0;i<addrs.length;i+=8){
+    if(WHALE.coin!==coin)return;
     const batch=addrs.slice(i,i+8);
     const rs=await Promise.all(batch.map(a=>hlPost({type:'clearinghouseState',user:a},12000).catch(()=>null)));
     rs.forEach((d,idx)=>{if(d&&d.assetPositions)out.push({a:batch[idx],d})});
   }
+  if(WHALE.coin!==coin)return;
   const rows=[];
   for(const {d} of out){
     for(const ap of d.assetPositions||[]){
@@ -293,7 +298,7 @@ async function whaleLiveDeep(coin){
       rows.push({s:szi>0?'L':'S',lq,v:Math.abs(+(p.positionValue||0))});
     }
   }
-  WHALE.live={...(WHALE.live||{}),coin,ts:Date.now(),deep:{rows,at:Date.now(),addrs:addrs.length},err:null};
+  WHALE.live={...(WHALE.live&&WHALE.live.coin===coin?WHALE.live:{}),coin,ts:Date.now(),deep:{rows,at:Date.now(),addrs:addrs.length},err:null};
   if(box)box.innerHTML=whaleLiveBlock(WHALE.live);
 }
 function whaleBin(rows,cur){

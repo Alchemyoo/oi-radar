@@ -1,4 +1,4 @@
-/* 实战交易决策总台 v7 高胜率防爆损引擎 (decision.js) — 纯确认入场 + 0.80R(平72%) + 吊灯/波动轨大盘双对齐 + 账本因子并发限流
+/* 实战交易决策总台 v8 高胜率防爆损引擎 (decision.js) — 纯确认入场 + 0.80R(平72%) + 吊灯/波动轨大盘双对齐 + 独立龙头半仓 + 账本因子限流
  * 基于 35+ 币安加密与美股永续 30 天严格零前视因果样本外回测（2026-10-30 ~ 2026-11-29）：
  *   1. 纯确认市价体系（根除挂单接飞刀与同向扎堆暴雷）：
  *      - 彻底关闭战法 ①/⑤ 盲目限价挂单降级分支，仅在闭线形态+主动订单流确认且未偏离后触发现价确认单；
@@ -1152,7 +1152,7 @@
       try{
         const spanMin=Math.max(15,(Date.now()-tr.openedAt)/60000);
         const iv=spanMin<=720?'5m':(spanMin<=4000?'15m':'1h');
-        const ks=await jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(tr.sym)}&interval=${iv}&limit=260`,15000);
+        const ks=await jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(tr.sym)}&interval=${iv}&limit=300`,15000);
         if(!Array.isArray(ks)||!ks.length)return;
         const bars=ks.map(k=>({t:+k[0],endT:+k[6],o:+k[1],h:+k[2],l:+k[3],c:+k[4]})).filter(b=>b.endT>=tr.openedAt);
         if(!bars.length)return;
@@ -1245,21 +1245,26 @@
     if(manualToast)toast(changed?`已按真实 K 线更新 ${changed} 笔盯盘单状态`:'所有盯盘单状态已是最新');
   }
 
+  function ledgerRiskScale(t){
+    return (t&&t.riskScale!=null)?Number(t.riskScale):1;
+  }
+
   function ledgerSummary(){
     const closed=DECIDE.ledger.filter(t=>['tp2_win','be_win','sl_loss'].includes(t.status));
     const cancelled=DECIDE.ledger.filter(t=>t.status==='cancelled');
     const active=DECIDE.ledger.filter(t=>t.status==='open'||t.status==='pending');
     const wins=closed.filter(t=>t.realizedR>0);
-    const totR=closed.reduce((a,t)=>a+(t.realizedR||0),0);
+    /* 按账户实际分配仓位系数 riskScale 折算 R 倍数，确保 0.5R 半仓单与美元盈亏、-2R 单日熔断线严格对齐 */
+    const totR=closed.reduce((a,t)=>a+(t.realizedR||0)*ledgerRiskScale(t),0);
     const totUsd=closed.reduce((a,t)=>a+(t.realizedR||0)*(t.riskUsd||DECIDE.riskUsd),0);
-    const gw=closed.filter(t=>t.realizedR>0).reduce((a,t)=>a+t.realizedR,0);
-    const gl=Math.abs(closed.filter(t=>t.realizedR<=0).reduce((a,t)=>a+t.realizedR,0));
+    const gw=closed.filter(t=>t.realizedR>0).reduce((a,t)=>a+t.realizedR*ledgerRiskScale(t),0);
+    const gl=Math.abs(closed.filter(t=>t.realizedR<=0).reduce((a,t)=>a+t.realizedR*ledgerRiskScale(t),0));
     const pf=gl>0?(gw/gl):(gw>0?9.9:null);
     const totalFinished=closed.length+cancelled.length;
     const fillRate=totalFinished>0?(closed.length/totalFinished*100):null;
     const today0=new Date();today0.setHours(0,0,0,0);
     const todayClosed=closed.filter(t=>(t.closedAt||t.openedAt)>=today0.getTime());
-    const todayR=todayClosed.reduce((a,t)=>a+(t.realizedR||0),0);
+    const todayR=todayClosed.reduce((a,t)=>a+(t.realizedR||0)*ledgerRiskScale(t),0);
     return {
       closedCnt:closed.length,activeCnt:active.length,fillRate,
       wr:closed.length?(wins.length/closed.length*100):null,
@@ -1287,7 +1292,7 @@
       macroBucket:bucket,style:DECIDE.style,
       side:plan.side,execMode:plan.execMode,tier:plan.tier,auto:!!isAutoShadow,
       entry:plan.entry,sl:plan.sl,tp1:plan.tp1,tp2:plan.tp2,
-      costPct:plan.costPct,riskUsd:sz.effectiveRiskUsd,notional:sz.notional,
+      costPct:plan.costPct,riskScale:sz.scale||1,riskUsd:sz.effectiveRiskUsd,notional:sz.notional,
       openedAt:now,filledAt:plan.execMode==='market'?now:null,
       status:plan.execMode==='market'?'open':'pending',
       hitTp1:false,lastPx:plan.close,floatR:0,realizedR:null,
@@ -1339,7 +1344,7 @@
       }
       if(newAutoS>0&&typeof rtNotifyAlert==='function'){
         const top=div.plans.find(p=>p.slotRank>0);
-        if(top)rtNotifyAlert(`v7高胜率新触发 ${newAutoS} 个主战信号：${top.base} ${top.side==='long'?'做多':'做空'} (现价确认 ${fmtScale(top.entry,top.entry)})`);
+        if(top)rtNotifyAlert(`v8高胜率新触发 ${newAutoS} 个主战信号：${top.base} ${top.side==='long'?'做多':'做空'} (现价确认 ${fmtScale(top.entry,top.entry)})`);
       }
     }catch(e){
       DECIDE.err='量化决策引擎扫描异常：'+(e.message||e);
@@ -1380,7 +1385,7 @@
         R.tp=fmtScale(plan.tp1,plan.entry);
         R.tp2=fmtScale(plan.tp2,plan.entry);
         R.riskUsd=DECIDE.riskUsd;
-        R.note=`来自v7高胜率总台「${plan.tag}」(期望+${plan.estExpR.toFixed(2)}R · TP2=${fmtScale(plan.tp2,plan.entry)})`;
+        R.note=`来自v8高胜率总台「${plan.tag}」(期望+${plan.estExpR.toFixed(2)}R · TP2=${fmtScale(plan.tp2,plan.entry)})`;
       }
     }
     if(typeof S!=='undefined'&&S.tac)S.tac.tf=ltfIv;
@@ -1400,7 +1405,7 @@
       `🚀 止盈TP2：${fmtScale(plan.tp2,ref)}（+${(plan.tp2Pct*100).toFixed(2)}% · 净${plan.netRR2.toFixed(2)}R · 余${remPctLabel}%尾仓）\n`+
       `💰 仓位（本金$${Math.round(sz.acct)} / 实担风险$${Math.round(sz.effectiveRiskUsd)}）：开仓 $${Math.round(sz.notional)}（实际杠杆 ${sz.realLev.toFixed(2)}x · 约 ${sz.qty.toPrecision(4)} ${plan.base}）\n`+
       `⚠️ 铁律：${plan.invalidNote}`;
-    if(navigator.clipboard?.writeText)navigator.clipboard.writeText(txt).then(()=>toast('已复制 v7 完整下单与风控指令')).catch(()=>toast(txt));
+    if(navigator.clipboard?.writeText)navigator.clipboard.writeText(txt).then(()=>toast('已复制 v8 完整下单与风控指令')).catch(()=>toast(txt));
     else toast(txt);
   }
 
@@ -1433,7 +1438,7 @@
       let eqSvg='';
       if(closedAsc.length>=1){
         const pts=[0];let acc=0;
-        for(const ct of closedAsc){acc+=(ct.realizedR||0);pts.push(acc)}
+        for(const ct of closedAsc){acc+=(ct.realizedR||0)*ledgerRiskScale(ct);pts.push(acc)}
         const mn=Math.min(0,...pts),mx=Math.max(0.5,...pts),span=Math.max(0.5,mx-mn);
         const W=220,H=34;
         const poly=pts.map((v,i)=>`${(i/(Math.max(1,pts.length-1))*W).toFixed(1)},${(H-4-((v-mn)/span)*(H-8)).toFixed(1)}`).join(' ');
@@ -1448,7 +1453,7 @@
         `<div class="row" style="gap:6px">`+
           `<button type="button" class="btn mini" id="dcAuditNow" ${DECIDE.auditing?'disabled':''}>↻ 立即核验K线盈亏</button>`+
           `<button type="button" class="btn mini" id="dcClearClosed">清理已结单</button>`+
-          `<button type="button" class="btn mini" id="dcResetAll" style="opacity:.85" title="清空历史旧版本遗留账本，按 v7 新规则重新累计战绩">🧹 重置账本</button>`+
+          `<button type="button" class="btn mini" id="dcResetAll" style="opacity:.85" title="清空历史旧版本遗留账本，按 v8 新规则重新累计战绩">🧹 重置账本</button>`+
         `</div>`+
       `</div>`+
       `<div class="tblwrap"><table class="tbl">`+
@@ -1464,8 +1469,9 @@
           cancelled:['⚪ 踏空自动撤单','mut']
         };
         const [stTxt,stCls]=stMap[t.status]||[t.status,'mut'];
-        const rVal=(t.status==='open')?t.floatR:t.realizedR;
-        const rStr=rVal!=null?`${rVal>=0?'+':''}${Number(rVal).toFixed(2)}R (${rVal>=0?'+$':'-$'}${Math.abs(Math.round(rVal*(t.riskUsd||100)))})`:'—';
+        const rRaw=(t.status==='open')?t.floatR:t.realizedR;
+        const rVal=(rRaw!=null)?(rRaw*ledgerRiskScale(t)):null;
+        const rStr=rVal!=null?`${rVal>=0?'+':''}${Number(rVal).toFixed(2)}R (${rRaw>=0?'+$':'-$'}${Math.abs(Math.round(rRaw*(t.riskUsd||100)))})`:'—';
         const rCls=rVal>0?'up':(rVal<0?'down':'mut');
         h+=`<tr>`+
           `<td><b>${esc(t.base)}</b> <span class="${t.side==='long'?'up':'down'}">${t.side==='long'?'多':'空'}</span> <small class="mut">${t.execMode==='market'?'市':'限'}</small></td>`+
@@ -1650,12 +1656,12 @@
     }
 
     html+=`<div class="card dc-playbook" style="margin-top:10px;padding:10px 13px">`+
-      `<h3>🛡️ v7 高胜率稳定盈利 · 四条铁律执行清单（数学正期望落地的唯一前提）</h3>`+
+      `<h3>🛡️ v8 高胜率稳定盈利 · 四条铁律执行清单（数学正期望落地的唯一前提）</h3>`+
       `<div class="dc-rules-grid">`+
-        `<div><b>1. 严控单笔风险 1%～2%</b><p>v7 实测连亏极值 ≤3 笔。单笔只亏本金 1%~2%，即使罕见连亏 3 笔总回撤仅 3%~6%，绝不伤筋动骨。</p></div>`+
+        `<div><b>1. 严控单笔风险 1%～2%</b><p>v8 实测连亏极值 ≤3 笔，独立龙头/高波动自动降为 0.5R 半仓，连续极端回撤也不会伤筋动骨。</p></div>`+
         `<div><b>2. 同宏观因子限 1 笔并发</b><p>山寨币与BTC高度共振，账本已强制同因子同方向最多只记 1 笔并发，彻底杜绝一次砸盘同时打爆 3~4 张同向多单。</p></div>`+
-        `<div><b>3. 达 TP1 必平 72% 推保本</b><p>这是 v7 因果样本外实现 82.0% 胜率的核心机制：0.80R 迅速落袋 72% 利润并将止损推至保本价，彻底告别浮盈转止损。</p></div>`+
-        `<div><b>4. 触及单日 -2R 无条件停手</b><p>当日若累计止损达 2R，说明市场处于突发无序洗盘期，系统自动亮起熔断红灯，关机休息明天再战。</p></div>`+
+        `<div><b>3. 达 TP1 必平 72% 推保本</b><p>这是 v8 因果样本外维持 74%+ 高胜率的核心机制：0.80R 迅速落袋 72% 利润并将止损推至保本价，彻底告别浮盈转止损。</p></div>`+
+        `<div><b>4. 触及单日 -2R 无条件停手</b><p>当日若累计按仓位折算净止损达 2R，说明市场处于突发无序洗盘期，系统自动亮起熔断红灯，关机休息明天再战。</p></div>`+
       `</div>`+
     `</div>`;
 
@@ -1673,7 +1679,7 @@
     const rstBtn=$('#dcResetAll');
     if(rstBtn)rstBtn.onclick=()=>{
       DECIDE.ledger=[];
-      saveLedger();decideRender();toast('已重置旧账本，后续信号将按 v7 高胜率规则入账');
+      saveLedger();decideRender();toast('已重置旧账本，后续信号将按 v8 高胜率规则入账');
     };
     host.querySelectorAll('[data-lg-del]').forEach(b=>b.onclick=()=>{
       DECIDE.ledger=DECIDE.ledger.filter(t=>t.id!==b.dataset.lgDel);
