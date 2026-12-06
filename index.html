@@ -139,7 +139,7 @@ input[type=number]{text-align:right}
 #stTime{overflow-wrap:anywhere;max-width:100%}
 #toast.on{opacity:1;transform:translateX(-50%)}
 </style>
-<link rel="stylesheet" href="layout.css?v=20261115-cg105">
+<link rel="stylesheet" href="layout.css?v=20261115-cg106">
 </head>
 <body>
 <header id="hdr">
@@ -437,12 +437,14 @@ input[type=number]{text-align:right}
 <script src="radar.js?v=20261004-3"></script>
 <script src="rolling-oi.js?v=20261007-rolling1"></script>
 <script src="rolling-scan.js?v=20261125-rs2"></script>
-<script src="whale.js?v=20261203-live7"></script>
-<script src="stock.js?v=20261203-gex3"></script>
-<script src="capview.js?v=20261129-cap2"></script>
-<script src="cg.js?v=20261115-cg24"></script>
+<script src="whale.js?v=20261206-integrity1"></script>
+<script src="stock.js?v=20261206-integrity1"></script>
+<script src="capview.js?v=20261206-integrity1"></script>
+<script src="cg.js?v=20261115-cg25"></script>
 <script src="smc.js?v=20261203-rs8"></script>
-<script src="decision.js?v=20261203-dc11"></script>
+<script src="ledger-replay.js?v=20261206-integrity1"></script>
+<script src="ledger-audit.js?v=20261206-integrity1"></script>
+<script src="decision.js?v=20261206-integrity1"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -523,14 +525,31 @@ let apiCooldownUntil=0;
 const activeRequests=new Set();
 function abortActiveRequests(){for(const ctl of activeRequests)ctl.abort()}
 function fetchX(url,as,timeout,scope){
-  if(apiCooldownUntil>Date.now())return Promise.reject(Object.assign(new Error('API 冷却中'),{status:429,cooldown:true}));
-  const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),timeout||20000);activeRequests.add(ctl);
-  const cancel=()=>ctl.abort();
+  let origin='local';
+  try{origin=new URL(url,typeof location!=='undefined'?location.href:'https://alchemyoo.github.io/oi-radar/').origin}catch(e){}
+  const cooldowns=fetchX.cooldowns||(fetchX.cooldowns=new Map()),binance=origin==='https://www.binance.com';
+  const until=Math.max(cooldowns.get(origin)||0,binance?apiCooldownUntil:0);
+  if(until>Date.now())return Promise.reject(Object.assign(new Error('API 冷却中'),{status:429,cooldown:true}));
+  const ctl=new AbortController();activeRequests.add(ctl);
+  let timedOut=false;
+  const deadline=new Promise((resolve,reject)=>ctl.signal.addEventListener('abort',()=>reject(Object.assign(new Error(timedOut?'请求超时':'Request aborted'),{name:timedOut?'TimeoutError':'AbortError'})),{once:true}));
+  const t=setTimeout(()=>{timedOut=true;ctl.abort()},timeout||20000),cancel=()=>ctl.abort();
   if(scope?.signal?.aborted)cancel();else if(scope?.signal)scope.signal.addEventListener('abort',cancel,{once:true});
-  return fetch(url,{signal:ctl.signal}).then(r=>{
-    if(!r.ok){const e=new Error('HTTP '+r.status);e.status=r.status;e.retryAfter=r.headers.get('Retry-After');if(r.status===429||r.status===418){const sec=Number(e.retryAfter)||30;apiCooldownUntil=Math.max(apiCooldownUntil,Date.now()+Math.min(sec,300)*1000)}throw e}
+  let request;
+  try{request=ctl.signal.aborted?Promise.reject(Object.assign(new Error('Request aborted'),{name:'AbortError'})):fetch(url,{signal:ctl.signal,...(scope?.cache?{cache:scope.cache}:{})})}catch(e){request=Promise.reject(e)}
+  return Promise.race([Promise.resolve(request).then(r=>{
+    if(!r.ok){
+      const e=new Error('HTTP '+r.status);e.status=r.status;e.retryAfter=r.headers?.get?.('Retry-After');
+      if(r.status===429||r.status===418){
+        const sec=Number(e.retryAfter),now=Date.now();
+        const next=Number.isFinite(sec)&&sec>0?now+sec*1000:Math.max(now+30000,Date.parse(e.retryAfter)||0);
+        cooldowns.set(origin,Math.max(cooldowns.get(origin)||0,next));
+        if(binance)apiCooldownUntil=Math.max(apiCooldownUntil,next);
+      }
+      throw e;
+    }
     return as==='blob'?r.blob():r.json();
-  }).finally(()=>{clearTimeout(t);activeRequests.delete(ctl);scope?.signal?.removeEventListener('abort',cancel)});
+  }),deadline]).finally(()=>{clearTimeout(t);activeRequests.delete(ctl);scope?.signal?.removeEventListener('abort',cancel)});
 }
 const jget=(u,to,scope)=>fetchX(u,'json',to,scope);
 const bget=(u,to,scope)=>fetchX(u,'blob',to,scope);
@@ -741,6 +760,14 @@ function dtSetSym(sym){
   if(sym&&!sym.endsWith('USDT')){
     if(S.symSet.has(sym+'USDT')||(typeof isTradFiSymbol==='function'&&isTradFiSymbol(sym+'USDT')))sym=sym+'USDT';
   }
+  if(S.dt.sym!==sym){
+    S.dt.request=(S.dt.request||0)+1;S.dt.fhRequest=(S.dt.fhRequest||0)+1;
+    S.dt.rows=[];S.dt.day=[];S.dt.px={};S.dt.miss=[];S.dt.fh=null;S.dt.fhSym=null;S.dt.fhPending=null;S.dt.fhLoading=false;S.dt.dataSym=null;S.dt.loading=false;
+    if(S.tac){S.tac.ctl?.abort();S.tac.requestId=(S.tac.requestId||0)+1;S.tac.bars=null;S.tac.pocBars=null;S.tac.rs=null;S.tac.loading=false}
+    if(typeof dtDayRender==='function')dtDayRender();if(typeof dtMinRender==='function')dtMinRender();if(typeof dtChips==='function')dtChips(null);
+    const load=$('#dtLoad'),bar=$('#dtBar'),cap=$('#dtCap'),fh=$('#fhTbl tbody'),chips=$('#fhChips');
+    if(load)load.disabled=false;if(bar)bar.classList.remove('on');if(cap)cap.textContent='待加载';if(fh)fh.innerHTML='';if(chips)chips.style.display='none';
+  }
   S.dt.sym=sym;store.set(LSK.sym,sym);
   $('#dtSym').value=sym;
   const fav=S.fav.has(sym);
@@ -816,6 +843,7 @@ function dtTab(t){
   if(t==='fh')fhLoad();
 }
 function dtCsv(){
+  if(S.dt.loading||S.dt.dataSym!==S.dt.sym){toast('当前币种数据尚未加载完成');return}
   if(S.dt.tab==='day'){
     if(!S.dt.day||!S.dt.day.length){toast('无可导出数据');return}
     csvDown(`${S.dt.sym}_OI日汇总.csv`,
@@ -852,7 +880,7 @@ async function dtLoad(){
   store.set(LSK.start,days[0]);store.set(LSK.end,days[days.length-1]);
   const request=S.dt.request=(S.dt.request||0)+1;
   const current=()=>request===S.dt.request&&sym===S.dt.sym;
-  S.dt.rows=[];S.dt.days=[];S.dt.px={};
+  S.dt.rows=[];S.dt.day=[];S.dt.px={};S.dt.miss=[];S.dt.dataSym=null;
   dtDayRender();dtMinRender();
   if(typeof lsRender==='function')lsRender();if(typeof smcRefresh==='function')smcRefresh();
   dtChips(null);
@@ -886,6 +914,7 @@ async function dtLoad(){
     S.dt.miss=miss.sort();
     dtChips(S.dt.miss);
     dtDayBuild();
+    S.dt.dataSym=sym;
     dtDayRender();dtMinRender();dtTab(S.dt.tab);
     if(typeof lsRender==='function')lsRender();if(typeof smcRefresh==='function')smcRefresh();
     setTimeout(dtChartRender,50);
@@ -1900,7 +1929,7 @@ function dtLiveStripRender(sym){
   const el=$('#dtLiveStrip');if(!el)return;
   const isSk=typeof isTradFiSymbol==='function'&&isTradFiSymbol(sym);
   const lm=S.liveMeta.get(sym),tk=S.tick[sym];
-  const cr=(typeof CAP!=='undefined'&&Array.isArray(CAP.rows))?CAP.rows.find(x=>x.sym===sym):null;
+  const cr=(typeof CAP!=='undefined'&&typeof capFresh==='function'&&capFresh()&&Array.isArray(CAP.rows))?CAP.rows.find(x=>x.sym===sym):null;
   const sr=(typeof STOCK!=='undefined'&&Array.isArray(STOCK.rows))?STOCK.rows.find(x=>x.sym===sym):null;
   const wh=typeof whaleGetCoinSummary==='function'?whaleGetCoinSummary(sym):null;
   const px=lm?.mark??tk?.px??sr?.px??cr?.px??null;
@@ -1936,38 +1965,40 @@ function dtLiveStripRender(sym){
 async function dtTacticalLoad(sym,tf){
   const T=S.tac;
   tf=tf||T.tf||'15m';
-  T.sym=sym;T.tf=tf;T.loading=true;T.err='';T.rs=null;
+  T.ctl?.abort();
+  const requestId=T.requestId=(T.requestId||0)+1,ctl=new AbortController();T.ctl=ctl;
+  const current=()=>requestId===T.requestId&&T.sym===sym&&T.tf===tf&&!ctl.signal.aborted;
+  T.sym=sym;T.tf=tf;T.loading=true;T.err='';T.bars=null;T.pocBars=null;T.rs=null;
   $$('#dtTacTf button').forEach(b=>b.classList.toggle('on',b.dataset.tf===tf));
   dtTacticalDraw();
   try{
-    const reqs=[jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=320`,15000)];
-    if(tf==='4h')reqs.push(jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=1h&limit=320`,15000).catch(()=>null));
+    const scope={signal:ctl.signal};
+    const reqs=[jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=320`,15000,scope)];
+    if(tf==='4h')reqs.push(jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=1h&limit=320`,15000,scope).catch(()=>null));
     const [ks,pocKs]=await Promise.all(reqs);
-    if(T.sym!==sym||T.tf!==tf)return;
+    if(!current())return;
     const toBar=k=>({t:+k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5],q:+k[7]||(+k[5]*+k[4])||0});
     T.bars=ks.map(toBar);
     T.pocBars=Array.isArray(pocKs)?pocKs.map(toBar):null;
     T.rs=(typeof SmcCore!=='undefined'&&typeof SmcCore.calcRegimeSwitch==='function')
       ?SmcCore.calcRegimeSwitch(T.bars,T.pocBars):null;
-    T.loading=false;
     if(typeof SmcState!=='undefined'&&SmcState.SMCUI){
-      /* 同步 SMC 面板周期，避免战术图切 1h 后多周期分析卡片停在旧周期 */
+      /* 同步 SMC 面板周期；异步完成也必须属于当前请求。 */
       SmcState.SMCUI.tf=tf;
-      SmcState.smcEnsureData(sym,tf).then(()=>{if(S.dt.sym===sym){if(typeof smcRender==='function')smcRender();dtTacticalDraw()}}).catch(()=>{});
+      SmcState.smcEnsureData(sym,tf).then(()=>{if(current()&&S.dt.sym===sym){if(typeof smcRender==='function')smcRender();dtTacticalDraw()}}).catch(()=>{});
     }
     if(typeof GexState!=='undefined'&&typeof GexState.loadQuiet==='function'){
       GexState.loadQuiet(false).then(()=>{
-        if(S.dt.sym===sym)dtTacticalDraw();
-        if(/^(BTC|ETH|SOL|XRP)USDT$/.test(sym)&&Date.now()-(GexState.raw?.updatedAt||0)>900000&&typeof GexState.refreshCryptoLive==='function'){
-          GexState.refreshCryptoLive(true);
-        }
+        if(!current()||S.dt.sym!==sym)return;
+        dtTacticalDraw();
+        if(/^(BTC|ETH|SOL|XRP)USDT$/.test(sym)&&Date.now()-(GexState.raw?.updatedAt||0)>900000&&typeof GexState.refreshCryptoLive==='function')GexState.refreshCryptoLive(true);
       }).catch(()=>{});
     }
-    dtTacticalDraw();
   }catch(e){
-    if(T.sym!==sym)return;
-    T.loading=false;T.bars=null;T.rs=null;T.err=e.message||'K线加载失败';
-    dtTacticalDraw();
+    if(!current())return;
+    T.bars=null;T.pocBars=null;T.rs=null;T.err=e.message||'K线加载失败';
+  }finally{
+    if(current()){T.loading=false;T.ctl=null;if(T.err)ctl.abort();dtTacticalDraw()}
   }
 }
 
@@ -1995,7 +2026,7 @@ function dtTacticalDraw(){
   const smcHit=(typeof SmcState!=='undefined')?(SmcState.SMCUI.cache.get(T.sym+'|'+T.tf)||SmcState.SMCUI.cache.get(T.sym+'|15m')):null;
   const smcRes=smcHit?.res||null;
   const rs=T.rs;
-  const gx=(typeof GexState!=='undefined'&&typeof GexState.of==='function')?GexState.of(T.sym):null;
+  const gx=(typeof GexState!=='undefined'&&typeof GexState.freshOf==='function')?GexState.freshOf(T.sym):null;
   const gxReady=!!(typeof GexState!=='undefined'&&GexState.raw?.list?.length);
   const gexBtn=$('#dtTacLayers [data-ly="gex"]');
   if(gexBtn){
@@ -2470,7 +2501,7 @@ function rtNotifyAlert(msg){
 })();
 </script>
 <script src="strong.js?v=20261125-smc3"></script>
-<script src="layout.js?v=20261027-cap1-20261126b"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
+<script src="layout.js?v=20261027-cap1-20261206-integrity1"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
 <script src="coin-evidence.js?v=20261125-rolling2"></script>
 <script src="ls-ratio.js?v=20261125-ls9"></script>
 <script>stBind(false);layoutInit();window.capRadar=OiCapRadar.init(document.querySelector('#oiMarketCapRadar'),{cacheURL:'oi-radar-live.json',onCollect:true,getUniverse:()=>S.ov.list,relaySymbols:()=>[...S.ov.list].sort((a,b)=>b.vol-a.vol).slice(0,50).map(x=>x.sym),onSymbol:jumpSym});</script>

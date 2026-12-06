@@ -150,23 +150,23 @@
   };
 
   /* ---------- 全局期权 GEX / CallWall / PutWall / HVL 状态中心（股票+加密共用，支持 Deribit 浏览器直连刷新） ---------- */
-  const GEX={map:new Map(),list:[],updatedAt:0,source:'',loading:null,liveBusy:false};
+  const GEX={map:new Map(),list:[],updatedAt:0,fetchedAt:0,source:'',loading:null,liveBusy:false};
   const GEX_ALIAS={NVDLUSDT:'NVDAUSDT',TSLLUSDT:'TSLAUSDT',MUUUSDT:'MUUSDT',AMDLUSDT:'AMDUSDT',MSTUUSDT:'MSTRUSDT',MVLLUSDT:'MRVLUSDT'};
 
   async function gexLoadQuiet(force){
-    if(!force&&GEX.list.length)return GEX;
+    if(!force&&GEX.list.length&&Date.now()-GEX.fetchedAt<1800000)return GEX;
     if(GEX.loading)return GEX.loading;
     GEX.loading=(async()=>{
       try{
-        const r=await fetch('gex-snapshot.json?t='+Math.floor(Date.now()/300000),{cache:'no-cache'});
-        if(!r.ok)return GEX;
-        const d=await r.json();
+        const d=await jget('gex-snapshot.json?t='+Math.floor(Date.now()/300000),10000);
         if(d&&Array.isArray(d.symbols)){
           GEX.map.clear();
-          for(const s of d.symbols)if(s?.sym)GEX.map.set(s.sym,s);
-          GEX.list=d.symbols;
-          GEX.updatedAt=d.updatedAt||Date.now();
+          const sourceTime=Number.isFinite(+d.updatedAt)&&+d.updatedAt>0?+d.updatedAt:0;
+          for(const s of d.symbols)if(s?.sym)GEX.map.set(s.sym,{...s,updatedAt:sourceTime});
+          GEX.list=[...GEX.map.values()];
+          GEX.updatedAt=sourceTime;
           GEX.source=d.source||'';
+          GEX.fetchedAt=Date.now();
         }
       }catch(e){}
       finally{GEX.loading=null}
@@ -182,6 +182,12 @@
     const al=GEX_ALIAS[s];
     if(al&&GEX.map.get(al))return {...GEX.map.get(al),aliasOf:al};
     return null;
+  }
+
+  function gexFreshOf(sym,maxAgeMs=6*3600000,now=Date.now()){
+    const row=gexOf(sym);
+    const time=Number(row?.updatedAt);
+    return row&&!row.aliasOf&&Number.isFinite(time)&&time>0&&time<=now+60000&&now-time<=maxAgeMs?row:null;
   }
 
   /* 浏览器直连 Deribit CORS 实时刷新 BTC/ETH/SOL 期权 GEX（沿用轻量 BS Gamma 与零点翻转） */
@@ -203,9 +209,9 @@
       const nowMs=Date.now();
       const mons={JAN:0,FEB:1,MAR:2,APR:3,MAY:4,JUN:5,JUL:6,AUG:7,SEP:8,OCT:9,NOV:10,DEC:11};
       const [bR,eR,uR]=await Promise.all([
-        fetch('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option').then(r=>r.json()).catch(()=>null),
-        fetch('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=ETH&kind=option').then(r=>r.json()).catch(()=>null),
-        fetch('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=USDC&kind=option').then(r=>r.json()).catch(()=>null)
+        jget('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',12000).catch(()=>null),
+        jget('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=ETH&kind=option',12000).catch(()=>null),
+        jget('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=USDC&kind=option',12000).catch(()=>null)
       ]);
       const specs=[
         [bR?.result,'BTC','BTCUSDT'],
@@ -226,7 +232,9 @@
           const er=ps[ps.length-3],k=+ps[ps.length-2],cp=ps[ps.length-1];
           const day=parseInt(er.slice(0,-5),10),mon=mons[er.slice(-5,-2).toUpperCase()],yr=2000+parseInt(er.slice(-2),10);
           if(!isFinite(k)||mon==null)continue;
-          const expMs=Date.UTC(yr,mon,day,8,0,0),tYrs=Math.max(0.25,(expMs-nowMs)/86400000)/365;
+          const expMs=Date.UTC(yr,mon,day,8,0,0);
+          if(!Number.isFinite(expMs)||expMs<=nowMs)continue;
+          const tYrs=Math.max(0.25,(expMs-nowMs)/86400000)/365;
           if(tYrs>0.35)continue;
           const expStr=new Date(expMs).toISOString().slice(0,10);
           const oi=+r.open_interest,iv=(+r.mark_iv||55)/100,isCall=(cp==='C');
@@ -240,6 +248,7 @@
         }
         if(!sMap.size)continue;
         const ks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.65);
+        if(!ks.length)continue;
         const cwKs=ks.filter(k=>k>=spot*0.98),pwKs=ks.filter(k=>k<=spot*1.02);
         const cw=(cwKs.length?cwKs:ks).reduce((a,b)=>(sMap.get(b)[3]*1e-6+sMap.get(b)[0]*1e-3)>(sMap.get(a)[3]*1e-6+sMap.get(a)[0]*1e-3)?b:a);
         const pw=(pwKs.length?pwKs:ks).reduce((a,b)=>(sMap.get(b)[4]*1e-6+sMap.get(b)[1]*1e-3)>(sMap.get(a)[4]*1e-6+sMap.get(a)[1]*1e-3)?b:a);
@@ -247,10 +256,9 @@
         const act=cs.sort((a,b)=>b.oi-a.oi).slice(0,320);
         const gv=[];for(let gi=0;gi<31;gi++){const st=spot*0.65+(spot*0.70)*gi/30;let gs=0;for(const c of act){const [g]=_bsGammaDelta(st,c.k,c.tYrs,c.iv,c.isCall);gs+=(c.isCall?1:-1)*c.oi*g*st*st*0.01}gv.push([st,gs])}
         let hvl=null,bd=1e18;for(let gi=0;gi<gv.length-1;gi++){const [s1,g1]=gv[gi],[s2,g2]=gv[gi+1];if((g1<=0&&g2>=0)||(g1>=0&&g2<=0)){const dn=Math.abs(g1)+Math.abs(g2);const sx=dn>0?s1+(s2-s1)*Math.abs(g1)/dn:(s1+s2)/2;if(Math.abs(sx-spot)<bd){bd=Math.abs(sx-spot);hvl=sx}}}
-        const prev=GEX.map.get(sym)||{};
         const sks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.55).sort((a,b)=>a-b);
         const nextObj={
-          ...prev,sym,src:'Deribit实时',spot:+spot.toFixed(4),netGex:+(netGex/1e6).toFixed(2),
+          sym,updatedAt:nowMs,src:'Deribit实时',spot:+spot.toFixed(4),netGex:+(netGex/1e6).toFixed(2),
           cw,pw,hvl:hvl?+hvl.toFixed(4):null,pcr:+(totP/Math.max(1,totC)).toFixed(2),
           strikes:sks.slice(0,34).map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)])
         };
@@ -262,7 +270,7 @@
     finally{GEX.liveBusy=false;stockRender();if(typeof dtTacticalDraw==='function')dtTacticalDraw()}
   }
 
-  root.GexState={get raw(){return GEX},loadQuiet:gexLoadQuiet,of:gexOf,refreshCryptoLive:gexRefreshCryptoLive};
+  root.GexState={get raw(){return GEX},loadQuiet:gexLoadQuiet,of:gexOf,freshOf:gexFreshOf,refreshCryptoLive:gexRefreshCryptoLive};
 
   function isTradFiSymbol(sym){
     const s=String(sym||'').toUpperCase();
@@ -514,7 +522,7 @@
     const rowsHtml=shown.map((r,i)=>{
       const basisCls=r.basis==null?'':(Math.abs(r.basis)>=0.15?(r.basis>0?'up':'down'):'mut');
       const frCls=r.fr==null?'':(r.fr>=0.0002?'up':(r.fr<=-0.0001?'down':''));
-      const gx=gexOf(r.sym);
+      const gx=gexFreshOf(r.sym);
       const pwCell=gx?.pw!=null?`<button type="button" class="btn mini" data-sk-gx="${esc(gx.sym)}" style="padding:1px 6px;font-size:11px;color:#f6465d;border-color:rgba(246,70,93,.32)">${fPrice(gx.pw)}</button>`:'<span class="mut">—</span>';
       const cwCell=gx?.cw!=null?`<button type="button" class="btn mini" data-sk-gx="${esc(gx.sym)}" style="padding:1px 6px;font-size:11px;color:#2ebd85;border-color:rgba(46,189,133,.32)">${fPrice(gx.cw)}</button>`:'<span class="mut">—</span>';
       const hvlCell=gx

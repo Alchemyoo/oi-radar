@@ -101,7 +101,7 @@ def snap_of(bid, sym):
 
 
 def rnd(v, n=6):
-    if v is None:
+    if v is None or isinstance(v, bool):
         return None
     try:
         f = float(v)
@@ -110,6 +110,16 @@ def rnd(v, n=6):
     if f != f or f in (float('inf'), float('-inf')):
         return None
     return round(f, n)
+
+
+def oi_mcap_pct(oi, mc):
+    """Same-row USD OI / circulating cap; unknown/invalid inputs stay null."""
+    if isinstance(oi, bool) or isinstance(mc, bool):
+        return None
+    oi, mc = rnd(oi, 0), rnd(mc, 0)
+    if oi is None or mc is None or oi <= 0 or mc <= 0:
+        return None
+    return rnd(oi / mc * 100, 6)
 
 
 def compact(snap):
@@ -140,7 +150,8 @@ def compact(snap):
         'ef': rnd(etf.get('usd'), 0),
         'ed': etf.get('date'),
         'fg': fg.get('value'),
-        'omp': rnd(snap.get('oiMcapPct'), 3),
+        'ompRaw': rnd(snap.get('oiMcapPct'), 6),
+        'omp': oi_mcap_pct(snap.get('openInterest'), snap.get('marketCap')),
         'm2': rnd(stats.get('ma200Dist'), 3),
         'sn': rnd(flow.get('spotNet'), 0),
         'fn': rnd(flow.get('futNet'), 0),
@@ -151,7 +162,8 @@ def compact(snap):
         'p': {k: rnd(perf.get(k), 3) for k in ('h1', 'h4', 'h24', 'd7', 'd30', 'd90', 'ytd', 'y1')
               if perf.get(k) is not None},
     }
-    return {k: v for k, v in rec.items() if v not in (None, {}, '')}
+    return {k: v for k, v in rec.items()
+            if k in ('omp', 'ompRaw') or v not in (None, {}, '')}
 
 
 

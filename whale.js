@@ -1,6 +1,9 @@
 /* 巨鲸持仓 (Hyperliquid) — hourly snapshot cache, same-origin fetch. */
 'use strict';
-const WHALE={data:null,loading:false,err:null,coin:null,tab:'list',loadTs:0};
+const WHALE={data:null,loading:false,pending:null,err:null,coin:null,tab:'list',loadTs:0};
+const WHALE_REVALIDATE=30*60*1000,WHALE_SOURCE_MAX=2*60*60*1000;
+function whaleFresh(){const t=Number(WHALE.data?.generatedAt),age=Date.now()-t;return !!(WHALE.data&&t>0&&age>=0&&age<=WHALE_SOURCE_MAX)}
+function whaleEscape(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 
 function whaleAddr(a){return a&&a.length>=6?('0x…'+String(a).slice(-6)):'—'}
 function whaleFull(a){return /^0x/i.test(String(a))?String(a):'0x'+String(a)}
@@ -8,16 +11,23 @@ function whaleSym(coin){return coin.endsWith('-USD')?coin.slice(0,-4):coin}
 function whalePct(x){return x==null||!isFinite(x)?'—':(x>=0?'+':'')+ (x*100).toFixed(1)+'%'}
 function whaleUp(v,pos,neg){return v>0?'up':(v<0?'down':(pos||''))}
 
-async function whaleEnsureQuiet(){
-  if(WHALE.data)return WHALE.data;
-  try{
-    const r=await fetch('hl-whale-cache.json',{cache:'no-store'});
-    if(r.ok){WHALE.data=await r.json();WHALE.loadTs=Date.now();return WHALE.data}
-  }catch(e){}
-  return null;
+function whaleEnsureQuiet(){
+  if(WHALE.pending)return WHALE.pending;
+  const age=Date.now()-WHALE.loadTs;
+  if(WHALE.loadTs>0&&age>=0&&age<WHALE_REVALIDATE)return Promise.resolve(whaleFresh()?WHALE.data:null);
+  WHALE.loading=true;
+  WHALE.pending=Promise.resolve().then(async()=>{
+    try{
+      const d=await jget('hl-whale-cache.json',10000,{cache:'no-store'});
+      if(!d||!Array.isArray(d.coins))throw new Error('巨鲸快照格式无效');
+      WHALE.data=d;WHALE.loadTs=Date.now();WHALE.err=null;
+    }catch(e){WHALE.err='快照加载失败：'+e.message}
+    return whaleFresh()?WHALE.data:null;
+  }).finally(()=>{WHALE.pending=null;WHALE.loading=false});
+  return WHALE.pending;
 }
 function whaleGetCoinSummary(sym){
-  if(!WHALE.data||!Array.isArray(WHALE.data.coins))return null;
+  if(!whaleFresh()||!Array.isArray(WHALE.data.coins))return null;
   const base=String(sym||'').toUpperCase().replace(/USDT$/,'').replace(/^(1000000|10000|1000)/,'');
   const c=WHALE.data.coins.find(x=>whaleSym(x.coin)===base);
   if(!c)return null;
@@ -35,15 +45,9 @@ globalThis.whaleEnsureQuiet=whaleEnsureQuiet;
 globalThis.whaleGetCoinSummary=whaleGetCoinSummary;
 
 async function whaleOpen(){
-  if(WHALE.data)return whaleRender();
-  if(WHALE.loading)return;
-  WHALE.loading=true;whaleRenderLoading('加载 Hyperliquid 巨鲸快照…');
-  try{
-    const r=await fetch('hl-whale-cache.json',{cache:'no-store'});
-    if(!r.ok)throw new Error('HTTP '+r.status);
-    WHALE.data=await r.json();WHALE.err=null;WHALE.loadTs=Date.now();
-  }catch(e){WHALE.err='快照加载失败：'+e.message}
-  WHALE.loading=false;whaleRender();
+  if(!WHALE.data)whaleRenderLoading('加载 Hyperliquid 巨鲸快照…');
+  await whaleEnsureQuiet();
+  whaleRender();
 }
 
 function whaleRenderLoading(msg){
@@ -54,7 +58,7 @@ function whaleRenderLoading(msg){
 function whaleRender(){
   const host=$('#whaleHost');if(!host)return;
   if(WHALE.loading)return;
-  if(WHALE.err||!WHALE.data){host.innerHTML='<p class="muted hint">'+(WHALE.err||'暂无快照数据')+' · <a href="hl-whale-cache.json">缓存文件</a></p>';return}
+  if(!WHALE.data){host.innerHTML='<p class="muted hint">'+whaleEscape(WHALE.err||'暂无快照数据')+' · <a href="hl-whale-cache.json">缓存文件</a></p>';return}
   const d=WHALE.data,coins=d.coins||[];
   if(!coins.length){host.innerHTML='<p class="muted hint">快照里没有持仓记录</p>';return}
   if(!WHALE.coin||!coins.some(c=>c.coin===WHALE.coin))WHALE.coin=coins[0].coin;
@@ -62,7 +66,7 @@ function whaleRender(){
   const longPct=tot?wl.vL/tot*100:50;
   const stamp=new Date(d.generatedAt);
   const hh=String(stamp.getHours()).padStart(2,'0'),mm=String(stamp.getMinutes()).padStart(2,'0');
-  let html='<div class="row" style="margin-bottom:8px">'+
+  let html=(!whaleFresh()?'<p class="muted hint">历史快照：源时间已过期或未知，不参与当前决策。</p>':'')+(WHALE.err?'<p class="muted hint">'+whaleEscape(WHALE.err)+'，保留历史快照。</p>':'')+'<div class="row" style="margin-bottom:8px">'+
     '<select id="whaleSel" class="whale-sel" aria-label="选择币种">'+
       coins.map(x=>'<option value="'+x.coin+'"'+(x.coin===WHALE.coin?' selected':'')+'>'+whaleSym(x.coin)+'</option>').join('')+
     '</select>'+

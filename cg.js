@@ -23,14 +23,30 @@ function cgCls(v){return v==null||!isFinite(v)?'muted':(v>0?'up':(v<0?'down':'mu
 function cgPx(v){if(v==null||!isFinite(v))return '—';const a=Math.abs(v);return fN(v,a>=10000?1:(a>=100?2:(a>=1?3:6)))}
 
 /* ---- 计价单位 / 单一价格源 / 快照新鲜度 ---- */
+function cgOiMcapPct(r){
+  if(!r||typeof r.oi!=='number'||typeof r.mc!=='number'||
+    !Number.isFinite(r.oi)||!Number.isFinite(r.mc)||r.oi<=0||r.mc<=0)return null;
+  const p=r.oi/r.mc*100;
+  return Number.isFinite(p)?p:null;
+}
+function cgOiMcapText(r){const p=cgOiMcapPct(r);return p==null?'—':p.toFixed(1)+'%'}
+/* omp/ompRaw are upstream diagnostics only; calculations use the same row's OI and cap. */
+function cgBtcPx(){
+  const t=CG.snapT,now=Date.now();
+  if(typeof t!=='number'||!Number.isFinite(t)||t<=0||t>now||now-t>2*60*60*1000)return null;
+  const btc=(CG.rows||[]).filter(r=>cgKey(r)==='BTC');
+  if(btc.length!==1)return null;
+  const px=btc[0].px;
+  return typeof px==='number'&&Number.isFinite(px)&&px>0?px:null;
+}
 function cgPxOf(){const r=cgCur();return r&&r.px!=null?r.px:null}
 function cgDist(p){const px=cgPxOf();if(px==null||p==null||!isFinite(p))return null;return (p-px)/px*100}
 function cgAmt(v){
   if(v==null||!isFinite(v))return '—';
   const a=Math.abs(v);
   if(CG.unit==='btc'){
-    const px=cgPxOf();if(!px)return '—';
-    const b=a/px;
+    const px=cgBtcPx();if(px==null)return '—';
+    const b=a/px;if(!Number.isFinite(b))return '—';
     return fN(b,b>=1000?0:(b>=1?2:5))+' ₿';
   }
   return '$'+fC(a);
@@ -264,7 +280,7 @@ function cgBentoHtml(r){
   const kv=(k,v,c)=>'<div class="cg-kvrow"><span>'+k+'</span><b'+(c?' class="'+c+'"':'')+'>'+v+'</b></div>';
   const c1=card('cgSecOi','持仓结构',
     kv('OI 名义',cgAmt(r.oi))+kv('OI 24h 变化',cgPct(r.oc),cgCls(r.oc))+
-    kv('OI / 市值',r.omp!=null?r.omp.toFixed(1)+'%':'—')+kv('MA200 偏离',cgPct(r.m2),cgCls(r.m2)));
+    kv('OI / 市值',cgOiMcapText(r))+kv('MA200 偏离',cgPct(r.m2),cgCls(r.m2)));
   const c2=card('cgSecFund','资金费率',
     kv('每小时费率',r.fr!=null?cgPct(r.fr,4):'—',cgCls(r.fr))+
     kv('年化费率',r.fa!=null?cgPct(r.fa,2):'—',cgCls(r.fa))+
@@ -319,7 +335,7 @@ function cgTableHtml(rows){
     if(CG.sort==='oc')return r.oc==null?-99:r.oc;
     if(CG.sort==='fr')return r.fa==null?-99:r.fa;
     if(CG.sort==='etf')return r.ef==null?-1e18:r.ef;
-    if(CG.sort==='omp')return r.omp==null?-1:r.omp;
+    if(CG.sort==='omp'){const p=cgOiMcapPct(r);return p==null?-1:p}
     if(CG.sort==='chg')return r.c==null?-99:r.c;
     return 0};
   const q=CG.q.trim().toUpperCase();
@@ -778,7 +794,7 @@ function cgDetail(sym){
       '<div><span>OI 24h</span><b class="'+cgCls(r.oc)+'">'+cgPct(r.oc)+'</b></div>'+
       '<div><span>费率(小时)</span><b class="'+cgCls(r.fr)+'">'+(r.fr!=null?cgPct(r.fr,4):'—')+'</b></div>'+
       '<div><span>费率年化</span><b class="'+cgCls(r.fa)+'">'+(r.fa!=null?cgPct(r.fa,2):'—')+'</b></div>'+
-      '<div><span>OI/市值</span><b>'+(r.omp!=null?r.omp.toFixed(1)+'%':'—')+'</b></div>'+
+      '<div><span>OI/市值</span><b>'+(cgOiMcapText(r))+'</b></div>'+
       '<div><span>ETF 净流入</span><b class="'+cgCls(r.ef)+'">'+(r.ef!=null&&r.ef!==0?((r.ef>0?'+':'-')+'$'+fC(Math.abs(r.ef))):'—')+'</b></div>'+
       '<div><span>恐贪指数</span><b>'+(r.fg!=null?r.fg:'—')+'</b></div>'+
       '<div><span>距 ATH</span><b class="'+cgCls(r.athd)+'">'+cgPct(r.athd)+'</b></div>'+
@@ -810,7 +826,7 @@ function cgRowDetail(r){
     '<div><span>OI 24h</span><b class="'+cgCls(r.oc)+'">'+cgPct(r.oc)+'</b></div>'+
     '<div><span>费率(小时)</span><b class="'+cgCls(r.fr)+'">'+(r.fr!=null?cgPct(r.fr,4):'—')+'</b></div>'+
     '<div><span>市值</span><b>'+(r.mc?'$'+fC(r.mc):'—')+'</b></div>'+
-    '<div><span>OI/市值</span><b>'+(r.omp!=null?r.omp.toFixed(1)+'%':'—')+'</b></div>'+
+    '<div><span>OI/市值</span><b>'+(cgOiMcapText(r))+'</b></div>'+
     '<div><span>MA200 偏离</span><b class="'+cgCls(r.m2)+'">'+cgPct(r.m2)+'</b></div>'+
     '<div><span>距 ATH</span><b class="'+cgCls(r.athd)+'">'+cgPct(r.athd)+'</b></div>'+
     '<div><span>现货净流入</span><b class="'+cgCls(r.sn)+'">'+(r.sn!=null?((r.sn>0?'+':'-')+'$'+fC(Math.abs(r.sn))):'—')+'</b></div>'+
