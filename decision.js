@@ -11,7 +11,7 @@
     'USDCUSDT','FDUSDUSDT','TUSDUSDT','DAIUSDT','USDPUSDT','BUSDUSDT','USDEUSDT','USD1USDT','RLUSDUSDT','BTCDOMUSDT'
   ]);
   const CORE_LEADERS_CRYPTO=['BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','SUIUSDT','HYPEUSDT','AAVEUSDT','LINKUSDT'];
-  const CORE_LEADERS_STOCK=['NVDAUSDT','TSLAUSDT','AAPLUSDT','MSFTUSDT','AMZNUSDT','METAUSDT','GOOGLUSDT','SPYUSDT','QQQUSDT','SPCXUSDT','XAUUSDT','CLUSDT','COINUSDT','BABAUSDT','SOXLUSDT','MUUSDT'];
+  const CORE_LEADERS_STOCK=['NVDAUSDT','TSLAUSDT','MSTRUSDT','COINUSDT','AAPLUSDT','MSFTUSDT','AMZNUSDT','METAUSDT','GOOGLUSDT','SPYUSDT','QQQUSDT','SPCXUSDT','XAUUSDT','CLUSDT','BABAUSDT','SOXLUSDT','MUUSDT'];
 
   const UNDERLYING_GROUP={
     NVDA:'G_NVDA',NVDL:'G_NVDA',
@@ -249,49 +249,76 @@
     return {r:realized,tp1:hit1,exitIdx:targetEnd,closed:true,unresolved:false,exitReason:'time_exit'};
   }
 
-  /* v7 因果零前视滚动回测门禁：强制 1.8~2.2ATR 宽止损 + 0.80R(72%) 高胜率结构 + BTC 4h+1h 对齐，胜率 <60% 直接淘汰 */
+  /* v8.2 因果零前视滚动回测门禁：覆盖顺势回踩、右侧 EMA50 收复突破/回踩、吊灯右侧反转与扫损收回，另独立审计顺势回踩挂单期望 */
   function walkForwardAuditSymbol(closedLtf,closedHtf,closedH4,isStock,costFrac,benchClosed,benchHtfClosed){
     const n=closedLtf.length;
-    if(n<100||closedHtf.length<45)return {n:0,trig:0,fillRate:0,wr:null,tp1Rate:null,avgR:0,shrunkR:0,pf:null,pass:false};
+    if(n<100||closedHtf.length<45)return {n:0,trig:0,fillRate:0,wr:null,tp1Rate:null,avgR:0,shrunkR:0,pf:null,limPass:false,limAvgR:0,limFillRate:0.85,pass:false};
     const isSwing=DECIDE.style==='swing';
-    const slAtr=isSwing?1.8:2.2,slBuf=0.35,tp1R=0.80,tp2R=2.10,maxHold=isSwing?48:44;
-    const minAdx=isSwing?(isStock?22:23):24;
-    const minStopMult=isSwing?1.0:1.35;
-    const minStop=(isStock?(isSwing?0.011:0.009):(isSwing?0.015:0.012))*minStopMult;
-    const maxStop=isSwing?(isStock?0.055:0.068):(isStock?0.035:0.045);
+    const slAtr=isSwing?1.8:2.1,slBuf=0.32,tp1R=0.80,tp2R=2.15,maxHold=isSwing?48:44;
+    const minAdx=isSwing?(isStock?21:21):24;
+    const minStop=isStock?(isSwing?0.011:0.012):(isSwing?0.014:0.013);
+    const maxStop=isSwing?(isStock?0.060:0.072):(isStock?0.040:0.048);
 
     const closes=closedLtf.map(b=>b.c);
     const e10=calcEmaSeries(closes,10),e20=calcEmaSeries(closes,20),e50=calcEmaSeries(closes,50);
     const atr=calcAtrSeries(closedLtf,14),adx=calcAdxSeries(closedLtf,14),rsi=calcRsiSeries(closes,14);
-    const hc=closedHtf.map(b=>b.c),he20=calcEmaSeries(hc,20),he50=calcEmaSeries(hc,50);
+    const hc=closedHtf.map(b=>b.c),he10=calcEmaSeries(hc,10),he20=calcEmaSeries(hc,20),he50=calcEmaSeries(hc,50);
     const htfMs=isSwing?14400000:3600000;
 
-    const useH4=(!isSwing&&Array.isArray(closedH4)&&closedH4.length>=40);
-    const h4c=useH4?closedH4.map(b=>b.c):[],h4e20=useH4?calcEmaSeries(h4c,20):[],h4e50=useH4?calcEmaSeries(h4c,50):[];
-    const rsData=(!isStock&&isSwing&&n>=215&&typeof SmcCore!=='undefined'&&typeof SmcCore.calcRegimeSwitch==='function')
-      ?SmcCore.calcRegimeSwitch(closedLtf):null;
+    const canRs=(typeof SmcCore!=='undefined'&&typeof SmcCore.calcRegimeSwitch==='function');
+    const rsData=(canRs&&n>=60)?SmcCore.calcRegimeSwitch(closedLtf):null;
+    const hRs=(canRs&&closedHtf.length>=60)?SmcCore.calcRegimeSwitch(closedHtf):null;
 
     const bMap=new Map();
-    let bE20=[],bE50=[];
+    let bC=[],bE10=[],bE20=[],bE50=[],bRs=null;
     if(Array.isArray(benchClosed)&&benchClosed.length>=60){
       benchClosed.forEach((b,idx)=>bMap.set(b.t,idx));
-      const bc=benchClosed.map(b=>b.c);
-      bE20=calcEmaSeries(bc,20);
-      bE50=calcEmaSeries(bc,50);
+      bC=benchClosed.map(b=>b.c);
+      bE10=calcEmaSeries(bC,10);
+      bE20=calcEmaSeries(bC,20);
+      bE50=calcEmaSeries(bC,50);
+      if(canRs)bRs=SmcCore.calcRegimeSwitch(benchClosed);
     }
     const useBenchH4=(!isStock&&isSwing&&Array.isArray(benchHtfClosed)&&benchHtfClosed.length>=40);
     const bhC=useBenchH4?benchHtfClosed.map(b=>b.c):[],bhE20=useBenchH4?calcEmaSeries(bhC,20):[],bhE50=useBenchH4?calcEmaSeries(bhC,50):[];
 
-    let hp=0,h4p=0,bhP=0,cdUntil=0,trig=0,unresolved=0;
-    const trades=[];
+    const evalBenchAt=(curT,bhIdx)=>{
+      const bi=bMap.get(curT);
+      let bBull=true,bBear=true,bRet24=0;
+      if(bi!=null){
+        const bc=bC[bi];
+        if(bi>=24)bRet24=(bc/bC[bi-24]-1)*100;
+        const bRet12=bi>=12?(bc/bC[bi-12]-1)*100:0;
+        if(isStock){
+          bBull=bc>=bE20[bi];
+          bBear=bc<=bE50[bi];
+        }else if(isSwing){
+          const b4Bull=(!useBenchH4||bhIdx<20)?true:(bhC[bhIdx]>=bhE20[bhIdx]||(bc>bE20[bi]&&bE20[bi]>bE50[bi]&&bhC[bhIdx]>bhE50[bhIdx]));
+          const b4Bear=(!useBenchH4||bhIdx<20)?true:(bhC[bhIdx]<=bhE20[bhIdx]||bhC[bhIdx]<bhE50[bhIdx]);
+          const strictB=bc>bE20[bi]&&bE20[bi]>=bE50[bi]*0.995&&b4Bull;
+          const recovB=bi>=3&&bc>bE20[bi]&&bE10[bi]>=bE20[bi]*0.998&&bE20[bi]>=bE20[bi-2]&&(bc>bE50[bi]*0.996||bRs?.chanDir?.[bi]===1||bRet12>=2.0);
+          const strictS=bc<bE20[bi]&&bc<bE50[bi]&&b4Bear;
+          const recovS=bi>=3&&bc<bE20[bi]&&bE10[bi]<=bE20[bi]*1.002&&bE20[bi]<=bE20[bi-2]&&(bc<bE50[bi]*1.004||bRs?.chanDir?.[bi]===-1||bRet12<=-2.0);
+          bBull=strictB||recovB;
+          bBear=strictS||recovS;
+        }else{
+          bBull=bi>=3?(bc>bE20[bi]&&bE10[bi]>=bE20[bi]*0.998&&bE20[bi]>=bE20[bi-2]&&(bc>bE50[bi]*0.996||bRs?.chanDir?.[bi]===1||bRet12>=2.0)):(bc>bE20[bi]||bc>bE50[bi]);
+          bBear=bi>=3?(bc<bE20[bi]&&bE10[bi]<=bE20[bi]*1.002&&bE20[bi]<=bE20[bi-2]&&(bc<bE50[bi]*1.004||bRs?.chanDir?.[bi]===-1||bRet12<=-2.0)):(bc<bE20[bi]&&bc<bE50[bi]);
+        }
+      }
+      return {bBull,bBear,bRet24};
+    };
 
-    for(let i=60;i<n-10;i++){
-      if(i<cdUntil)continue;
+    let hp=0,bhP=0,cdUntil=0,trig=0,unresolved=0;
+    const trades=[];
+    let limCdUntil=0,limTrig=0,limUnresolved=0;
+    const limTrades=[];
+
+    for(let i=60;i<n-1;i++){
       const curT=closedLtf[i].t;
       while(hp+1<closedHtf.length&&closedHtf[hp+1].t<=curT-htfMs)hp++;
-      if(useH4)while(h4p+1<closedH4.length&&closedH4[h4p+1].t<=curT-14400000)h4p++;
       if(useBenchH4)while(bhP+1<benchHtfClosed.length&&benchHtfClosed[bhP+1].t<=curT-14400000)bhP++;
-      if(hp<30||(useH4&&h4p<30))continue;
+      if(hp<30)continue;
       const b=closedLtf[i],prev=closedLtf[i-1],c=b.c,o=b.o,h=b.h,l=b.l,a=atr[i];
       if(!(a>0&&c>0))continue;
       if(isStock&&prev.c>0&&Math.abs(o-prev.c)/prev.c>0.015)continue;
@@ -299,97 +326,98 @@
       let avgQ=0;for(let k=i-20;k<i;k++)avgQ+=closedLtf[k].q;avgQ/=20;
       if(!(avgQ>0))continue;
 
-      let hBull=hc[hp]>he20[hp]&&he20[hp]>he50[hp];
-      let hBear=hc[hp]<he20[hp]&&he20[hp]<he50[hp];
-      if(useH4){
-        hBull=hBull&&(h4c[h4p]>h4e20[h4p]&&h4e20[h4p]>h4e50[h4p]);
-        hBear=hBear&&(h4c[h4p]<h4e20[h4p]&&h4e20[h4p]<h4e50[h4p]);
-      }
+      const cvd4=closedLtf.slice(Math.max(0,i-3),i+1).reduce((s,x)=>s+(x.delta||0),0);
+      const q4=closedLtf.slice(Math.max(0,i-3),i+1).reduce((s,x)=>s+(x.q||0),0)||1;
+      const cvd4Pct=cvd4/q4*100;
+      const er=calcEffRatio(closedLtf,i,16);
 
-      const bi=bMap.get(curT);
-      let bBull=true,bBear=true,bRet24=0,bRet48=0;
-      if(bi!=null){
-        const bc=benchClosed[bi].c;
-        if(isStock){
-          bBull=bc>=bE20[bi];
-          bBear=bc<=bE50[bi];
-        }else if(isSwing){
-          const b4Bull=(!useBenchH4||bhP<20)?true:(bhC[bhP]>=bhE20[bhP]||(bc>bE20[bi]&&bE20[bi]>bE50[bi]&&bhC[bhP]>bhE50[bhP]));
-          const b4Bear=(!useBenchH4||bhP<20)?true:(bhC[bhP]<=bhE20[bhP]||bhC[bhP]<bhE50[bhP]);
-          bBull=bc>bE20[bi]&&bE20[bi]>=bE50[bi]*0.995&&b4Bull;
-          bBear=bc<bE20[bi]&&bc<bE50[bi]&&b4Bear;
-        }else{
-          bBull=bc>bE20[bi]||bc>bE50[bi];
-          bBear=bc<bE20[bi]&&bc<bE50[bi];
-        }
-        if(bi>=24)bRet24=(bc/benchClosed[bi-24].c-1)*100;
-        if(bi>=48)bRet48=(bc/benchClosed[bi-48].c-1)*100;
-      }
+      const hFullBull=hc[hp]>he20[hp]&&he20[hp]>he50[hp];
+      const hFullBear=hc[hp]<he20[hp]&&he20[hp]<he50[hp];
+      const hTurnBull=isSwing
+        ?(c>e50[i]&&e10[i]>e20[i]&&e20[i]>e20[i-3]&&rsData?.chanDir?.[i]===1&&(hc[hp]>hc[Math.max(0,hp-1)]||hc[hp]>he10[hp]))
+        :(hc[hp]>he20[hp]&&he10[hp]>he20[hp]&&he20[hp]>he20[Math.max(0,hp-2)]&&(hc[hp]>he50[hp]*0.996||hRs?.chanDir?.[hp]===1));
+      const hTurnBear=isSwing
+        ?(c<e50[i]&&e10[i]<e20[i]&&e20[i]<e20[i-3]&&rsData?.chanDir?.[i]===-1&&(hc[hp]<hc[Math.max(0,hp-1)]||hc[hp]<he10[hp]))
+        :(hc[hp]<he20[hp]&&he10[hp]<he20[hp]&&he20[hp]<he20[Math.max(0,hp-2)]&&(hc[hp]<he50[hp]*1.004||hRs?.chanDir?.[hp]===-1));
 
+      const {bBull,bBear,bRet24}=evalBenchAt(curT,bhP);
+      const ret12=i>=12?(c/closedLtf[i-12].c-1)*100:0;
       const ret24=(c/closedLtf[i-24].c-1)*100;
       const ex24=ret24-bRet24;
-      const ret48=i>=48?(c/closedLtf[i-48].c-1)*100:0;
-      const noLateShort=ret48>-6.5&&bRet48>-5.5&&rsi[i]>=36;
-      const noLateLong=ret48<8.5&&bRet48<5.5&&rsi[i]<=64;
       const indLeader=(!isStock&&isSwing&&ex24>=8.0);
-      const bBullEff=bBull||indLeader;
       const effMaxStop=indLeader?0.12:maxStop;
-      const longLateOk=noLateLong||(indLeader&&ex24>=10.0&&ret48<45&&bRet48>-5.5&&rsi[i]<=72);
+      const distAtr=Math.abs(c-e20[i])/a;
+      const noLateLong=distAtr<=(indLeader?2.8:2.30)&&rsi[i]<=(indLeader?73:(isSwing?68:69))&&ret12<(indLeader?36:(isSwing?15:10.5));
+      const noLateShort=distAtr<=2.30&&rsi[i]>=(isSwing?32:31)&&ret12>(isSwing?-15:-10.5);
+      const adxCur=fin(adx[i])?adx[i]:20;
 
-      let sig=null;
       const pLo3=Math.min(closedLtf[i-2].l,closedLtf[i-1].l,l),pHi3=Math.max(closedLtf[i-2].h,closedLtf[i-1].h,h);
       let swLo8=1e18,swHi8=0;
       for(let k=i-8;k<=i;k++){if(closedLtf[k].l<swLo8)swLo8=closedLtf[k].l;if(closedLtf[k].h>swHi8)swHi8=closedLtf[k].h}
 
-      /* 战法 ①：顺势 EMA20 回踩/反抽确认（闭线拒绝反转确认后方入场，强超额龙头豁免大盘并放宽至12%半仓止损） */
-      const adxCur=fin(adx[i])?adx[i]:20;
-      if(adxCur>=minAdx){
-        if(bBullEff&&hBull&&longLateOk&&e20[i]>e50[i]&&pLo3<=e20[i]*1.003&&c>e20[i]&&c>o&&clvB>=0.60&&b.delta>0&&rsi[i]>=42&&rsi[i]<=(indLeader&&ex24>=10.0?72:63)){
-          const sl=Math.min(swLo8-a*slBuf,c-a*slAtr,c*(1-minStop));
-          if((c-sl)/c<=effMaxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*tp2R]}
-        }else if(bBear&&hBear&&noLateShort&&e20[i]<e50[i]&&pHi3>=e20[i]*0.997&&c<e20[i]&&c<o&&clvS>=0.60&&b.delta<0&&rsi[i]>=37&&rsi[i]<=58){
-          const sl=Math.max(swHi8+a*slBuf,c+a*slAtr,c*(1+minStop));
-          if((sl-c)/c<=maxStop){const rk=sl-c;sig=['short','market',c,sl,c-rk*tp1R,c-rk*tp2R]}
+      if(i>=cdUntil){
+        let sig=null;
+        /* 战法 ①：顺势 EMA10/20 回踩/反抽确认（兼容成熟多头与右侧拐头趋势） */
+        if(adxCur>=minAdx&&(isSwing||er>=0.22)){
+          const pullLong=pLo3<=e20[i]*1.004||(adxCur>=(isSwing?33:27)&&e10[i]>e20[i]&&pLo3<=e10[i]*1.004&&c>e10[i]);
+          const pullShort=pHi3>=e20[i]*0.996||(adxCur>=(isSwing?33:27)&&e10[i]<e20[i]&&pHi3>=e10[i]*0.996&&c<e10[i]);
+          if((bBull||ex24>=3.5)&&(hFullBull||hTurnBull)&&noLateLong&&e20[i]>e50[i]&&pullLong&&c>e20[i]&&c>o&&clvB>=0.58&&(b.delta>0||cvd4Pct>=3.0)&&rsi[i]>=43){
+            const sl=Math.min(swLo8-a*slBuf,c-a*slAtr,c*(1-minStop));
+            if((c-sl)/c<=effMaxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*tp2R]}
+          }else if((bBear||ex24<=-3.5)&&(hFullBear||hTurnBear)&&noLateShort&&e20[i]<e50[i]&&pullShort&&c<e20[i]&&c<o&&clvS>=0.58&&(b.delta<0||cvd4Pct<=-3.0)&&rsi[i]<=57){
+            const sl=Math.max(swHi8+a*slBuf,c+a*slAtr,c*(1+minStop));
+            if((sl-c)/c<=maxStop){const rk=sl-c;sig=['short','market',c,sl,c-rk*tp1R,c-rk*tp2R]}
+          }
         }
-      }
 
-      /* 战法 ②：4h+1h 流动性扫损收回 */
-      if(!sig&&isSwing){
-        let swLo22=1e18,swHi22=0;
-        for(let k=i-22;k<i;k++){if(closedLtf[k].l<swLo22)swLo22=closedLtf[k].l;if(closedLtf[k].h>swHi22)swHi22=closedLtf[k].h}
-        if(bBullEff&&!hBear&&noLateLong&&l<swLo22&&c>swLo22&&c>o&&clvB>=0.65&&b.q>=avgQ*1.25&&b.delta>0&&rsi[i-1]<=44){
-          const sl=Math.min(l-a*slBuf,c-a*slAtr,c*(1-minStop));
-          if((c-sl)/c<=effMaxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*tp2R]}
-        }else if(bBear&&!hBull&&noLateShort&&h>swHi22&&c<swHi22&&c<o&&clvS>=0.65&&b.q>=avgQ*1.25&&b.delta<0&&rsi[i-1]>=56){
-          const sl=Math.max(h+a*slBuf,c+a*slAtr,c*(1+minStop));
-          if((sl-c)/c<=maxStop){const rk=sl-c;sig=['short','market',c,sl,c-rk*tp1R,c-rk*tp2R]}
-        }
-      }
+        /* 战法 ②：波段多空对称 · 右侧 EMA50 收复突破/回踩企稳 & 吊灯右侧反转突破（捕获大跌后右侧主升与冲高破位主跌） */
+        if(!sig&&isSwing&&rsData&&i>=60){
+          const slopeUp=e10[i]>e20[i]&&e20[i]>e20[i-3];
+          const slopeDn=e10[i]<e20[i]&&e20[i]<e20[i-3];
+          const chanBull=rsData.chanDir[i]===1,chanBear=rsData.chanDir[i]===-1;
+          const freshBreakL=chanBull&&slopeUp&&c>e50[i]&&prev.c<=e50[i-1]*1.003&&c>o&&clvB>=0.60&&b.delta>0&&b.q>=avgQ*1.15&&rsi[i]>=50;
+          const retestHoldL=chanBull&&slopeUp&&c>e50[i]&&prev.c>e50[i-1]&&l<=e50[i]*1.006&&c>o&&clvB>=0.56&&(b.delta>0||cvd4Pct>=2.5)&&rsi[i]>=48;
+          const chanFlipL=chanBull&&rsData.chanDir[i-1]===-1&&slopeUp&&(c>e50[i]||c>rsData.e200[i])&&c>o&&clvB>=0.60&&b.q>=avgQ*1.10&&b.delta>0;
 
-      /* 战法 ③：超卖急跌放量承接反抽 */
-      if(!sig){
-        let swLo16=1e18;
-        for(let k=i-16;k<i;k++)if(closedLtf[k].l<swLo16)swLo16=closedLtf[k].l;
-        if(l<swLo16&&rsi[i-1]<=28&&c>o&&clvB>=0.68&&b.delta>0&&b.q>=avgQ*1.40){
-          const sl=Math.min(l-a*slBuf,c-a*slAtr,c*(1-minStop));
-          if((c-sl)/c<=maxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*tp2R]}
-        }
-      }
+          const freshBreakS=chanBear&&slopeDn&&c<e50[i]&&prev.c>=e50[i-1]*0.997&&c<o&&clvS>=0.60&&b.delta<0&&b.q>=avgQ*1.15&&rsi[i]<=50;
+          const retestHoldS=chanBear&&slopeDn&&c<e50[i]&&prev.c<e50[i-1]&&h>=e50[i]*0.994&&c<o&&clvS>=0.56&&(b.delta<0||cvd4Pct<=-2.5)&&rsi[i]<=52;
+          const chanFlipS=chanBear&&rsData.chanDir[i-1]===1&&slopeDn&&(c<e50[i]||c<rsData.e200[i])&&c<o&&clvS>=0.60&&b.q>=avgQ*1.10&&b.delta<0;
 
-      /* 战法 ④：RegimeSwitch 吊灯反转趋势追随 (Chandelier 22,3.0 + EMA200 + 大盘4h同向/不逆本币4h，仅加密4h+1h) */
-      if(!sig&&rsData&&i>=210&&rsData.sigma[i]>0){
-        const m=rsData.e200[i],s=rsData.sigma[i];
-        const fl=(bBullEff&&!hBear&&rsData.chanDir[i]===1&&rsData.chanDir[i-1]===-1&&c>m&&b.q>=avgQ*0.90&&noLateLong);
-        const fs=(bBear&&!hBull&&rsData.chanDir[i]===-1&&rsData.chanDir[i-1]===1&&c<m&&b.q>=avgQ*0.90&&noLateShort);
-        if(fl){
-          const sl=Math.min(rsData.chanLo[i],c*(1-minStop)),sp=(c-sl)/c;
-          if(sp>=0.008&&sp<=effMaxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*2.50]}
-        }else if(fs){
-          const sl=Math.max(rsData.chanHi[i],c*(1+minStop)),sp=(sl-c)/c;
-          if(sp>=0.008&&sp<=maxStop){const rk=sl-c;sig=['short','market',c,sl,c-rk*tp1R,c-rk*2.50]}
+          if((bBull||ex24>=3.5)&&noLateLong&&(freshBreakL||retestHoldL||chanFlipL)){
+            const sl=Math.min(rsData.chanLo[i],swLo8-a*0.28,c-a*1.75,c*(1-minStop));
+            if((c-sl)/c<=effMaxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*2.20]}
+          }else if((bBear||ex24<=-3.5)&&noLateShort&&(freshBreakS||retestHoldS||chanFlipS)){
+            const sl=Math.max(rsData.chanHi[i],swHi8+a*0.28,c+a*1.75,c*(1+minStop));
+            if((sl-c)/c<=maxStop){const rk=sl-c;sig=['short','market',c,sl,c-rk*tp1R,c-rk*2.20]}
+          }
         }
-        /* 战法 ⑤：RegimeSwitch 中继震荡波动轨 (±1σ进 / ±2σ止盈 / 止损EMA200 + 4H POC与BTC同向过滤，仅ADX<28) */
-        if(!sig&&adxCur<28&&rsData.sigma[i-1]>0){
+
+        /* 战法 ③：4h+1h 流动性扫损收回 / 诱多回落 */
+        if(!sig&&isSwing){
+          let swLo22=1e18,swHi22=0;
+          for(let k=i-22;k<i;k++){if(closedLtf[k].l<swLo22)swLo22=closedLtf[k].l;if(closedLtf[k].h>swHi22)swHi22=closedLtf[k].h}
+          if((bBull||ex24>=3.0)&&!hFullBear&&noLateLong&&l<swLo22&&c>swLo22&&c>o&&clvB>=0.65&&b.q>=avgQ*1.25&&b.delta>0&&rsi[i-1]<=44){
+            const sl=Math.min(l-a*slBuf,c-a*slAtr,c*(1-minStop));
+            if((c-sl)/c<=effMaxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*tp2R]}
+          }else if((bBear||ex24<=-3.0)&&!hFullBull&&noLateShort&&h>swHi22&&c<swHi22&&c<o&&clvS>=0.65&&b.q>=avgQ*1.25&&b.delta<0&&rsi[i-1]>=56){
+            const sl=Math.max(h+a*slBuf,c+a*slAtr,c*(1+minStop));
+            if((sl-c)/c<=maxStop){const rk=sl-c;sig=['short','market',c,sl,c-rk*tp1R,c-rk*tp2R]}
+          }
+        }
+
+        /* 战法 ④：超卖急跌放量承接反抽 */
+        if(!sig){
+          let swLo16=1e18;
+          for(let k=i-16;k<i;k++)if(closedLtf[k].l<swLo16)swLo16=closedLtf[k].l;
+          if(l<swLo16&&rsi[i-1]<=28&&c>o&&clvB>=0.68&&b.delta>0&&b.q>=avgQ*1.40){
+            const sl=Math.min(l-a*slBuf,c-a*slAtr,c*(1-minStop));
+            if((c-sl)/c<=maxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*tp2R]}
+          }
+        }
+
+        /* 战法 ⑤：RegimeSwitch 中继震荡波动轨 (±1σ进 / ±2σ止盈 / 止损EMA200，仅ADX<28) */
+        if(!sig&&!isStock&&isSwing&&rsData&&i>=210&&adxCur<28&&rsData.sigma[i]>0&&rsData.sigma[i-1]>0){
+          const m=rsData.e200[i],s=rsData.sigma[i];
           const z=(c-m)/s,pz=(prev.c-rsData.e200[i-1])/rsData.sigma[i-1];
           const poc=rsData.poc4h[i];
           if(bBear&&noLateShort&&m<rsData.e200[i-10]&&pz>-1.0&&z<=-1.0&&c<o&&(poc==null||c<poc)){
@@ -400,34 +428,79 @@
             if(sp>=0.012&&sp<=0.065)sig=['long','market',c,sl,m+2.0*s,m+2.8*s];
           }
         }
-      }
 
-      /* 战法 ⑥：独立强势龙头顺势浅回踩延续 (EMA10承接 + 大盘免疫 + 动态止损12%) */
-      if(!sig&&isSwing&&!isStock&&ex24>=10.0&&hBull&&c>e10[i]&&e10[i]>e20[i]&&e20[i]>e50[i]&&adxCur>=25&&rsi[i]>=48&&rsi[i]<=74&&ret48<60){
-        if(Math.min(prev.l,l)<=e10[i]*1.005&&c>o&&clvB>=0.65&&b.delta>0&&b.q>=avgQ*1.10){
-          const sl=Math.min(swLo8-a*0.30,c-a*1.6,c*(1-0.018));
-          if((c-sl)/c<=0.12){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*2.50]}
+        /* 战法 ⑥：独立强势龙头顺势浅回踩延续 (EMA10承接 + 大盘免疫 + 动态止损12%) */
+        if(!sig&&isSwing&&!isStock&&ex24>=10.0&&(hFullBull||hTurnBull)&&c>e10[i]&&e10[i]>e20[i]&&e20[i]>e50[i]&&adxCur>=24&&rsi[i]>=48&&rsi[i]<=74){
+          if(Math.min(prev.l,l)<=e10[i]*1.006&&c>o&&clvB>=0.60&&(b.delta>0||cvd4Pct>=2.5)&&b.q>=avgQ*1.05){
+            const sl=Math.min(swLo8-a*0.30,c-a*1.6,c*(1-0.018));
+            if((c-sl)/c<=0.12){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*2.40]}
+          }
+        }
+
+        if(sig){
+          trig++;
+          const tr=simOneTrade(closedLtf,i,sig[0],sig[1],sig[2],sig[3],sig[4],sig[5],costFrac,maxHold);
+          if(tr){
+            if(tr.unresolved||tr.closed===false||!fin(tr.r)){
+              unresolved++;
+              cdUntil=tr.exitIdx+2;
+            }else{
+              trades.push(tr);
+              cdUntil=tr.exitIdx+2;
+            }
+          }else{
+            cdUntil=i+4;
+          }
         }
       }
 
-      if(!sig)continue;
-      trig++;
-      const tr=simOneTrade(closedLtf,i,sig[0],sig[1],sig[2],sig[3],sig[4],sig[5],costFrac,maxHold);
-      if(tr){
-        if(tr.unresolved||tr.closed===false||!fin(tr.r)){
-          unresolved++;
-          cdUntil=tr.exitIdx+2;
-        }else{
-          trades.push(tr);
-          cdUntil=tr.exitIdx+2;
+      /* 独立审计顺势主升/主跌动态支撑回踩挂单 (Limit)：仅统计真实成交率与净期望，供实时挂单决策门禁使用 */
+      if(i>=limCdUntil){
+        const trendStrL=adxCur>=(isSwing?20:21)||(er>=0.26&&rsData?.chanDir?.[i]===1&&(e10[i]-e20[i])/a>=0.16);
+        const trendStrS=adxCur>=(isSwing?20:21)||(er>=0.26&&rsData?.chanDir?.[i]===-1&&(e20[i]-e10[i])/a>=0.16);
+        const activeUp=trendStrL&&(bBull||ex24>=3.5)&&(hFullBull||hTurnBull)&&c>e10[i]&&e10[i]>e20[i]&&e20[i]>e20[i-3]&&(e20[i]>e50[i]||(c>e50[i]&&rsData?.chanDir?.[i]===1))&&cvd4Pct>=1.0&&rsi[i]>=50&&rsi[i]<=(indLeader?76:73);
+        const activeDn=trendStrS&&(bBear||ex24<=-3.5)&&(hFullBear||hTurnBear)&&c<e10[i]&&e10[i]<e20[i]&&e20[i]<e20[i-3]&&(e20[i]<e50[i]||(c<e50[i]&&rsData?.chanDir?.[i]===-1))&&cvd4Pct<=-1.0&&rsi[i]<=50&&rsi[i]>=28;
+        let lSig=null;
+        if(activeUp){
+          const supRef=(c>e50[i]&&e50[i]>e10[i]&&e50[i]<c-a*0.15)?e50[i]:e10[i];
+          const pullPx=Math.min(supRef,c-a*0.20);
+          if(pullPx>=e20[i]*0.995&&(c-pullPx)<=a*1.85){
+            const sl=Math.min(swLo8-a*slBuf,pullPx-a*slAtr,pullPx*(1-minStop));
+            if((pullPx-sl)/pullPx<=effMaxStop){const rk=pullPx-sl;lSig=['long',pullPx,sl,pullPx+rk*tp1R,pullPx+rk*tp2R]}
+          }
+        }else if(activeDn){
+          const resRef=(c<e50[i]&&e50[i]<e10[i]&&e50[i]>c+a*0.15)?e50[i]:e10[i];
+          const pullPx=Math.max(resRef,c+a*0.20);
+          if(pullPx<=e20[i]*1.005&&(pullPx-c)<=a*1.85){
+            const sl=Math.max(swHi8+a*slBuf,pullPx+a*slAtr,pullPx*(1+minStop));
+            if((sl-pullPx)/pullPx<=maxStop){const rk=sl-pullPx;lSig=['short',pullPx,sl,pullPx-rk*tp1R,pullPx-rk*tp2R]}
+          }
         }
-      }else{
-        cdUntil=i+4;
+        if(lSig){
+          limTrig++;
+          const ltr=simOneTrade(closedLtf,i,lSig[0],'limit',lSig[1],lSig[2],lSig[3],lSig[4],costFrac,maxHold);
+          if(ltr){
+            if(ltr.unresolved||ltr.closed===false||!fin(ltr.r)){
+              limUnresolved++;limCdUntil=ltr.exitIdx+1;
+            }else{
+              limTrades.push(ltr);limCdUntil=ltr.exitIdx+1;
+            }
+          }else{
+            limCdUntil=i+3;
+          }
+        }
       }
     }
     const resolvedTrig=Math.max(0,trig-unresolved);
+    const resolvedLimTrig=Math.max(0,limTrig-limUnresolved);
+    const limFillRate=resolvedLimTrig>0?Math.max(0.35,Math.min(1,limTrades.length/resolvedLimTrig)):0.80;
+    const limAvgR=limTrades.length?limTrades.reduce((a,t)=>a+t.r,0)/limTrades.length:0;
+    const limWr=limTrades.length?limTrades.filter(t=>t.r>0).length/limTrades.length*100:null;
+    const limPass=limTrades.length>=2&&limWr>=55&&limAvgR>=0.02;
+
+    const totalUnresolved=unresolved+limUnresolved;
     if(!trades.length){
-      return {n:0,unresolved,trig,fillRate:0,wr:null,tp1Rate:null,avgR:0,shrunkR:0,pf:null,pass:false};
+      return {n:0,unresolved:totalUnresolved,trig,fillRate:0,wr:null,tp1Rate:null,avgR:0,shrunkR:0,pf:null,limPass,limAvgR,limFillRate,pass:false};
     }
     const wins=trades.filter(t=>t.r>0).length;
     const tp1s=trades.filter(t=>t.tp1).length;
@@ -442,7 +515,7 @@
     const pass=(n<160&&avgR>=0)||(trades.length>=2&&wr>=60&&avgR>=0.05)||(trades.length===1&&wr===100&&avgR>=0.45);
     return {
       n:trades.length,
-      unresolved,
+      unresolved:totalUnresolved,
       trig,
       fillRate:resolvedTrig>0?trades.length/resolvedTrig:1,
       wr,
@@ -450,6 +523,11 @@
       avgR,
       shrunkR,
       pf,
+      limN:limTrades.length,
+      limWr,
+      limAvgR,
+      limFillRate,
+      limPass,
       pass
     };
   }
@@ -503,10 +581,12 @@
         const hClosed=stripFlatBars(parseKlines(hRaw).slice(0,-1),isSk);
         if(lClosed.length<50||hClosed.length<50||![...lClosed.slice(-50),...hClosed.slice(-50)].every(b=>fin(b.c)&&b.c>0))throw Error('基准K线异常');
         const lc=lClosed.map(b=>b.c),hc=hClosed.map(b=>b.c);
-        const le20=calcEmaSeries(lc,20),le50=calcEmaSeries(lc,50);
+        const le10=calcEmaSeries(lc,10),le20=calcEmaSeries(lc,20),le50=calcEmaSeries(lc,50);
         const he20=calcEmaSeries(hc,20),he50=calcEmaSeries(hc,50);
+        const bRs=(!isSk&&lClosed.length>=60&&typeof SmcCore!=='undefined'&&typeof SmcCore.calcRegimeSwitch==='function')?SmcCore.calcRegimeSwitch(lClosed):null;
         const li=lClosed.length-1,hi=hClosed.length-1;
         const ret4=li>=4?(lc[li]/lc[li-4]-1)*100:0;
+        const ret12=li>=12?(lc[li]/lc[li-12]-1)*100:0;
         const ret48=li>=48?(lc[li]/lc[li-48]-1)*100:0;
         const cvd4=lClosed.slice(-4).reduce((a,b)=>a+b.delta,0);
         const q4=lClosed.slice(-4).reduce((a,b)=>a+b.q,0)||1;
@@ -515,15 +595,22 @@
         const shockPump=ret4>=1.6&&lc[li]>le20[li]&&cvdRatio>0.04;
         const h4Bull=hc[hi]>=he20[hi]||(lc[li]>le20[li]&&le20[li]>le50[li]&&hc[hi]>he50[hi]);
         const h4Bear=hc[hi]<=he20[hi]||hc[hi]<he50[hi];
-        const strictBull=isSk?(lc[li]>=le20[li]):(isSwing?(lc[li]>le20[li]&&le20[li]>=le50[li]*0.995&&h4Bull):(lc[li]>le20[li]||lc[li]>le50[li]));
+        const strictBull=isSk?(lc[li]>=le20[li]):(isSwing?(lc[li]>le20[li]&&le20[li]>=le50[li]*0.995&&h4Bull):(lc[li]>le20[li]&&(lc[li]>le50[li]||hc[hi]>he20[hi])));
         const strictBear=isSk?(lc[li]<=le50[li]):(isSwing?(lc[li]<le20[li]&&lc[li]<le50[li]&&h4Bear):(lc[li]<le20[li]&&lc[li]<le50[li]));
+        const recoveryBull=!isSk&&!shockDump&&lc[li]>le20[li]&&le10[li]>=le20[li]*0.998&&le20[li]>=le20[Math.max(0,li-2)]&&(lc[li]>le50[li]*0.996||bRs?.chanDir?.[li]===1||ret12>=2.0);
+        const recoveryBear=!isSk&&!shockPump&&lc[li]<le20[li]&&le10[li]<=le20[li]*1.002&&le20[li]<=le20[Math.max(0,li-2)]&&(lc[li]<le50[li]*1.004||bRs?.chanDir?.[li]===-1||ret12<=-2.0);
+        const finalBull=strictBull||recoveryBull;
+        const finalBear=!finalBull&&(strictBear||recoveryBear);
         return {
           usable:true,
-          bull:strictBull,
-          bear:strictBear,
+          bull:finalBull,
+          bear:finalBear,
+          strictBull,
+          recoveryBull:!!(!strictBull&&recoveryBull),
+          recoveryBear:!!(!strictBear&&recoveryBear),
           htfBull:hc[hi]>he20[hi]&&he20[hi]>=he50[hi],
           htfBear:hc[hi]<he20[hi]&&he20[hi]<=he50[hi],
-          ret4,ret48,cvdRatio,shockDump,shockPump,closedBars:lClosed,closedHtf:hClosed
+          ret4,ret12,ret48,cvdRatio,shockDump,shockPump,closedBars:lClosed,closedHtf:hClosed
         };
       }catch(e){
         return {usable:false,error:String(e.message||e),bull:false,bear:false,htfBull:false,htfBear:false,ret4:0,ret48:0,cvdRatio:0,shockDump:false,shockPump:false,closedBars:null,closedHtf:null};
@@ -607,9 +694,11 @@
              :cBench.shockDump?'🛡️ BTC 短线放量急跌熔断护盾开启（自动拦截逆势市价接飞刀做多）'
              :cBench.shockPump?'🛡️ BTC 短线逼空急拉护盾开启（自动拦截逆势摸顶市价做空）'
              :cBench.htfBull?'大小周期共振多头排列（优先顺势做多强势龙头与扫损收回）'
+             :cBench.recoveryBull?'📈 大盘右侧企稳主升（执行周期收复EMA50/吊灯翻多，放行主流顺势与回踩多单，逆4h均线自动配0.5R半仓护盾）'
+             :cBench.bull?'大盘短线企稳翻多（执行周期站上EMA50，优选多头主升与回踩结构）'
              :cBench.htfBear?'大小周期空头压制（优先反弹做空弱势币）'
-             :cBench.bull?'大盘短线企稳翻多（执行周期站上EMA50，严选独立多头龙头）'
-             :'大盘偏弱整理（执行周期位于EMA50下方，严控多单仅做清晰空头结构）'
+             :cBench.recoveryBear?'📉 大盘右侧转弱下探（执行周期跌破EMA20/吊灯翻空，严控多单优先高空）'
+             :'大盘偏弱整理（执行周期位于EMA20/50下方，严控多单仅做清晰右侧结构）'
       },
       stock:{
         spyChg:spy.chg,qqqChg:qqq.chg,bias:stockBias,
@@ -683,27 +772,39 @@
 
     all.sort((a,b)=>b.preScore-a.preScore);
     const seenGroup=new Set(),secCnt={};
+    /* 保障核心高流动性大市值龙头（BTC/ETH/SOL/HYPE/XRP/MSTR/NVDA 等）绝不被小市值高异动山寨币挤出扫描池 */
     const pickFrom=(poolList,maxTotal,maxPerStockSec)=>{
       const res=[];
-      for(const item of poolList){
-        if(seenGroup.has(item.underlyingGroup))continue;
+      const tryAdd=item=>{
+        if(res.length>=maxTotal||seenGroup.has(item.underlyingGroup))return;
         if(item.isStock){
           const c=secCnt[item.sectorKey]||0;
-          if(c>=maxPerStockSec)continue;
+          if(c>=maxPerStockSec)return;
           secCnt[item.sectorKey]=c+1;
         }
         seenGroup.add(item.underlyingGroup);
         res.push(item);
+      };
+      const reserveCap=Math.min(14,Math.max(4,Math.floor(maxTotal*0.4)));
+      for(const item of poolList){
+        if(res.length>=reserveCap)break;
+        const isPriority=item.isStock
+          ?(CORE_LEADERS_STOCK.includes(item.sym)||(item.vol24||0)>=50e6)
+          :(CORE_LEADERS_CRYPTO.includes(item.sym)||(item.vol24||0)>=250e6);
+        if(isPriority)tryAdd(item);
+      }
+      for(const item of poolList){
         if(res.length>=maxTotal)break;
+        tryAdd(item);
       }
       return res;
     };
 
     if(DECIDE.scope==='all'){
-      return [...pickFrom(all.filter(x=>!x.isStock),32,99),...pickFrom(all.filter(x=>x.isStock),14,4)];
+      return [...pickFrom(all.filter(x=>!x.isStock),38,99),...pickFrom(all.filter(x=>x.isStock),14,4)];
     }
     if(DECIDE.scope==='stock')return pickFrom(all,28,6);
-    return pickFrom(all,40,99);
+    return pickFrom(all,44,99);
   }
 
   /* ---------- 阶段 2：v6 闭线高胜率三支柱战法 + 订单流验真 + 0.85R 锁利数学期望 ---------- */
@@ -711,7 +812,9 @@
     const isLong=(side==='long');
     const isSk=meta.isStock;
     const isSwing=DECIDE.style==='swing';
-    const bench=isSk?(DECIDE.benchData.stock||{}):(DECIDE.benchData.crypto||{});
+    const isCryptoEq247=!!(isSk&&meta.sectorKey==='crypto_eq'&&(meta.vol24||0)>=20e6&&meta.spreadPct<=0.10);
+    const useCryptoBenchForSk=isCryptoEq247&&(meta.stockSessCode==='weekend'||meta.stockSessCode==='holiday')&&DECIDE.benchData.crypto?.usable===true;
+    const bench=isSk?(useCryptoBenchForSk?(DECIDE.benchData.crypto||{}):(DECIDE.benchData.stock||{})):(DECIDE.benchData.crypto||{});
 
     /* 大盘急跌/逼空熔断护盾：严禁在大盘放量瀑布时市价接弱势币多单，或逼空急拉时摸顶做空 */
     if(isLong&&bench.shockDump&&meta.excess24<3.5)return null;
@@ -735,21 +838,34 @@
     const closes=closedLtf.map(b=>b.c);
     const e10=calcEmaSeries(closes,10),e20=calcEmaSeries(closes,20),e50=calcEmaSeries(closes,50);
     const atrArr=calcAtrSeries(closedLtf,14),adxArr=calcAdxSeries(closedLtf,14),rsiArr=calcRsiSeries(closes,14);
-    const hc=closedHtf.map(b=>b.c),he20=calcEmaSeries(hc,20),he50=calcEmaSeries(hc,50);
+    const hc=closedHtf.map(b=>b.c),he10=calcEmaSeries(hc,10),he20=calcEmaSeries(hc,20),he50=calcEmaSeries(hc,50);
     const hi=closedHtf.length-1;
+    const canRs=(typeof SmcCore!=='undefined'&&typeof SmcCore.calcRegimeSwitch==='function');
+    const rsData=(canRs&&n>=60)?SmcCore.calcRegimeSwitch(closedLtf):null;
+    const hRs=(canRs&&closedHtf.length>=60)?SmcCore.calcRegimeSwitch(closedHtf):null;
 
     const atr=atrArr[lastIdx]||ltfSmc.atr||livePx*0.015;
     const adx=fin(adxArr[lastIdx])?adxArr[lastIdx]:20;
     const er=calcEffRatio(closedLtf,lastIdx,16);
     const vwap=calcRollingVwap(closedLtf,lastIdx,isSwing?24:96)||livePx;
 
-    let htfTrendOk=isLong
+    const htfFullTrend=isLong
       ?(hc[hi]>he20[hi]&&he20[hi]>he50[hi])
       :(hc[hi]<he20[hi]&&he20[hi]<he50[hi]);
+    const htfTurnTrend=isLong
+      ?(isSwing
+        ?(closes[lastIdx]>e50[lastIdx]&&e10[lastIdx]>e20[lastIdx]&&e20[lastIdx]>e20[lastIdx-3]&&rsData?.chanDir?.[lastIdx]===1&&(hc[hi]>hc[Math.max(0,hi-1)]||hc[hi]>he10[hi]))
+        :(hc[hi]>he20[hi]&&he10[hi]>he20[hi]&&he20[hi]>he20[Math.max(0,hi-2)]&&(hc[hi]>he50[hi]*0.996||hRs?.chanDir?.[hi]===1)))
+      :(isSwing
+        ?(closes[lastIdx]<e50[lastIdx]&&e10[lastIdx]<e20[lastIdx]&&e20[lastIdx]<e20[lastIdx-3]&&rsData?.chanDir?.[lastIdx]===-1&&(hc[hi]<hc[Math.max(0,hi-1)]||hc[hi]<he10[hi]))
+        :(hc[hi]<he20[hi]&&he10[hi]<he20[hi]&&he20[hi]<he20[Math.max(0,hi-2)]&&(hc[hi]<he50[hi]*1.004||hRs?.chanDir?.[hi]===-1)));
+    let h4Aligned=true;
     if(!isSwing&&Array.isArray(closedH4)&&closedH4.length>=40){
       const h4c=closedH4.map(b=>b.c),h4e20=calcEmaSeries(h4c,20),h4e50=calcEmaSeries(h4c,50),h4i=h4c.length-1;
-      htfTrendOk=htfTrendOk&&(isLong?(h4c[h4i]>h4e20[h4i]&&h4e20[h4i]>h4e50[h4i]):(h4c[h4i]<h4e20[h4i]&&h4e20[h4i]<h4e50[h4i]));
+      h4Aligned=isLong?(h4c[h4i]>h4e20[h4i]&&h4e20[h4i]>h4e50[h4i]):(h4c[h4i]<h4e20[h4i]&&h4e20[h4i]<h4e50[h4i]);
     }
+    const htfTrendOk=htfFullTrend||htfTurnTrend;
+    const rightSideHalfRisk=!htfFullTrend||(!isSwing&&!h4Aligned);
     const htfNotCounter=isLong?!(hc[hi]<he20[hi]&&he20[hi]<he50[hi]):!(hc[hi]>he20[hi]&&he20[hi]>he50[hi]);
 
     /* 近 4 根已收盘 K 线真实 Taker CVD 主动买卖净占比 */
@@ -758,14 +874,13 @@
     const cvd4Pct=recent4.reduce((a,b)=>a+b.delta,0)/q4*100;
     let avgQ20=0;for(let k=lastIdx-20;k<lastIdx;k++)avgQ20+=closedLtf[k].q;avgQ20=avgQ20/20||1;
 
-    const slAtr=isSwing?1.8:2.2,slBuf=0.35;
-    const minStopMult=isSwing?1.0:1.35;
-    const minStopPct=(isSk?(isSwing?0.011:0.009):(isSwing?0.015:0.012))*minStopMult;
-    const maxStopPct=isSwing?(isSk?0.055:0.068):(isSk?0.035:0.045);
-    const indLeaderLong=(isLong&&!isSk&&isSwing&&meta.excess24>=8.0);
+    const slAtr=isSwing?1.8:2.1,slBuf=0.32;
+    const minStopPct=isSk?(isSwing?0.011:0.012):(isSwing?0.014:0.013);
+    const maxStopPct=isSwing?(isSk?0.060:0.072):(isSk?0.040:0.048);
+    const indLeaderLong=(isLong&&(!isSk||isCryptoEq247)&&isSwing&&meta.excess24>=8.0);
     const effMaxStopPct=indLeaderLong?0.12:maxStopPct;
 
-    /* 美股开盘前 15 分钟 (09:25–09:45 ET) 集合竞价上下插针剧震窗口保护 + 周末休市保护 */
+    /* 美股开盘前 15 分钟 (09:25–09:45 ET) 集合竞价上下插针剧震窗口保护 + 周末休市保护（MSTR/COIN 等 24/7 高换手低点差加密股永续允许 0.5R 跟踪 BTC） */
     let usOpenWhip=false;
     if(isSk){
       try{
@@ -776,27 +891,27 @@
         if(!['Sat','Sun'].includes(wd)&&mins>=565&&mins<=585)usOpenWhip=true;
       }catch(e){}
     }
-    const allowMarket=!(isSk&&(meta.stockSessCode==='weekend'||meta.stockSessCode==='holiday'||usOpenWhip||meta.spreadPct>0.12))&&meta.spreadPct<=0.15;
+    const skBlockedMkt=isSk&&(((meta.stockSessCode==='weekend'||meta.stockSessCode==='holiday')&&!isCryptoEq247)||usOpenWhip||meta.spreadPct>0.12);
+    const allowMarket=!skBlockedMkt&&meta.spreadPct<=0.15;
 
-    /* 48h 防衰竭末端追涨杀跌闸门：严禁在急跌 >6.5% / BTC急跌 >5.5% / RSI<36 时追空，强超额龙头仅允许 RSI<=72 且 ret48<45% */
+    /* ATR 标准化防衰竭追涨杀跌闸门：以偏离 EMA20 的 ATR 倍数 + RSI + 12 根短窗斜率判定过热，彻底修复原先 bRet48<5.5 在日内主升日自锁全场的缺陷 */
+    const ret12=lastIdx>=12?(livePx/closedLtf[lastIdx-12].c-1)*100:0;
     const ret48=lastIdx>=48?(livePx/closedLtf[lastIdx-48].c-1)*100:0;
-    const bRet48=bench.ret48||0;
-    const noLateShort=ret48>-6.5&&bRet48>-5.5&&rsiArr[lastIdx]>=36;
-    const noLateLong=ret48<8.5&&bRet48<5.5&&rsiArr[lastIdx]<=64;
-    const longLateOk=noLateLong||(indLeaderLong&&meta.excess24>=10.0&&ret48<45&&bRet48>-5.5&&rsiArr[lastIdx]<=72);
+    const distE20Atr=atr>0?Math.abs(livePx-e20[lastIdx])/atr:0;
+    const noLateLong=distE20Atr<=(indLeaderLong?2.8:2.30)&&rsiArr[lastIdx]<=(indLeaderLong?73:(isSwing?68:69))&&ret12<(indLeaderLong?36:(isSwing?15:10.5));
+    const noLateShort=distE20Atr<=2.30&&rsiArr[lastIdx]>=(isSwing?32:31)&&ret12>(isSwing?-15:-10.5);
+    const longLateOk=noLateLong;
 
-    const maxLimDistAbs=Math.min(atr*1.25,livePx*(isSwing?(isSk?0.020:0.024):(isSk?0.014:0.018)));
+    const maxLimDistAbs=Math.min(atr*1.85,livePx*(isSwing?(isSk?0.060:0.065):(isSk?0.036:0.042)));
     const benchAligned=isLong?(bench.bull||meta.excess24>=3.5):(bench.bear||meta.excess24<=-3.5);
-    const minAdx=isSwing?(isSk?22:23):24;
+    const minAdx=isSwing?(isSk?21:21):24;
 
     let archetype=null; /* {tier, tag, execMode, entry, sl, entryReason, slReason, baseScore} */
     const lastB=closedLtf[lastIdx],lastRng=Math.max(1e-9,lastB.h-lastB.l);
     const lastClv=isLong?(lastB.c-lastB.l)/lastRng:(lastB.h-lastB.c)/lastRng;
 
-    /* === 战法 ①：S/A级 · 顺势 EMA20/OB 回踩/反抽闭线确认 (核心高胜率引擎，绝不盲接未确认限价！) === */
-    if(benchAligned&&htfTrendOk&&adx>=minAdx&&(isSwing||er>=0.18)){
-      const pLo3=Math.min(closedLtf[lastIdx-2].l,closedLtf[lastIdx-1].l,lastB.l);
-      const pHi3=Math.max(closedLtf[lastIdx-2].h,closedLtf[lastIdx-1].h,lastB.h);
+    /* === 战法 ①：S/A级 · 顺势 EMA10/20/OB 回踩/反抽闭线确认（支持近2根闭线未跑远确认与右侧拐头趋势） === */
+    if(benchAligned&&htfTrendOk&&adx>=minAdx&&(isSwing||er>=0.20)){
       let swLo8=1e18,swHi8=0;
       for(let k=lastIdx-8;k<=lastIdx;k++){if(closedLtf[k].l<swLo8)swLo8=closedLtf[k].l;if(closedLtf[k].h>swHi8)swHi8=closedLtf[k].h}
 
@@ -804,39 +919,95 @@
       const alignedObs=[...(ltfSmc.obs||[]),...(htfSmc.obs||[])].filter(o=>o.state!==2&&o.dir===(isLong?1:-1)&&(isLong?o.bottom<livePx:o.top>livePx)&&Math.abs((o.top+o.bottom)/2-livePx)<=livePx*maxPullPct);
       const nearOb=alignedObs.sort((a,b2)=>isLong?(b2.top-a.top):(a.bottom-b2.bottom))[0]||null;
 
-      if(isLong&&longLateOk&&e20[lastIdx]>e50[lastIdx]){
-        const pulled=pLo3<=e20[lastIdx]*1.003||(nearOb&&pLo3<=nearOb.top*1.003);
-        if(pulled&&lastB.c>e20[lastIdx]&&lastB.c>lastB.o&&lastClv>=0.60&&(lastB.delta>0||cvd4Pct>=4)&&rsiArr[lastIdx]>=42&&rsiArr[lastIdx]<=(indLeaderLong&&meta.excess24>=10.0?72:63)&&allowMarket&&Math.abs(livePx-lastB.c)<=atr*0.45){
-          const en=livePx;
-          const structLo=nearOb&&nearOb.bottom<en?Math.min(swLo8,nearOb.bottom):swLo8;
-          const sl=Math.min(structLo-atr*slBuf,en-atr*slAtr,en*(1-minStopPct));
-          if(en>sl){
-            const usedEx=indLeaderLong&&(!bench.bull||ret48>=8.5||rsiArr[lastIdx]>63||(en-sl)/en>maxStopPct);
-            archetype={
-              tier:(adx>=25&&cvd4Pct>=4)?'S':'A',
-              tag:usedEx?'独立强庄回踩确认':'顺势回踩闭线确认',
-              execMode:'market',entry:en,sl,indep:usedEx,
-              entryReason:`大小周期共振多头排列，已实际回踩 EMA20${nearOb?'/需求OB':''} 并收出多头拒绝阳线（主动买盘确认）${usedEx?'，超额强势龙头已自动配 0.5R 半仓护盾':''}`,
-              slReason:`跌破 8 根结构摆动低点 (${fmtScale(structLo,en)}) - ${slBuf}ATR 与 ${slAtr}ATR 宽止损防插针`,
-              baseScore:35
-            };
+      for(const idx of [lastIdx,lastIdx-1]){
+        if(archetype||idx<10)continue;
+        const b=closedLtf[idx],bRng=Math.max(1e-9,b.h-b.l);
+        const bClv=isLong?(b.c-b.l)/bRng:(b.h-b.c)/bRng;
+        const pLo3=Math.min(closedLtf[idx-2].l,closedLtf[idx-1].l,b.l);
+        const pHi3=Math.max(closedLtf[idx-2].h,closedLtf[idx-1].h,b.h);
+        if(isLong&&longLateOk&&e20[idx]>e50[idx]&&lastB.c>=e20[lastIdx]){
+          const pulled=pLo3<=e20[idx]*1.004||(adx>=(isSwing?33:27)&&e10[idx]>e20[idx]&&pLo3<=e10[idx]*1.004&&b.c>e10[idx])||(nearOb&&pLo3<=nearOb.top*1.004);
+          if(pulled&&b.c>e20[idx]&&b.c>b.o&&bClv>=0.58&&(b.delta>0||cvd4Pct>=3.0)&&rsiArr[idx]>=43&&allowMarket&&Math.abs(livePx-b.c)<=atr*0.50){
+            const en=livePx;
+            const structLo=nearOb&&nearOb.bottom<en?Math.min(swLo8,nearOb.bottom):swLo8;
+            const sl=Math.min(structLo-atr*slBuf,en-atr*slAtr,en*(1-minStopPct));
+            if(en>sl){
+              const halfProtect=rightSideHalfRisk||useCryptoBenchForSk||(indLeaderLong&&(!bench.bull||(en-sl)/en>maxStopPct));
+              archetype={
+                tier:(adx>=25&&cvd4Pct>=3.5&&!rightSideHalfRisk)?'S':'A',
+                tag:halfProtect&&indLeaderLong?'独立强势回踩确认':'顺势回踩闭线确认',
+                execMode:'market',entry:en,sl,indep:halfProtect,
+                entryReason:`${rightSideHalfRisk?'右侧主升拐头确认':'大小周期共振多头排列'}，已回踩 EMA10/20${nearOb?'/需求OB':''} 并收出多头拒绝阳线（主动买盘确认）${halfProtect?'，已自动配 0.5R 半仓护盾':''}`,
+                slReason:`跌破 8 根结构摆动低点 (${fmtScale(structLo,en)}) - ${slBuf}ATR 与 ${slAtr}ATR 宽止损防插针`,
+                baseScore:35
+              };
+            }
+          }
+        }else if(!isLong&&noLateShort&&e20[idx]<e50[idx]&&lastB.c<=e20[lastIdx]){
+          const pulled=pHi3>=e20[idx]*0.996||(adx>=(isSwing?33:27)&&e10[idx]<e20[idx]&&pHi3>=e10[idx]*0.996&&b.c<e10[idx])||(nearOb&&pHi3>=nearOb.bottom*0.996);
+          if(pulled&&b.c<e20[idx]&&b.c<b.o&&bClv>=0.58&&(b.delta<0||cvd4Pct<=-3.0)&&rsiArr[idx]<=57&&allowMarket&&Math.abs(livePx-b.c)<=atr*0.50){
+            const en=livePx;
+            const structHi=nearOb&&nearOb.top>en?Math.max(swHi8,nearOb.top):swHi8;
+            const sl=Math.max(structHi+atr*slBuf,en+atr*slAtr,en*(1+minStopPct));
+            if(sl>en){
+              archetype={
+                tier:(adx>=25&&cvd4Pct<=-3.5&&!rightSideHalfRisk)?'S':'A',
+                tag:'顺势反抽受阻确认',
+                execMode:'market',entry:en,sl,indep:rightSideHalfRisk||useCryptoBenchForSk,
+                entryReason:`${rightSideHalfRisk?'右侧转弱拐头确认':'大小周期空头压制'}，已反抽至 EMA10/20${nearOb?'/供给OB':''} 并收出受阻阴线，主动卖盘主导`,
+                slReason:`突破 8 根结构摆动高点 (${fmtScale(structHi,en)}) + ${slBuf}ATR 与 ${slAtr}ATR 宽止损防诱空扫损`,
+                baseScore:35
+              };
+            }
           }
         }
-      }else if(!isLong&&noLateShort&&e20[lastIdx]<e50[lastIdx]){
-        const pulled=pHi3>=e20[lastIdx]*0.997||(nearOb&&pHi3>=nearOb.bottom*0.997);
-        if(pulled&&lastB.c<e20[lastIdx]&&lastB.c<lastB.o&&lastClv>=0.60&&(lastB.delta<0||cvd4Pct<=-4)&&rsiArr[lastIdx]>=37&&rsiArr[lastIdx]<=58&&allowMarket&&Math.abs(livePx-lastB.c)<=atr*0.45){
-          const en=livePx;
-          const structHi=nearOb&&nearOb.top>en?Math.max(swHi8,nearOb.top):swHi8;
-          const sl=Math.max(structHi+atr*slBuf,en+atr*slAtr,en*(1+minStopPct));
-          if(sl>en){
-            archetype={
-              tier:(adx>=25&&cvd4Pct<=-4)?'S':'A',
-              tag:'顺势反抽受阻确认',
-              execMode:'market',entry:en,sl,
-              entryReason:`大小周期空头压制，已反抽至 EMA20${nearOb?'/供给OB':''} 并收出受阻阴线（非急跌底部追空），主动卖盘主导`,
-              slReason:`突破 8 根结构摆动高点 (${fmtScale(structHi,en)}) + ${slBuf}ATR 与 ${slAtr}ATR 宽止损防诱空扫损`,
-              baseScore:35
-            };
+      }
+    }
+
+    /* === 战法 ②B：S/A级 · 波段右侧 EMA50 收复突破 / 回踩企稳 & 吊灯右侧反转（捕获大跌后右侧反转主升段，无需苦等滞后 EMA200） === */
+    if(!archetype&&isSwing&&benchAligned&&rsData&&allowMarket){
+      let swLo8=1e18,swHi8=0;
+      for(let k=lastIdx-8;k<=lastIdx;k++){if(closedLtf[k].l<swLo8)swLo8=closedLtf[k].l;if(closedLtf[k].h>swHi8)swHi8=closedLtf[k].h}
+      for(const idx of [lastIdx,lastIdx-1]){
+        if(archetype||idx<60)continue;
+        const b=closedLtf[idx],prev=closedLtf[idx-1],bRng=Math.max(1e-9,b.h-b.l);
+        const clvB=(b.c-b.l)/bRng,clvS=(b.h-b.c)/bRng;
+        const slopeUp=e10[idx]>e20[idx]&&e20[idx]>e20[idx-3];
+        const slopeDn=e10[idx]<e20[idx]&&e20[idx]<e20[idx-3];
+        const chanBull=rsData.chanDir[idx]===1,chanBear=rsData.chanDir[idx]===-1;
+        if(isLong&&noLateLong&&lastB.c>e50[lastIdx]&&Math.abs(livePx-b.c)<=atr*0.55){
+          const freshBreakL=chanBull&&slopeUp&&b.c>e50[idx]&&prev.c<=e50[idx-1]*1.003&&b.c>b.o&&clvB>=0.60&&b.delta>0&&b.q>=avgQ20*1.15&&rsiArr[idx]>=50;
+          const retestHoldL=chanBull&&slopeUp&&b.c>e50[idx]&&prev.c>e50[idx-1]&&b.l<=e50[idx]*1.006&&b.c>b.o&&clvB>=0.56&&(b.delta>0||cvd4Pct>=2.5)&&rsiArr[idx]>=48;
+          const chanFlipL=chanBull&&rsData.chanDir[idx-1]===-1&&slopeUp&&(b.c>e50[idx]||b.c>rsData.e200[idx])&&b.c>b.o&&clvB>=0.60&&b.q>=avgQ20*1.10&&b.delta>0;
+          if(freshBreakL||retestHoldL||chanFlipL){
+            const sl=Math.min(rsData.chanLo[idx],swLo8-atr*0.28,livePx-atr*1.75,livePx*(1-minStopPct));
+            if(livePx>sl&&(livePx-sl)/livePx<=effMaxStopPct){
+              const tag=freshBreakL?'右侧EMA50突破确认':(retestHoldL?'右侧EMA50回踩企稳':'吊灯反转右侧突破');
+              archetype={
+                tier:!rightSideHalfRisk?'S':'A',
+                tag,execMode:'market',entry:livePx,sl,tp1Mult:0.80,indep:rightSideHalfRisk||useCryptoBenchForSk,
+                entryReason:`闭线站稳 1h EMA50 (${fmtScale(e50[idx],livePx)}) 且 Chandelier 吊灯多头共振（EMA10>EMA20 斜率向上 + 主动买盘确认）${rightSideHalfRisk?'，逆滞后4h均线自动配 0.5R 半仓护盾':''}`,
+                slReason:`跌破吊灯多头保护轨 (${fmtScale(rsData.chanLo[idx],livePx)}) 与近 8 根低点宽止损`,
+                baseScore:35
+              };
+            }
+          }
+        }else if(!isLong&&noLateShort&&lastB.c<e50[lastIdx]&&Math.abs(livePx-b.c)<=atr*0.55){
+          const freshBreakS=chanBear&&slopeDn&&b.c<e50[idx]&&prev.c>=e50[idx-1]*0.997&&b.c<b.o&&clvS>=0.60&&b.delta<0&&b.q>=avgQ20*1.15&&rsiArr[idx]<=50;
+          const retestHoldS=chanBear&&slopeDn&&b.c<e50[idx]&&prev.c<e50[idx-1]&&b.h>=e50[idx]*0.994&&b.c<b.o&&clvS>=0.56&&(b.delta<0||cvd4Pct<=-2.5)&&rsiArr[idx]<=52;
+          const chanFlipS=chanBear&&rsData.chanDir[idx-1]===1&&slopeDn&&(b.c<e50[idx]||b.c<rsData.e200[idx])&&b.c<b.o&&clvS>=0.60&&b.q>=avgQ20*1.10&&b.delta<0;
+          if(freshBreakS||retestHoldS||chanFlipS){
+            const sl=Math.max(rsData.chanHi[idx],swHi8+atr*0.28,livePx+atr*1.75,livePx*(1+minStopPct));
+            if(sl>livePx&&(sl-livePx)/livePx<=maxStopPct){
+              const tag=freshBreakS?'右侧EMA50破位确认':(retestHoldS?'右侧EMA50反抽受阻':'吊灯反转顺势追空');
+              archetype={
+                tier:!rightSideHalfRisk?'S':'A',
+                tag,execMode:'market',entry:livePx,sl,tp1Mult:0.80,indep:rightSideHalfRisk||useCryptoBenchForSk,
+                entryReason:`闭线跌破 1h EMA50 (${fmtScale(e50[idx],livePx)}) 且 Chandelier 吊灯翻空共振（EMA10<EMA20 斜率向下 + 主动卖盘确认）`,
+                slReason:`突破吊灯空头保护轨 (${fmtScale(rsData.chanHi[idx],livePx)}) 与近 8 根高点宽止损`,
+                baseScore:35
+              };
+            }
           }
         }
       }
@@ -952,19 +1123,64 @@
     }
 
     /* === 战法 ⑥：S/A级 · 独立强庄顺势浅回踩延续 (EMA10承接 + 大盘免疫 + 0.5R半仓动态止损上限12%) === */
-    if(!archetype&&isLong&&!isSk&&isSwing&&meta.excess24>=10.0&&htfTrendOk&&adx>=25&&ret48<60&&allowMarket&&Math.abs(livePx-lastB.c)<=atr*0.45){
+    if(!archetype&&isLong&&(!isSk||isCryptoEq247)&&isSwing&&meta.excess24>=10.0&&htfTrendOk&&adx>=24&&ret48<60&&allowMarket&&Math.abs(livePx-lastB.c)<=atr*0.45){
       const prevB=closedLtf[lastIdx-1];
-      if(lastB.c>e10[lastIdx]&&e10[lastIdx]>e20[lastIdx]&&e20[lastIdx]>e50[lastIdx]&&rsiArr[lastIdx]>=48&&rsiArr[lastIdx]<=74&&Math.min(prevB.l,lastB.l)<=e10[lastIdx]*1.005&&lastB.c>lastB.o&&lastClv>=0.65&&lastB.delta>0&&lastB.q>=avgQ20*1.10){
+      if(lastB.c>e10[lastIdx]&&e10[lastIdx]>e20[lastIdx]&&e20[lastIdx]>e50[lastIdx]&&rsiArr[lastIdx]>=48&&rsiArr[lastIdx]<=74&&Math.min(prevB.l,lastB.l)<=e10[lastIdx]*1.006&&lastB.c>lastB.o&&lastClv>=0.60&&(lastB.delta>0||cvd4Pct>=2.5)&&lastB.q>=avgQ20*1.05){
         let swLo8=1e18;for(let k=lastIdx-8;k<=lastIdx;k++)if(closedLtf[k].l<swLo8)swLo8=closedLtf[k].l;
         const sl=Math.min(swLo8-atr*0.30,livePx-atr*1.6,livePx*(1-0.018));
         if(livePx>sl&&(livePx-sl)/livePx<=0.12){
           archetype={
             tier:(adx>=28&&meta.excess24>=15)?'S':'A',
             tag:'独立强势EMA10延续',execMode:'market',entry:livePx,sl,indep:true,
-            entryReason:`独立主升龙头（24h超额BTC ${pct(meta.excess24,1)}，ADX ${adx.toFixed(0)}），4h与1h多头排列中浅回踩 EMA10 放量阳线收回，强庄资金延续承接`,
+            entryReason:`独立主升龙头（24h超额BTC ${pct(meta.excess24,1)}，ADX ${adx.toFixed(0)}），大周期与执行周期多头共振中浅回踩 EMA10 放量阳线收回`,
             slReason:`跌破 8 根低点 (${fmtScale(swLo8,livePx)}) - 0.30ATR 与 1.6ATR（配 0.5R 半仓自动缩杠杆护盾）`,
             baseScore:35
           };
+        }
+      }
+    }
+
+    /* === 战法 ⑦：A/S级 · 主升/主跌动态均线支撑回踩确认挂单（解决强势突破后横盘推进期不追涨、不漏单的痛点） === */
+    const limHistoryVerified=!!(wfStats&&(wfStats.limPass||(wfStats.wr>=60&&wfStats.avgR>=0.08&&(wfStats.limAvgR==null||wfStats.limAvgR>=-0.05))));
+    if(!archetype&&limHistoryVerified&&benchAligned&&htfTrendOk&&(hasFreshQuote||Math.abs(livePx-lastB.c)<=atr*0.80)){
+      const trendStrL=adx>=(isSwing?20:21)||(er>=0.26&&rsData?.chanDir?.[lastIdx]===1&&(e10[lastIdx]-e20[lastIdx])/atr>=0.16);
+      const trendStrS=adx>=(isSwing?20:21)||(er>=0.26&&rsData?.chanDir?.[lastIdx]===-1&&(e20[lastIdx]-e10[lastIdx])/atr>=0.16);
+      let swLo8=1e18,swHi8=0;
+      for(let k=lastIdx-8;k<=lastIdx;k++){if(closedLtf[k].l<swLo8)swLo8=closedLtf[k].l;if(closedLtf[k].h>swHi8)swHi8=closedLtf[k].h}
+      if(isLong&&trendStrL&&lastB.c>e10[lastIdx]&&e10[lastIdx]>e20[lastIdx]&&e20[lastIdx]>e20[lastIdx-3]&&(e20[lastIdx]>e50[lastIdx]||(lastB.c>e50[lastIdx]&&rsData?.chanDir?.[lastIdx]===1))&&(cvd4Pct>=0||lastB.delta>0)&&rsiArr[lastIdx]>=50&&rsiArr[lastIdx]<=(indLeaderLong?76:74)){
+        const useE50Flip=(lastB.c>e50[lastIdx]&&e50[lastIdx]>e10[lastIdx]&&e50[lastIdx]<livePx-atr*0.15);
+        const supRef=useE50Flip?e50[lastIdx]:e10[lastIdx];
+        const pullPx=Math.min(supRef,livePx-atr*0.20);
+        if(pullPx>=e20[lastIdx]*0.995&&(livePx-pullPx)<=maxLimDistAbs){
+          const sl=Math.min(swLo8-atr*slBuf,pullPx-atr*slAtr,pullPx*(1-minStopPct));
+          if(pullPx>sl&&(pullPx-sl)/pullPx<=effMaxStopPct){
+            const halfProtect=rightSideHalfRisk||useCryptoBenchForSk||indLeaderLong;
+            const supLabel=useE50Flip?'EMA50突破回踩位':'EMA10顺势支撑带';
+            archetype={
+              tier:(wfStats.limPass&&wfStats.wr>=65&&!halfProtect)?'S':'A',
+              tag:'主升回踩支撑低吸',execMode:'limit',entry:pullPx,sl,indep:halfProtect,
+              entryReason:`已突破进入主升通道（EMA10>EMA20 斜率向上），拒绝高位盲目追涨，在 ${supLabel} (${fmtScale(pullPx,livePx)}) 预埋顺势回踩低吸单${halfProtect?'（配0.5R半仓护盾）':''}`,
+              slReason:`跌破 8 根摆动低点 (${fmtScale(swLo8,pullPx)}) - ${slBuf}ATR 与 ${slAtr}ATR 宽保护`,
+              baseScore:34
+            };
+          }
+        }
+      }else if(!isLong&&trendStrS&&lastB.c<e10[lastIdx]&&e10[lastIdx]<e20[lastIdx]&&e20[lastIdx]<e20[lastIdx-3]&&(e20[lastIdx]<e50[lastIdx]||(lastB.c<e50[lastIdx]&&rsData?.chanDir?.[lastIdx]===-1))&&(cvd4Pct<=0||lastB.delta<0)&&rsiArr[lastIdx]<=50&&rsiArr[lastIdx]>=26){
+        const useE50Flip=(lastB.c<e50[lastIdx]&&e50[lastIdx]<e10[lastIdx]&&e50[lastIdx]>livePx+atr*0.15);
+        const resRef=useE50Flip?e50[lastIdx]:e10[lastIdx];
+        const pullPx=Math.max(resRef,livePx+atr*0.20);
+        if(pullPx<=e20[lastIdx]*1.005&&(pullPx-livePx)<=maxLimDistAbs){
+          const sl=Math.max(swHi8+atr*slBuf,pullPx+atr*slAtr,pullPx*(1+minStopPct));
+          if(sl>pullPx&&(sl-pullPx)/pullPx<=maxStopPct){
+            const supLabel=useE50Flip?'EMA50破位反抽位':'EMA10顺势压力带';
+            archetype={
+              tier:(wfStats.limPass&&wfStats.wr>=65&&!rightSideHalfRisk)?'S':'A',
+              tag:'主跌反抽压力高空',execMode:'limit',entry:pullPx,sl,indep:rightSideHalfRisk||useCryptoBenchForSk,
+              entryReason:`主跌通道运行中（EMA10<EMA20 斜率向下），拒绝底部盲追，在 ${supLabel} (${fmtScale(pullPx,livePx)}) 预埋反抽高空单`,
+              slReason:`突破 8 根摆动高点 (${fmtScale(swHi8,pullPx)}) + ${slBuf}ATR 与 ${slAtr}ATR 宽保护`,
+              baseScore:34
+            };
+          }
         }
       }
     }
@@ -977,7 +1193,7 @@
     if(!(sl>0)||stopPct>effMaxStopPct||stopPct<effMinStop)return null;
 
     const riskNow=Math.abs(entry-sl);
-    if(execMode==='limit'&&Math.abs(entry-livePx)>Math.min(maxLimDistAbs,riskNow*1.15))return null;
+    if(execMode==='limit'&&Math.abs(entry-livePx)>Math.min(maxLimDistAbs,riskNow*1.35))return null;
 
     /* 墙前防硬顶：若 0.70R 内紧贴强未破反向 OB 墙，放弃市价单防止碰壁即止损 */
     const oppObs=[...(ltfSmc.obs||[]),...(htfSmc.obs||[])].filter(o=>o.state===0&&o.dir===(isLong?-1:1));
@@ -1052,6 +1268,8 @@
       score+=9;reasons.push(`相对大盘明显走弱 ${pct(meta.excess24,1)}，空头宣泄主导`);
     }else if((isLong&&meta.excess24>0)||(!isLong&&meta.excess24<0)){
       score+=4;
+    }else if((meta.sym==='BTCUSDT'||meta.sym==='ETHUSDT')&&((isLong&&meta.chg24>=2.5)||(!isLong&&meta.chg24<=-2.5))){
+      score+=6;reasons.push(`大盘核心流动性中军同步领涨/领跌 (${pct(meta.chg24,1)})，深度最优`);
     }
 
     if((isLong&&cvd4Pct>=5)||(!isLong&&cvd4Pct<=-5)){
@@ -1126,7 +1344,7 @@
     const pTp2=pTp1*0.32;
     const capRR1=Math.min(1.4,netRR1),capRR2=Math.min(2.8,netRR2);
     const rawFormulaExp=pTp2*(TP1_WEIGHT*capRR1+REM_WEIGHT*capRR2)+(pTp1-pTp2)*(TP1_WEIGHT*capRR1-0.03)-(1-pTp1)*1.0;
-    const fillDiscount=execMode==='limit'?Math.max(0.70,Math.min(1.0,wfStats.fillRate||0.85)):1.0;
+    const fillDiscount=execMode==='limit'?Math.max(0.70,Math.min(1.0,wfStats.limFillRate||wfStats.fillRate||0.85)):1.0;
     const formulaExpR=rawFormulaExp*fillDiscount;
     const estExpR=wfStats.n>=2?Math.min(Math.max(0.08,wfStats.shrunkR),formulaExpR):formulaExpR*0.85;
     if(!(estExpR>=0.08))return null;
@@ -1715,7 +1933,7 @@
         const badgeTxt=(isLong?'做多 LONG':'做空 SHORT')+' · '+(p.execMode==='market'?'⚡ 现价可入':'⏳ 确认挂单');
         const tierBadge=p.tier==='S'?`<span class="dc-tier-s">🔥 S级主战</span>`:`<span class="dc-tier-a">🎯 A级严选</span>`;
         const slotBadge=p.slotRank>0
-          ?(p.indepLeader?`<span class="dc-slot-ok" title="独立超额强庄延续或止损>6.8%（自动降为0.5R半仓并缩小实际杠杆控制极端波动回撤）">⚡ 独立龙头半仓 (0.5R)</span>`:(p.riskScale<1?`<span class="dc-slot-ok" title="与第1单属同一宏观Beta因子（如COIN与加密币），已自动缩减至0.5R半仓防共振回撤">⚖️ 同因子半仓槽位 (0.5R)</span>`:`<span class="dc-slot-ok" title="独立宏观因子首选满额槽位 (1.0R)">✅ 主力满额槽位 (1.0R)</span>`))
+          ?(p.indepLeader?`<span class="dc-slot-ok" title="右侧反转拐头（滞后4h均线尚未金叉）或独立宽止损龙头，已自动降为0.5R半仓并缩小实际杠杆控制波动回撤">⚡ 右侧/独立半仓 (0.5R)</span>`:(p.riskScale<1?`<span class="dc-slot-ok" title="与第1单属同一宏观Beta因子（如MSTR/COIN与加密币），已自动缩减至0.5R半仓防共振回撤">⚖️ 同因子半仓槽位 (0.5R)</span>`:`<span class="dc-slot-ok" title="独立宏观因子首选满额槽位 (1.0R)">✅ 主力满额槽位 (1.0R)</span>`))
           :`<span class="dc-slot-sub" title="同宏观方向已有2张更高分单，严禁叠加第3单">👀 同向备选观察</span>`;
         const mktTag=p.isStock?`<span class="bdg-sk">${esc(p.sectorName.replace(/^[^\s]+\s/,''))}</span>`:`<span class="dc-tag-crypto">加密永续</span>`;
         const enStr=fmtScale(p.entry,ref),slStr=fmtScale(p.sl,ref),tp1Str=fmtScale(p.tp1,ref),tp2Str=fmtScale(p.tp2,ref),curStr=fmtScale(p.close,ref);

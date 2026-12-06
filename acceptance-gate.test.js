@@ -35,7 +35,7 @@ function makeDecisionHost(extra={}){
     ...extra
   });
   const src=fs.readFileSync(path.join(ROOT,'decision.js'),'utf8');
-  vm.runInContext(src.replace('  root.DECIDE=DECIDE;',`  root.__test={ledgerSummary,calcSizing,trackPlanInLedger,simOneTrade,walkForwardAuditSymbol,decisionGet,loadBenchmarks,evaluateCandidate,detectDirectionalSetup,saveLedger,saveRiskCfg,decideScan,decideOpenInCockpit,
+  vm.runInContext(src.replace('  root.DECIDE=DECIDE;',`  root.__test={ledgerSummary,calcSizing,trackPlanInLedger,simOneTrade,walkForwardAuditSymbol,decisionGet,loadBenchmarks,gatherUniverse,evaluateCandidate,detectDirectionalSetup,saveLedger,saveRiskCfg,decideScan,decideOpenInCockpit,
   setSim:fn=>{simOneTrade=fn},setEvaluate:fn=>{evaluateCandidate=fn},setUniverse:fn=>{gatherUniverse=fn}};\n  root.DECIDE=DECIDE;`),c);
   return {c,s:c.DECIDE,t:c.__test,storage,el};
 }
@@ -483,4 +483,87 @@ print(json.dumps({'pyScores': py_scores, 'zipCount': zip_cnt}))
   a.deepEqual(out.pyScores,jsScores,'Python 离线评分函数与 index.html 线上纯函数在全部向量上 100% 恒等');
   a.equal(out.pyScores[0],80,'费率缺失时严格计 0 分（得分 80 而非旧版 91）');
   a.ok(out.zipCount>=50);
+});
+
+test('F：右侧反转主升捕获、主流流动性保底入池与日内趋势免误杀回归门禁',async()=>{
+  /* 1. 即使存在 45 个高超额负费率小市值山寨币，BTC/ETH/SOL/HYPE/XRP 等高成交主流龙头仍保底进入扫描池 */
+  const alts=Array.from({length:45},(_,i)=>({
+    symbol:`ALT${i}USDT`,lastPrice:'1.0',priceChangePercent:'22.5',quoteVolume:'25000000'
+  }));
+  const majors=[
+    {symbol:'BTCUSDT',lastPrice:'46200',priceChangePercent:'7.5',quoteVolume:'16000000000'},
+    {symbol:'ETHUSDT',lastPrice:'1430',priceChangePercent:'8.0',quoteVolume:'10000000000'},
+    {symbol:'SOLUSDT',lastPrice:'61.2',priceChangePercent:'9.8',quoteVolume:'2150000000'},
+    {symbol:'HYPEUSDT',lastPrice:'62.5',priceChangePercent:'6.8',quoteVolume:'700000000'},
+    {symbol:'XRPUSDT',lastPrice:'0.77',priceChangePercent:'6.6',quoteVolume:'780000000'}
+  ];
+  const allTicks=[...majors,...alts];
+  const allBooks=allTicks.map(x=>({symbol:x.symbol,bidPrice:String(+x.lastPrice*0.9999),askPrice:String(+x.lastPrice*1.0001)}));
+  const allPrems=alts.map(x=>({symbol:x.symbol,lastFundingRate:'-0.0008',markPrice:x.lastPrice,indexPrice:x.lastPrice}));
+
+  /* 构造大跌后 1h 右侧 V 反收复 EMA50 的真实形态（滞后 4h EMA20 仍低于 EMA50，且 1h EMA20 尚未金叉 EMA50） */
+  const H=3600000;
+  const raw1h=Array.from({length:260},(_,i)=>{
+    let p;
+    if(i<246)p=60000-i*70; // 60000 -> 42850 深跌
+    else if(i<254)p=42850+(i-246)*320; // 先放量拉升收复 EMA50
+    else p=45410+(i-254)*90; // 近 5 根温和推进 (<1.6% 不触发急拉熔断)，站稳 EMA50 上方但 EMA20 仍低于 EMA50
+    const o=p-45,h=p+55,l=p-65,q=5000000,tbq=3300000;
+    return [i*H,String(o),String(h),String(l),String(p),'100',(i+1)*H-1,String(q),100,0,String(tbq)];
+  });
+  const raw4h=Array.from({length:90},(_,i)=>{
+    const p=i<86?(62000-i*220):(43080+(i-86)*120); // 4h 刚止跌企稳，仍明显低于 4h EMA20 与 EMA50 (h4Bull=false -> strictBull=false)
+    return [i*4*H,String(p-60),String(p+80),String(p-90),String(p),'400',(i+1)*4*H-1,'20000000',400,0,'12000000'];
+  });
+
+  const h=makeDecisionHost({
+    capEnsureQuiet:async()=>[],whaleEnsureQuiet:async()=>null,
+    jget:async u=>{
+      if(u.includes('/ticker/24hr'))return allTicks;
+      if(u.includes('/bookTicker'))return allBooks;
+      if(u.includes('/premiumIndex'))return allPrems;
+      if(u.includes('interval=4h'))return raw4h;
+      return raw1h;
+    }
+  });
+  const uni=await h.t.gatherUniverse();
+  const uniSyms=new Set(uni.map(x=>x.sym));
+  for(const m of ['BTCUSDT','ETHUSDT','SOLUSDT','HYPEUSDT','XRPUSDT']){
+    a.ok(uniSyms.has(m),`主流高流动性标的 ${m} 不得被高波动小币挤出扫描池`);
+  }
+  a.equal(h.s.benchData.crypto.bull,true,'1h 收复 EMA50 且吊灯翻多时，即使滞后 4h EMA20<EMA50 也必须识别右侧翻多');
+  a.equal(h.s.benchData.crypto.recoveryBull,true);
+  a.match(h.s.regime.crypto.label,/右侧企稳主升/);
+
+  /* 2. 日内主升日（基准 48 根 15m 涨幅 +8.2% > +5.5%）下，BTC 自身 (excess24=0) 顺势回踩确认正常生成计划，且逆 4h 均线自动挂载 0.5R 半仓保护 */
+  h.s.style='intraday';
+  const M15=900000;
+  const closed15=Array.from({length:220},(_,i)=>{
+    const wave=Math.sin(i*0.45)*95;
+    const base=42000+i*15+wave;
+    const isLast=(i===219),isPrev=(i===218);
+    const c=isPrev?(42000+i*15-110):(isLast?(42000+i*15+40):base);
+    const o=isLast?c-90:(isPrev?c+40:c-15);
+    const hi=Math.max(o,c)+35,lo=isPrev?c-60:(isLast?o-40:Math.min(o,c)-45);
+    return {t:i*M15,endT:(i+1)*M15-1,o,h:hi,l:lo,c,v:100,q:5000000,tbq:3400000,delta:isPrev?-400000:1800000};
+  });
+  const closed1h=Array.from({length:90},(_,i)=>{
+    const c=41500+i*58;
+    return {t:i*H,endT:(i+1)*H-1,o:c-25,h:c+35,l:c-40,c,v:400,q:20000000,tbq:13000000,delta:6000000};
+  });
+  const closed4hBearLag=Array.from({length:60},(_,i)=>{
+    const c=i<48?(54000-i*240):(42480+(i-48)*310);
+    return {t:i*4*H,endT:(i+1)*4*H-1,o:c-50,h:c+70,l:c-80,c,v:1200,q:60000000,tbq:36000000,delta:12000000};
+  });
+  h.s.benchData.crypto={usable:true,bull:true,bear:false,ret48:8.2,shockDump:false,shockPump:false};
+  const nowPx=closed15.at(-1).c;
+  const btcMeta={
+    sym:'BTCUSDT',base:'BTC',name:'BTC',isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:'BTCUSDT',
+    px:nowPx,quoteAt:Date.now(),priceSource:'markPrice',chg24:7.5,excess24:0,vol24:16e9,spreadPct:0.01,fr:0.00005
+  };
+  const wfPass={n:12,wr:66.7,tp1Rate:75,avgR:0.22,shrunkR:0.18,limPass:true,limAvgR:0.15,limFillRate:0.85,pass:true};
+  const plan=h.t.detectDirectionalSetup('long',btcMeta,closed15,closed1h,closed4hBearLag,{t:220*M15,c:nowPx},SmcCore.analyze(closed1h,{sLen:8}),SmcCore.analyze(closed15,{sLen:10}),wfPass,0.0009);
+  a.ok(plan,'日内基准 12h 涨幅 >5.5% 的健康趋势日中，BTC (excess24=0) 顺势回踩不得被误杀');
+  a.equal(plan.side,'long');
+  a.equal(plan.indepLeader,true,'滞后 4h 尚未完成多头排列时，自动开启 0.5R 半仓风险护盾');
 });
