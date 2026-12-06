@@ -7,7 +7,13 @@ function whaleEscape(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;'
 
 function whaleAddr(a){return a&&a.length>=6?('0x…'+String(a).slice(-6)):'—'}
 function whaleFull(a){return /^0x/i.test(String(a))?String(a):'0x'+String(a)}
-function whaleSym(coin){return coin.endsWith('-USD')?coin.slice(0,-4):coin}
+function whaleSym(coin){const s=String(coin??'');return s.endsWith('-USD')?s.slice(0,-4):s}
+function whaleLevMode(lt){
+  const m=String(lt??'').toLowerCase();
+  if(m==='cross'||m==='c')return ' 全仓';
+  if(m==='isolated'||m==='i')return ' 逐仓';
+  return '';
+}
 function whalePct(x){return x==null||!isFinite(x)?'—':(x>=0?'+':'')+ (x*100).toFixed(1)+'%'}
 function whaleUp(v,pos,neg){return v>0?'up':(v<0?'down':(pos||''))}
 
@@ -68,13 +74,13 @@ function whaleRender(){
   const hh=String(stamp.getHours()).padStart(2,'0'),mm=String(stamp.getMinutes()).padStart(2,'0');
   let html=(!whaleFresh()?'<p class="muted hint">历史快照：源时间已过期或未知，不参与当前决策。</p>':'')+(WHALE.err?'<p class="muted hint">'+whaleEscape(WHALE.err)+'，保留历史快照。</p>':'')+'<div class="row" style="margin-bottom:8px">'+
     '<select id="whaleSel" class="whale-sel" aria-label="选择币种">'+
-      coins.map(x=>'<option value="'+x.coin+'"'+(x.coin===WHALE.coin?' selected':'')+'>'+whaleSym(x.coin)+'</option>').join('')+
+      coins.map(x=>'<option value="'+whaleEscape(x.coin)+'"'+(x.coin===WHALE.coin?' selected':'')+'>'+whaleEscape(whaleSym(x.coin))+'</option>').join('')+
     '</select>'+
     '<button type="button" class="btn mini pri" id="whaleToCockpit">🎯 单币作战室</button>'+
     '<span class="muted" style="font-size:11.5px">现价 '+(c.mark!=null?fN(c.mark,c.mark>=100?1:4):'—')+
     ' · 资金费 '+(c.fund!=null?whalePct(c.fund):'—')+'</span>'+
-    '<span class="r muted" style="margin-left:auto;font-size:11px">数据截至 '+hh+':'+mm+' · 扫描前 '+d.usersScanned+' 大账户</span></div>';
-  html+='<p class="muted hint" style="margin-bottom:6px">口径：Hyperliquid 账户价值前 '+d.usersScanned+' 名（命中 '+d.accountsHit+' 户）在 '+whaleSym(c.coin)+' 上的当前持仓，合计 <b>$'+fC(tot)+'</b>'+
+    '<span class="r muted" style="margin-left:auto;font-size:11px">数据截至 '+hh+':'+mm+' · 扫描前 '+whaleEscape(d.usersScanned)+' 大账户</span></div>';
+  html+='<p class="muted hint" style="margin-bottom:6px">口径：Hyperliquid 账户价值前 '+whaleEscape(d.usersScanned)+' 名（命中 '+whaleEscape(d.accountsHit)+' 户）在 '+whaleEscape(whaleSym(c.coin))+' 上的当前持仓，合计 <b>$'+fC(tot)+'</b>'+
     (c.oi?'，约占全市场 OI $'+fC(c.oi)+' 的 '+(tot/c.oi*100).toFixed(1)+'%':'')+'。</p>';
   html+='<div class="whale-bar" role="img" aria-label="多空占比">'+
     '<span class="wb-l" style="width:'+longPct.toFixed(1)+'%"></span><span class="wb-s"></span></div>';
@@ -94,19 +100,19 @@ function whaleRender(){
     c.holders.forEach((h,i)=>{
       const dir=h.s==='L'?'<span class="up">多</span>':'<span class="down">空</span>';
       html+='<tr><td>'+(i+1)+'</td>'+
-        '<td class="ta-l"><a href="https://app.hyperliquid.xyz/explorer/address/'+whaleFull(h.a)+'" target="_blank" rel="noopener">'+whaleAddr(h.a)+'</a></td>'+
+        '<td class="ta-l"><a href="https://app.hyperliquid.xyz/explorer/address/'+encodeURIComponent(whaleFull(h.a))+'" target="_blank" rel="noopener">'+whaleEscape(whaleAddr(h.a))+'</a></td>'+
         '<td>'+dir+'</td>'+
         '<td>'+(h.sz!=null?fN(Math.abs(h.sz),Math.abs(h.sz)>=100?0:2):'—')+'</td>'+
         '<td>$'+fC(h.v)+'</td>'+
         '<td>'+(h.e!=null?fN(h.e,h.e>=100?1:4):'—')+'</td>'+
         '<td class="'+whaleUp(h.up)+'">'+(h.up!=null?(h.up>=0?'+':'')+fC(h.up):'—')+
           (h.roe!=null?' <span class="muted">'+whalePct(h.roe)+'</span>':'')+'</td>'+
-        '<td>'+fN(h.lv,0)+(h.lt==='i'?' 全':' 逐')+'</td>'+
+        '<td>'+(h.lv!=null?fN(h.lv,0)+'x':'—')+whaleLevMode(h.lt)+'</td>'+
         '<td>'+(h.lq!=null?fN(h.lq,h.lq>=100?1:4):'—')+'</td></tr>';
     });
     html+='</tbody></table></div>';
   }
-  html+='<p class="muted hint" style="margin-top:6px">每小时 ：45 由服务端定时抓取 Hyperliquid 公开 API（leaderboard + clearinghouseState）生成快照；'+d.lagNote+'。地址尾部可点开 Hyperliquid 资产页。</p>';
+  html+='<p class="muted hint" style="margin-top:6px">每小时 ：45 由服务端定时抓取 Hyperliquid 公开 API（leaderboard + clearinghouseState）生成快照；'+whaleEscape(d.lagNote)+'。地址尾部可点开 Hyperliquid 资产页。</p>';
   host.innerHTML=html;
   const sel=$('#whaleSel');if(sel)sel.onchange=()=>{WHALE.coin=sel.value;whaleRender()};
   const ck=$('#whaleToCockpit');if(ck)ck.onclick=()=>{
@@ -319,7 +325,7 @@ function whaleBin(rows,cur){
 }
 function whaleLiveBlock(L){
   if(!L)return '';
-  if(L.err)return '<p class="muted hint">实时价格获取失败：'+L.err+'（下方为每小时快照）</p>';
+  if(L.err)return '<p class="muted hint">实时价格获取失败：'+whaleEscape(L.err)+'（下方为每小时快照）</p>';
   const cur=L.mark;
   const snap=WHALE.data&&WHALE.data.coins.find(x=>x.coin===L.coin);
   const srcRows=(L.deep&&L.deep.rows&&L.deep.rows.length)?L.deep.rows:((snap&&snap.holders)||[]).filter(h=>h.lq>0).map(h=>({s:h.s,lq:h.lq,v:h.v}));

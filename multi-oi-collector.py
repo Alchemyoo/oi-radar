@@ -50,7 +50,20 @@ def http_json(url, method='GET', body=None, timeout=20):
         return json.loads(resp.read().decode('utf8'))
 
 
-def fetch_binance(cap_file='cap-snapshot.json', top_oi_fetch=90):
+def normalize_fr8h(raw_fr, interval_hours):
+    """按合约真实结算间隔折算为 8h 等效资金费率；间隔未知或非法时返回 None，绝不默认按 8h 假定。"""
+    fr = num(raw_fr)
+    iv = num(interval_hours)
+    if fr is None or iv is None or iv <= 0 or iv > 24:
+        return None
+    return fr * (8.0 / iv)
+
+
+MAX_CAP_SNAPSHOT_AGE_MS = 2 * 3600 * 1000
+
+
+def fetch_binance(cap_file='cap-snapshot.json', top_oi_fetch=90, max_cap_age_ms=MAX_CAP_SNAPSHOT_AGE_MS, now_ms=None):
+    now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     base_url = 'https://www.binance.com'
     ex = http_json(base_url + '/fapi/v1/exchangeInfo', timeout=25)
     crypto_syms = {
@@ -60,24 +73,34 @@ def fetch_binance(cap_file='cap-snapshot.json', top_oi_fetch=90):
     }
     tk_list = http_json(base_url + '/fapi/v1/ticker/24hr', timeout=25)
     prem_list = http_json(base_url + '/fapi/v1/premiumIndex', timeout=25)
+    fi_ok = False
     try:
         fi_list = http_json(base_url + '/fapi/v1/fundingInfo', timeout=20)
+        fi_ok = isinstance(fi_list, list)
     except Exception:
         fi_list = []
-    iv_map = {x['symbol']: num(x.get('fundingIntervalHours')) or 8.0 for x in (fi_list or []) if x.get('symbol')}
+    iv_map = {x['symbol']: num(x.get('fundingIntervalHours')) for x in (fi_list or []) if x.get('symbol') and num(x.get('fundingIntervalHours'))}
     prem_map = {x['symbol']: x for x in (prem_list or []) if x.get('symbol')}
 
-    # 优先读取本地最新 cap-snapshot.json 获取全量币种 OI，同时对成交额前 top_oi_fetch 并发刷最新实时 OI
+    # 仅在 cap-snapshot.json 存在且 generatedAt 在新鲜度阈值内（默认 <=2h）时才允许作为长尾币数兜底
     cap_oi = {}
+    cap_gen_at = None
+    cap_fresh = False
     p = Path(cap_file)
     if p.exists():
         try:
             snap = json.loads(p.read_text(encoding='utf8'))
-            for r in snap.get('coins') or []:
-                sym = r.get('s')
-                oi_coin = num(r.get('oi'))
-                if sym and oi_coin and oi_coin > 0:
-                    cap_oi[sym] = oi_coin
+            gen_raw = num(snap.get('generatedAt'))
+            if gen_raw is not None and gen_raw > 0:
+                cap_gen_at = int(gen_raw)
+                age = now_ms - cap_gen_at
+                if -60_000 <= age <= max_cap_age_ms:
+                    cap_fresh = True
+                    for r in snap.get('coins') or []:
+                        sym = r.get('s')
+                        oi_coin = num(r.get('oi'))
+                        if sym and oi_coin and oi_coin > 0:
+                            cap_oi[sym] = oi_coin
         except Exception:
             pass
 
@@ -93,12 +116,13 @@ def fetch_binance(cap_file='cap-snapshot.json', top_oi_fetch=90):
             d = http_json(f'{base_url}/fapi/v1/openInterest?symbol={sym}', timeout=12)
             v = num(d.get('openInterest'))
             if v and v > 0:
-                live_oi[sym] = v
+                live_oi[sym] = (v, int(num(d.get('time')) or now_ms))
         except Exception:
             pass
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex_pool:
-        list(ex_pool.map(pull_one, [x['symbol'] for x in usdt_rows[:top_oi_fetch]]))
+    if top_oi_fetch > 0:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex_pool:
+            list(ex_pool.map(pull_one, [x['symbol'] for x in usdt_rows[:top_oi_fetch]]))
 
     out = {}
     for x in usdt_rows:
@@ -108,22 +132,41 @@ def fetch_binance(cap_file='cap-snapshot.json', top_oi_fetch=90):
         if not base or base in STABLE_BASES:
             continue
         px = num(x.get('lastPrice'))
-        oi_coin = live_oi.get(sym) or cap_oi.get(sym)
+        live_hit = live_oi.get(sym)
+        if live_hit:
+            oi_coin, oi_as_of, oi_src = live_hit[0], live_hit[1], 'live_fapi'
+        elif sym in cap_oi:
+            oi_coin, oi_as_of, oi_src = cap_oi[sym], cap_gen_at, 'cap_snapshot'
+        else:
+            continue
         if not px or not oi_coin:
             continue
         oiv = oi_coin * px
         pr = prem_map.get(sym) or {}
         fr_raw = num(pr.get('lastFundingRate'))
-        iv_h = iv_map.get(sym, 8.0)
-        fr8h = (fr_raw * (8.0 / iv_h)) if (fr_raw is not None and iv_h > 0) else None
+        # Binance fundingInfo 仅返回曾调整过结算周期的合约，其余标准永续在接口可达时固定为 8h；接口失败时置 None
+        iv_h = iv_map.get(sym, 8.0 if fi_ok else None)
+        fr8h = normalize_fr8h(fr_raw, iv_h)
         vol = num(x.get('quoteVolume')) or 0.0
         prev = out.get(base)
         if not prev or oiv > prev['oiUsd']:
-            out[base] = {'sym': sym, 'px': px, 'oiUsd': oiv, 'fr8h': fr8h, 'vol24h': vol}
-    return {'status': 'ok', 'coins': out}
+            out[base] = {
+                'sym': sym, 'px': px, 'oiUsd': oiv,
+                'rawFr': fr_raw, 'intervalHours': iv_h, 'fr8h': fr8h,
+                'asOf': oi_as_of, 'oiSource': oi_src, 'vol24h': vol,
+            }
+    status = 'ok' if out else ('stale_cap_fallback' if (cap_gen_at is not None and not cap_fresh) else 'empty')
+    return {
+        'status': status,
+        'asOf': now_ms,
+        'capSnapshotAt': cap_gen_at,
+        'capSnapshotFresh': cap_fresh,
+        'coins': out,
+    }
 
 
 def fetch_okx():
+    now_ms = int(time.time() * 1000)
     oi_res = http_json('https://www.okx.com/api/v5/public/open-interest?instType=SWAP', timeout=20)
     tk_res = http_json('https://www.okx.com/api/v5/market/tickers?instType=SWAP', timeout=20)
     vol_map = {}
@@ -147,14 +190,17 @@ def fetch_okx():
             continue
         px = px_map.get(iid)
         vol = vol_map.get(iid, 0.0)
-        # 转化成交额：volCcy24h 为币数时乘以价格
         vol_usd = (vol * px) if (px and vol < oiv * 50) else vol
+        row_ts = int(num(r.get('ts')) or now_ms)
         prev = out.get(base)
         if not prev or oiv > prev['oiUsd']:
-            out[base] = {'oiUsd': oiv, 'px': px, 'fr8h': None, 'vol24h': vol_usd, 'instId': iid}
+            out[base] = {
+                'oiUsd': oiv, 'px': px, 'rawFr': None, 'intervalHours': None,
+                'fr8h': None, 'asOf': row_ts, 'vol24h': vol_usd, 'instId': iid,
+            }
 
-    # 为前 35 大持仓币补拉 OKX 实时资金费率
-    top_items = sorted(out.items(), key=lambda kv: -kv[1]['oiUsd'])[:35]
+    # 为前 45 大持仓币补拉 OKX 实时资金费率与真实结算间隔（t1 - t0，缺失间隔不假定 8h）
+    top_items = sorted(out.items(), key=lambda kv: -kv[1]['oiUsd'])[:45]
     def pull_fr(item):
         base, info = item
         try:
@@ -163,19 +209,33 @@ def fetch_okx():
             fr = num(row.get('fundingRate'))
             t0 = num(row.get('fundingTime'))
             t1 = num(row.get('nextFundingTime'))
-            iv_h = round((t1 - t0) / 3600000.0) if (t0 and t1 and t1 > t0) else 8.0
-            if fr is not None and iv_h > 0:
-                info['fr8h'] = fr * (8.0 / iv_h)
+            iv_h = round((t1 - t0) / 3600000.0, 2) if (t0 and t1 and t1 > t0) else None
+            info['rawFr'] = fr
+            info['intervalHours'] = iv_h
+            info['fr8h'] = normalize_fr8h(fr, iv_h)
         except Exception:
             pass
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(pull_fr, top_items))
-    return {'status': 'ok', 'coins': out}
+    return {'status': 'ok', 'asOf': now_ms, 'coins': out}
 
 
 def fetch_bitget():
+    now_ms = int(time.time() * 1000)
     res = http_json('https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES', timeout=20)
+    # Bitget USDT 永续同时存在 8h / 4h / 1h 结算间隔，必须读取 contracts.fundInterval 逐合约精确折算
+    iv_map = {}
+    try:
+        ct_res = http_json('https://api.bitget.com/api/v2/mix/market/contracts?productType=USDT-FUTURES', timeout=20)
+        for c in (ct_res.get('data') or []):
+            cs = str(c.get('symbol') or '').upper()
+            iv_val = num(c.get('fundInterval'))
+            if cs and iv_val and iv_val > 0:
+                iv_map[cs] = iv_val
+    except Exception:
+        iv_map = {}
+
     out = {}
     for r in res.get('data') or []:
         if r.get('deliveryTime'):
@@ -192,14 +252,22 @@ def fetch_bitget():
             continue
         oiv = hold * px
         fr = num(r.get('fundingRate'))
+        iv_h = iv_map.get(sym) or num(r.get('fundingInterval')) or num(r.get('fundInterval'))
+        fr8h = normalize_fr8h(fr, iv_h)
+        row_ts = int(num(r.get('ts')) or now_ms)
         vol = num(r.get('usdtVolume')) or num(r.get('quoteVolume')) or 0.0
         prev = out.get(base)
         if not prev or oiv > prev['oiUsd']:
-            out[base] = {'oiUsd': oiv, 'px': px, 'fr8h': fr, 'vol24h': vol}
-    return {'status': 'ok', 'coins': out}
+            out[base] = {
+                'oiUsd': oiv, 'px': px,
+                'rawFr': fr, 'intervalHours': iv_h, 'fr8h': fr8h,
+                'asOf': row_ts, 'vol24h': vol,
+            }
+    return {'status': 'ok', 'asOf': now_ms, 'coins': out}
 
 
 def fetch_hyperliquid():
+    now_ms = int(time.time() * 1000)
     res = http_json('https://api.hyperliquid.xyz/info', method='POST', body={'type': 'metaAndAssetCtxs'}, timeout=20)
     if not isinstance(res, list) or len(res) < 2:
         raise RuntimeError('hyperliquid payload unexpected')
@@ -217,17 +285,22 @@ def fetch_hyperliquid():
         if not px or not oi_coin or px <= 0 or oi_coin <= 0:
             continue
         oiv = oi_coin * px
-        # Hyperliquid funding 为每小时费率，折算 8h 等效乘以 8
+        # Hyperliquid 协议固定 1h 资金费率，按 1h -> 8h 精确乘以 8
         fr1h = num(ctx.get('funding'))
-        fr8h = fr1h * 8.0 if fr1h is not None else None
+        fr8h = normalize_fr8h(fr1h, 1.0)
         vol = num(ctx.get('dayNtlVlm')) or 0.0
         prev = out.get(base)
         if not prev or oiv > prev['oiUsd']:
-            out[base] = {'oiUsd': oiv, 'px': px, 'fr8h': fr8h, 'vol24h': vol}
-    return {'status': 'ok', 'coins': out}
+            out[base] = {
+                'oiUsd': oiv, 'px': px,
+                'rawFr': fr1h, 'intervalHours': 1.0, 'fr8h': fr8h,
+                'asOf': now_ms, 'vol24h': vol,
+            }
+    return {'status': 'ok', 'asOf': now_ms, 'coins': out}
 
 
 def fetch_bybit(use_ccxt=False):
+    now_ms = int(time.time() * 1000)
     if use_ccxt:
         try:
             import ccxt  # type: ignore
@@ -242,15 +315,25 @@ def fetch_bybit(use_ccxt=False):
                 base = norm_base(raw_sym[:-4])
                 oiv = num(info.get('openInterestValue'))
                 fr = num(info.get('fundingRate'))
+                iv_h = num(info.get('fundingIntervalHour')) or num(t.get('fundingInterval'))
+                fr8h = normalize_fr8h(fr, iv_h)
                 px = num(info.get('markPrice')) or num(t.get('last'))
                 if base and base not in STABLE_BASES and oiv and oiv > 0:
-                    out[base] = {'oiUsd': oiv, 'px': px, 'fr8h': fr, 'vol24h': num(info.get('turnover24h')) or 0.0}
+                    prev = out.get(base)
+                    if not prev or oiv > prev['oiUsd']:
+                        out[base] = {
+                            'oiUsd': oiv, 'px': px,
+                            'rawFr': fr, 'intervalHours': iv_h, 'fr8h': fr8h,
+                            'asOf': int(num(t.get('timestamp')) or now_ms),
+                            'vol24h': num(info.get('turnover24h')) or 0.0,
+                        }
             if out:
-                return {'status': 'ok', 'coins': out}
+                return {'status': 'ok', 'asOf': now_ms, 'coins': out}
         except Exception:
             pass
     try:
         res = http_json('https://api.bybit.com/v5/market/tickers?category=linear', timeout=15)
+        res_ts = int(num(res.get('time')) or now_ms)
         out = {}
         for r in ((res.get('result') or {}).get('list') or []):
             sym = str(r.get('symbol') or '')
@@ -262,17 +345,21 @@ def fetch_bybit(use_ccxt=False):
             oiv = num(r.get('openInterestValue'))
             px = num(r.get('markPrice')) or num(r.get('lastPrice'))
             fr = num(r.get('fundingRate'))
-            iv_h = num(r.get('fundingIntervalHour')) or 8.0
-            fr8h = fr * (8.0 / iv_h) if (fr is not None and iv_h > 0) else fr
+            iv_h = num(r.get('fundingIntervalHour'))
+            fr8h = normalize_fr8h(fr, iv_h)
             if oiv and oiv > 0:
                 prev = out.get(base)
                 if not prev or oiv > prev['oiUsd']:
-                    out[base] = {'oiUsd': oiv, 'px': px, 'fr8h': fr8h, 'vol24h': num(r.get('turnover24h')) or 0.0}
-        return {'status': 'ok' if out else 'empty', 'coins': out}
+                    out[base] = {
+                        'oiUsd': oiv, 'px': px,
+                        'rawFr': fr, 'intervalHours': iv_h, 'fr8h': fr8h,
+                        'asOf': res_ts, 'vol24h': num(r.get('turnover24h')) or 0.0,
+                    }
+        return {'status': 'ok' if out else 'empty', 'asOf': res_ts, 'coins': out}
     except urllib.error.HTTPError as e:
-        return {'status': 'geo_blocked' if e.code in (403, 451) else f'http_{e.code}', 'coins': {}}
+        return {'status': 'geo_blocked' if e.code in (403, 451) else f'http_{e.code}', 'asOf': now_ms, 'coins': {}}
     except Exception as e:
-        return {'status': f'error:{type(e).__name__}', 'coins': {}}
+        return {'status': f'error:{type(e).__name__}', 'asOf': now_ms, 'coins': {}}
 
 
 def aggregate_snapshots(venue_results, limit=120):
@@ -284,6 +371,7 @@ def aggregate_snapshots(venue_results, limit=120):
         coins = vr.get('coins') or {}
         venue_stats[v] = {
             'status': vr.get('status', 'missing'),
+            'asOf': vr.get('asOf'),
             'coinCount': len(coins),
             'totalOiUsd': round(sum(c['oiUsd'] for c in coins.values()), 2),
         }
@@ -312,6 +400,9 @@ def aggregate_snapshots(venue_results, limit=120):
                 'oi': round(info['oiUsd'], 2),
                 'share': round(info['oiUsd'] / tot_oi * 100.0, 2),
                 'fr8h': round(info['fr8h'], 6) if info.get('fr8h') is not None else None,
+                **({'rawFr': round(info['rawFr'], 6)} if info.get('rawFr') is not None else {}),
+                **({'intervalHours': info['intervalHours']} if info.get('intervalHours') is not None else {}),
+                **({'asOf': info['asOf']} if info.get('asOf') is not None else {}),
             }
             for v, info in present.items()
         }

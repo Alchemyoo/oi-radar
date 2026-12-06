@@ -177,8 +177,9 @@ const SmcCore=(function(){
     return out;
   }
   function calcAdx(bars,period=14){
-    const n=bars.length,out=new Array(n).fill(20);
-    if(n<period*2+2)return out;
+    const n=Array.isArray(bars)?bars.length:0,out=new Array(n).fill(null);
+    /* 严格因果且前缀不变：热身完成前 (i < 2*period - 1) 恒为 null，绝不随总长度 n 跳变历史索引值 */
+    if(n<period*2)return out;
     let trS=0,pdmS=0,ndmS=0;const dxs=[];
     for(let i=1;i<n;i++){
       const up=bars[i].h-bars[i-1].h,dn=bars[i-1].l-bars[i].l;
@@ -186,11 +187,11 @@ const SmcCore=(function(){
       const tr=Math.max(bars[i].h-bars[i].l,Math.abs(bars[i].h-pc),Math.abs(bars[i].l-pc));
       if(i<=period){
         trS+=tr;pdmS+=pdm;ndmS+=ndm;
-        if(i===period&&trS>0){const pdi=100*pdmS/trS,ndi=100*ndmS/trS;dxs.push([i,100*Math.abs(pdi-ndi)/Math.max(1e-9,pdi+ndi)])}
+        if(i===period){const pdi=trS>0?100*pdmS/trS:0,ndi=trS>0?100*ndmS/trS:0;dxs.push([i,(pdi+ndi)>0?100*Math.abs(pdi-ndi)/(pdi+ndi):0])}
       }else{
         trS=trS-trS/period+tr;pdmS=pdmS-pdmS/period+pdm;ndmS=ndmS-ndmS/period+ndm;
-        const pdi=100*pdmS/Math.max(1e-9,trS),ndi=100*ndmS/Math.max(1e-9,trS);
-        dxs.push([i,100*Math.abs(pdi-ndi)/Math.max(1e-9,pdi+ndi)]);
+        const pdi=trS>0?100*pdmS/trS:0,ndi=trS>0?100*ndmS/trS:0;
+        dxs.push([i,(pdi+ndi)>0?100*Math.abs(pdi-ndi)/(pdi+ndi):0]);
       }
     }
     if(dxs.length>=period){
@@ -296,22 +297,52 @@ const SmcCore=(function(){
     return {
       e200,sigma,chanLo,chanHi,chanDir,adx,poc4h,
       last,cNow,mNow,sNow,zNow,pocNow,pocZ,volRatio,bwRatio,slopeDir,
-      state:adx[last]<28?'chop':'trend',
+      state:(adx[last]??20)<28?'chop':'trend',
       chanDirNow:chanDir[last],
       chanStopNow:chanDir[last]===1?chanLo[last]:chanHi[last]
     };
   }
-  return {analyze,calcRegimeSwitch,ema:calcEma,wilderAtr:calcWilderAtr,rsi:calcRsi,adx:calcAdx,
+  /* 统一跨页面仓位与杠杆封顶核算函数（decision.js 与单币作战室共用同一风控预算语义） */
+  function calcPositionSizing(opts){
+    opts=opts||{};
+    const acct=Math.max(100,parseFloat(opts.accountUsd)||5000);
+    const baseRiskUsd=Math.max(1,parseFloat(opts.baseRiskUsd)||100);
+    const scale=(Number.isFinite(+opts.riskScale)&&+opts.riskScale>0)?+opts.riskScale:1.0;
+    const plannedRiskUsd=Math.max(0.5,baseRiskUsd*scale);
+    const en=parseFloat(opts.entry),sl=parseFloat(opts.sl);
+    if(!(en>0&&sl>0)||en===sl)return null;
+    const stopPct=(Number.isFinite(+opts.stopPct)&&+opts.stopPct>0)?+opts.stopPct:Math.abs(en-sl)/en;
+    const costFrac=Math.max(0,(opts.costPct!=null&&Number.isFinite(+opts.costPct)?+opts.costPct:0.08))/100;
+    const unitLoss=stopPct+costFrac;
+    if(!(unitLoss>0))return null;
+    const rawNotional=plannedRiskUsd/unitLoss;
+    const baseMaxLev=opts.isStock?(parseFloat(opts.maxLevStock)||4):(parseFloat(opts.maxLevCrypto)||5);
+    const maxLev=baseMaxLev*scale;
+    const capNotional=acct*maxLev;
+    const applyCap=opts.applyCap!==false;
+    const capped=applyCap&&rawNotional>capNotional;
+    const notional=capped?capNotional:rawNotional;
+    const effectiveRiskUsd=notional*unitLoss;
+    const effectiveAccountScale=effectiveRiskUsd/baseRiskUsd;
+    const qty=notional/en;
+    const realLev=notional/acct;
+    return {
+      acct,baseRiskUsd,riskUsd:plannedRiskUsd,scale,effectiveRiskUsd,effectiveAccountScale,
+      stopPct,costFrac,unitLoss,notional,rawNotional,capped,maxLev,realLev,qty,margin5x:notional/5
+    };
+  }
+  return {analyze,calcRegimeSwitch,calcPositionSizing,ema:calcEma,wilderAtr:calcWilderAtr,rsi:calcRsi,adx:calcAdx,
     /* V1 统一指标库：图表/清算页/作战室共用，口径显式命名（smaAtr=SMC 结构用简单均值 ATR，wilderAtr=RegimeSwitch/决策用 Wilder ATR） */
     smaAtr:atr,sma:calcSma,rollingVwap:calcRollingVwap};
 })();
 
 /* ---------- 详情页面板 + 以损定量风控速算 ---------- */
-const SMCUI={cache:new Map(),loading:false,sym:null,showFar:false,tf:'15m'};
-const RISK={sym:null,side:'long',entry:'',sl:'',tp:'',tp2:'',riskUsd:100,feePct:0.08,note:''};
+const SMCUI={cache:new Map(),loading:false,sym:null,showFar:false,tf:'15m',reqId:0};
+const RISK={sym:null,side:'long',entry:'',sl:'',tp:'',tp2:'',accountUsd:5000,riskUsd:100,feePct:0.08,riskScale:1,planCtx:null,note:''};
 try{
   const savedRisk=JSON.parse(localStorage.getItem('oif_risk_cfg')||'null');
   if(savedRisk){
+    if(Number.isFinite(+savedRisk.accountUsd)&&+savedRisk.accountUsd>=100)RISK.accountUsd=+savedRisk.accountUsd;
     if(Number.isFinite(+savedRisk.riskUsd)&&+savedRisk.riskUsd>0)RISK.riskUsd=+savedRisk.riskUsd;
     if(Number.isFinite(+savedRisk.feePct)&&+savedRisk.feePct>=0)RISK.feePct=+savedRisk.feePct;
   }
@@ -384,9 +415,12 @@ async function smcEnsureData(sym,tf,preloadedBars){
 async function smcRender(){
   const body=$('#smcBody');if(!body)return;
   const sym=(typeof S!=='undefined'&&S.dt&&S.dt.sym)||null;
+  const reqId=SMCUI.reqId=(SMCUI.reqId||0)+1;
   if(!sym){body.innerHTML='<p class="muted hint">先选择币种</p>';return}
   SMCUI.sym=sym;
-  const key=sym+'|'+(SMCUI.tf||'15m');
+  const reqTf=SMCUI.tf||'15m';
+  const isCurrent=()=>reqId===SMCUI.reqId&&(typeof S==='undefined'||!S.dt||S.dt.sym===sym)&&(SMCUI.tf||'15m')===reqTf;
+  const key=sym+'|'+reqTf;
   const hit=SMCUI.cache.get(key);
   if(hit&&Date.now()-hit.t<3*60*1000){
     smcPaint(hit.res);
@@ -394,17 +428,18 @@ async function smcRender(){
     if(typeof dtTacticalDraw==='function')dtTacticalDraw();
     return;
   }
-  body.innerHTML='<p class="muted hint"><span class="spin"></span> 计算 '+SMCUI.tf+' 结构与关键流动性位…</p>';
-  const reqTf=SMCUI.tf||'15m';
+  body.innerHTML='<p class="muted hint"><span class="spin"></span> 计算 '+reqTf+' 结构与关键流动性位…</p>';
   try{
     const res=await smcEnsureData(sym,reqTf);
-    /* 修复竞态：同时校验周期，避免晚返回的 15m 结果被当作 1h 绘制 */
-    if((S.dt&&S.dt.sym!==sym)||(SMCUI.tf||'15m')!==reqTf)return;
+    /* 修复竞态：同时校验请求代次、币种与周期，避免晚返回的成功或失败结果覆盖当前面板 */
+    if(!isCurrent())return;
     smcPaint(res);
     riskAutoSeed(sym,res);
     if(typeof dtTacticalDraw==='function')dtTacticalDraw();
   }catch(e){
-    body.innerHTML='<p class="muted hint"></p>';body.firstChild.textContent='计算失败：'+e.message;
+    if(!isCurrent())return;
+    body.innerHTML='<p class="muted hint"></p>';
+    if(body.firstChild)body.firstChild.textContent='计算失败：'+e.message;
   }
 }
 
@@ -489,6 +524,7 @@ function smcPaint(r){
   const tfBtn=body.querySelector('#smcToggleFar');
   if(tfBtn)tfBtn.onclick=()=>{SMCUI.showFar=!SMCUI.showFar;smcPaint(r)};
   body.querySelectorAll('[data-rk-en],[data-rk-sl],[data-rk-tp]').forEach(b=>b.onclick=()=>{
+    RISK.planCtx=null;RISK.riskScale=1;
     if(b.dataset.rkEn)RISK.entry=b.dataset.rkEn;
     if(b.dataset.rkSl)RISK.sl=b.dataset.rkSl;
     if(b.dataset.rkTp)RISK.tp=b.dataset.rkTp;
@@ -504,6 +540,7 @@ function smcPaint(r){
 function riskAutoSeed(sym,r,force){
   if(!sym||!r||!(r.lastClose>0))return;
   if(!force&&RISK.sym===sym&&RISK.entry&&RISK.sl){riskRender();return}
+  RISK.planCtx=null;RISK.riskScale=1;
   const side=force&&RISK.sym===sym?RISK.side:(r.dir===-1?'short':'long');
   const px=r.lastClose,atr=r.atr||px*0.015;
   let sl,tp,noteParts=[];
@@ -533,24 +570,53 @@ function riskAutoSeed(sym,r,force){
 }
 
 function riskSaveCfg(){
-  try{localStorage.setItem('oif_risk_cfg',JSON.stringify({riskUsd:RISK.riskUsd,feePct:RISK.feePct}))}catch(e){}
+  try{
+    const prev=JSON.parse(localStorage.getItem('oif_risk_cfg')||'{}')||{};
+    const acct=(typeof DECIDE!=='undefined'&&Number.isFinite(+DECIDE.accountUsd)&&+DECIDE.accountUsd>=100)?+DECIDE.accountUsd:((Number.isFinite(+prev.accountUsd)&&+prev.accountUsd>=100)?+prev.accountUsd:(Math.max(100,+RISK.accountUsd||5000)));
+    RISK.accountUsd=acct;
+    const next={...prev,accountUsd:acct,riskUsd:+RISK.riskUsd,feePct:+RISK.feePct};
+    localStorage.setItem('oif_risk_cfg',JSON.stringify(next));
+    if(typeof DECIDE!=='undefined'&&DECIDE){
+      if(Number.isFinite(+RISK.riskUsd)&&+RISK.riskUsd>0)DECIDE.riskUsd=+RISK.riskUsd;
+      if(Number.isFinite(+RISK.feePct)&&+RISK.feePct>=0)DECIDE.feePct=+RISK.feePct;
+      DECIDE.accountUsd=acct;
+    }
+  }catch(e){}
 }
 
 function riskCalc(){
-  const en=parseFloat(RISK.entry),sl=parseFloat(RISK.sl),tp=parseFloat(RISK.tp);
-  const riskUsd=parseFloat(RISK.riskUsd),feePct=Math.max(0,parseFloat(RISK.feePct)||0)/100;
-  if(!(en>0&&sl>0&&riskUsd>0)||en===sl)return null;
+  const pCtx=(RISK.planCtx&&(!RISK.sym||RISK.planCtx.sym===RISK.sym))?RISK.planCtx:null;
+  const en=pCtx?pCtx.entryNum:parseFloat(RISK.entry);
+  const sl=pCtx?pCtx.slNum:parseFloat(RISK.sl);
+  const tp=pCtx?pCtx.tpNum:parseFloat(RISK.tp);
+  const baseRisk=pCtx?pCtx.baseRiskUsd:parseFloat(RISK.riskUsd);
+  const costPctVal=pCtx?pCtx.costPct:Math.max(0,parseFloat(RISK.feePct)||0);
+  if(!(en>0&&sl>0&&baseRisk>0)||en===sl)return null;
   const isLong=RISK.side==='long';
   const validSide=isLong?sl<en:sl>en;
-  const stopDistPct=Math.abs(en-sl)/en;
+  const sym=RISK.sym||((typeof S!=='undefined'&&S.dt&&S.dt.sym)||'BTCUSDT');
+  const isSk=pCtx?!!pCtx.isStock:(typeof isTradFiSymbol==='function'&&isTradFiSymbol(sym));
+  const acct=pCtx?pCtx.accountUsd:((typeof DECIDE!=='undefined'&&Number.isFinite(+DECIDE.accountUsd)&&+DECIDE.accountUsd>=100)?+DECIDE.accountUsd:Math.max(100,+RISK.accountUsd||5000));
+  const scale=pCtx?pCtx.riskScale:(+RISK.riskScale>0?+RISK.riskScale:1);
+  const sz=SmcCore.calcPositionSizing({
+    accountUsd:acct,baseRiskUsd:baseRisk,riskScale:scale,
+    entry:en,sl,stopPct:pCtx?pCtx.stopPct:null,costPct:costPctVal,
+    isStock:isSk,maxLevCrypto:pCtx?.maxLevCrypto||5,maxLevStock:pCtx?.maxLevStock||4,applyCap:true
+  });
+  if(!sz)return null;
+  const stopDistPct=sz.stopPct;
+  const feePct=sz.costFrac;
   const tpDistPct=(tp>0&&((isLong&&tp>en)||(!isLong&&tp<en)))?Math.abs(tp-en)/en:null;
   const grossRR=tpDistPct!=null?tpDistPct/stopDistPct:null;
-  const unitLossPct=stopDistPct+feePct;
+  const unitLossPct=sz.unitLoss;
   const netGainPct=tpDistPct!=null?Math.max(0,tpDistPct-feePct):null;
   const netRR=netGainPct!=null&&unitLossPct>0?netGainPct/unitLossPct:null;
-  const notional=riskUsd/unitLossPct;
-  const qty=notional/en;
-  return {en,sl,tp,riskUsd,feePct,validSide,stopDistPct,tpDistPct,grossRR,netRR,notional,qty};
+  return {
+    en,sl,tp,accountUsd:sz.acct,baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale,
+    plannedRiskUsd:sz.riskUsd,riskUsd:sz.effectiveRiskUsd,feePct,
+    validSide,stopDistPct,tpDistPct,grossRR,netRR,
+    notional:sz.notional,rawNotional:sz.rawNotional,capped:sz.capped,maxLev:sz.maxLev,realLev:sz.realLev,qty:sz.qty
+  };
 }
 
 function riskRender(){
@@ -565,12 +631,13 @@ function riskRender(){
     }else{
       const rrCls=c.netRR==null?'':(c.netRR>=2?'up':(c.netRR<1.5?'down':''));
       const warn=c.netRR!=null&&c.netRR<1.5?'<div class="banner on warn" style="margin:6px 0">提示：扣除双边手续费后净盈亏比仅 <b>'+c.netRR.toFixed(2)+'R</b>（&lt;1.5R），直接追单性价比偏低，可考虑点选上方 OB/FVG 中轴挂回踩限价单优化入场价。</div>':'';
-      resHtml=warn+
+      const capWarn=(c.capped||c.riskScale<1)?'<div class="banner on warn" style="margin:6px 0">风控约束已生效：'+(c.riskScale<1?'仓位系数 <b>'+c.riskScale+'R</b> · ':'')+(c.capped?'触发账户 <b>'+c.maxLev+'x</b> 杠杆上限（本金 $'+Math.round(c.accountUsd)+'）· ':'')+'实际承担风险 <b>$'+c.riskUsd.toFixed(2)+'</b>。</div>':'';
+      resHtml=capWarn+warn+
         '<div class="rk-grid">'+
-          '<div class="rk-kpi"><span>止损距离</span><b class="down">-'+(c.stopDistPct*100).toFixed(2)+'%</b><small>含双边费 '+(c.feePct*100).toFixed(2)+'%</small></div>'+
+          '<div class="rk-kpi"><span>止损距离</span><b class="down">-'+(c.stopDistPct*100).toFixed(2)+'%</b><small>含双边费+点差 '+(c.feePct*100).toFixed(2)+'%</small></div>'+
           '<div class="rk-kpi"><span>目标空间 / 净R:R</span><b class="'+rrCls+'">'+(c.tpDistPct!=null?'+'+(c.tpDistPct*100).toFixed(2)+'%':'—')+' · '+(c.netRR!=null?c.netRR.toFixed(2)+'R':'—')+'</b><small>毛R:R '+(c.grossRR!=null?c.grossRR.toFixed(2)+'R':'—')+'</small></div>'+
-          '<div class="rk-kpi"><span>建议名义仓位</span><b style="color:var(--acc)">$'+fC(c.notional)+'</b><small>约 '+fN(c.qty,c.qty>=10?1:4)+' '+sym.replace(/USDT$/,'')+'</small></div>'+
-          '<div class="rk-kpi"><span>所需保证金参考</span><b>10x $'+fC(c.notional/10)+'</b><small>5x $'+fC(c.notional/5)+' · 20x $'+fC(c.notional/20)+'</small></div>'+
+          '<div class="rk-kpi"><span>建议名义仓位</span><b style="color:var(--acc)">$'+fC(c.notional)+'</b><small>实担 $'+Math.round(c.riskUsd)+' · 约 '+fN(c.qty,c.qty>=10?1:4)+' '+sym.replace(/USDT$/,'')+'</small></div>'+
+          '<div class="rk-kpi"><span>实际杠杆 / 保证金</span><b>'+c.realLev.toFixed(2)+'x · 10x $'+fC(c.notional/10)+'</b><small>本金 $'+fC(c.accountUsd)+' · 5x $'+fC(c.notional/5)+'</small></div>'+
         '</div>';
     }
   }
@@ -585,15 +652,16 @@ function riskRender(){
       '<label><span>入场价 Entry</span><input id="rkEntry" type="number" step="any" value="'+RISK.entry+'"></label>'+
       '<label><span>失效止损 SL</span><input id="rkSl" type="number" step="any" value="'+RISK.sl+'"></label>'+
       '<label><span>第一目标 TP1</span><input id="rkTp" type="number" step="any" value="'+RISK.tp+'"></label>'+
-      '<label><span>单笔定损 (USDT)</span><input id="rkUsd" type="number" step="10" min="1" value="'+RISK.riskUsd+'"></label>'+
+      '<label><span>单笔定损 (USDT)</span><input id="rkUsd" type="number" step="10" min="1" value="'+(c?Math.round(c.riskUsd*100)/100:RISK.riskUsd)+'"></label>'+
     '</div>'+
     '<div class="row" style="margin-top:6px;gap:6px"><span class="mut">快捷定损</span>'+presets+
-      '<span class="mut" style="margin-left:auto">双边费率%</span><input id="rkFee" type="number" step="0.01" min="0" max="1" value="'+RISK.feePct+'" style="width:62px;padding:4px 6px;font-size:12px">'+
+      '<span class="mut" style="margin-left:auto">双边费率%</span><input id="rkFee" type="number" step="0.01" min="0" max="1" value="'+(RISK.planCtx?RISK.planCtx.costPct:RISK.feePct)+'" style="width:62px;padding:4px 6px;font-size:12px">'+
     '</div>'+
     (RISK.note?'<p class="muted hint" style="margin-top:4px;font-size:10.5px">点位来源：'+RISK.note+'</p>':'')+
     resHtml;
 
   host.querySelectorAll('#rkSide button').forEach(b=>b.onclick=()=>{
+    RISK.planCtx=null;RISK.riskScale=1;
     RISK.side=b.dataset.s;
     const hit=SMCUI.cache.get(sym+'|'+SMCUI.tf);
     if(hit)riskAutoSeed(sym,hit.res,true);else riskRender();
@@ -601,11 +669,11 @@ function riskRender(){
   });
   const bindInp=(id,key,save)=>{
     const el=host.querySelector(id);if(!el)return;
-    el.onchange=()=>{RISK[key]=el.value;if(save)riskSaveCfg();riskRender();if(typeof dtTacticalDraw==='function')dtTacticalDraw()};
+    el.onchange=()=>{RISK.planCtx=null;RISK.riskScale=1;RISK[key]=el.value;if(save)riskSaveCfg();riskRender();if(typeof dtTacticalDraw==='function')dtTacticalDraw()};
   };
   bindInp('#rkEntry','entry',false);bindInp('#rkSl','sl',false);bindInp('#rkTp','tp',false);
   bindInp('#rkUsd','riskUsd',true);bindInp('#rkFee','feePct',true);
-  host.querySelectorAll('[data-rk-u]').forEach(b=>b.onclick=()=>{RISK.riskUsd=+b.dataset.rkU;riskSaveCfg();riskRender()});
+  host.querySelectorAll('[data-rk-u]').forEach(b=>b.onclick=()=>{RISK.planCtx=null;RISK.riskScale=1;RISK.riskUsd=+b.dataset.rkU;riskSaveCfg();riskRender()});
   const autoBtn=host.querySelector('#rkAuto');
   if(autoBtn)autoBtn.onclick=()=>{
     const hit=SMCUI.cache.get(sym+'|'+SMCUI.tf);

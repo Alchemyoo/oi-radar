@@ -13,11 +13,19 @@ const CG={rows:null,snapT:null,levels:null,loading:false,err:null,q:'',sort:'liq
 function cgSnapUrl(){return 'cg-snapshot.json?v='+Math.floor(Date.now()/300000)}
 function cgGet(url,ms){
   const ctl=typeof AbortController!=='undefined'?new AbortController():null;
-  const t=ctl?setTimeout(()=>ctl.abort(),ms||20000):null;
-  return fetch(url,ctl?{signal:ctl.signal}:undefined).then(r=>{
+  let timer=null;
+  const deadline=new Promise((_,reject)=>{
+    timer=setTimeout(()=>{
+      if(ctl)try{ctl.abort()}catch(e){}
+      const err=new Error('请求超时');err.name='TimeoutError';
+      reject(err);
+    },ms||20000);
+  });
+  const req=Promise.resolve().then(()=>fetch(url,ctl?{signal:ctl.signal}:undefined)).then(r=>{
     if(!r.ok){const e=new Error('HTTP '+r.status);e.status=r.status;throw e}
     return r.json();
-  }).finally(()=>{if(t)clearTimeout(t)});
+  });
+  return Promise.race([req,deadline]).finally(()=>{if(timer)clearTimeout(timer)});
 }
 function cgEsc(v){return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function cgPct(v,d=2){return v==null||!isFinite(v)?'—':(v>=0?'+':'')+v.toFixed(d)+'%'}
@@ -78,6 +86,7 @@ function cgLoad(force){
     CG.rows=r.coins.slice();
     CG.snapT=r.generatedAt||null;
     CG.levels=r.levels||{};
+    CG.levelsMeta=r.levelsMeta||null;
     CG.missing=r.missing||[];
     if(!CG.sym||!CG.rows.some(x=>cgKey(x)===CG.sym))CG.sym=cgSymList()[0]||cgKey(CG.rows[0]);
     CG.loading=false;cgRender();
@@ -203,8 +212,8 @@ function cgLiveLiqPaint(){
   const tape=LiveLiq.tape({limit:12,minUsd,sym:CG.liveOnlyCur?curSym:''});
   const winLbl=win===300000?'5m':(win===900000?'15m':'1h');
   const stBadge=allS.connected
-    ?'<span class="lsLive"><i></i>实时连接 · 已监听 '+cgFmtSpan(allS.coveredMs)+'</span>'
-    :(allS.on?'<span class="muted" style="font-size:11px">连接币安实时流…</span>':'<span class="muted" style="font-size:11px">已暂停</span>');
+    ?'<span class="lsLive"><i></i>实时连接 · 有效覆盖 '+cgFmtSpan(allS.coveredMs)+' ('+allS.coveragePct.toFixed(0)+'%)'+(allS.gaps>0?' · 断连'+allS.gaps+'次':'')+'</span>'
+    :(allS.on?'<span class="muted" style="font-size:11px">连接币安实时流…（已监听 '+cgFmtSpan(allS.coveredMs)+'）</span>':'<span class="muted" style="font-size:11px">已暂停（窗口有效覆盖 '+cgFmtSpan(allS.coveredMs)+'）</span>');
   const wins=[[300000,'5m'],[900000,'15m'],[3600000,'1h']].map(([w,l])=>'<button type="button" data-ll-win="'+w+'"'+(win===w?' class="on"':'')+'>'+l+'</button>').join('');
   const mins=[[1000,'≥$1K'],[10000,'≥$10K'],[50000,'≥$50K']].map(([v,l])=>'<button type="button" data-ll-min="'+v+'"'+(minUsd===v?' class="on"':'')+'>'+l+'</button>').join('');
   const topHtml=tops.length?tops.map(t=>
@@ -462,7 +471,7 @@ function cgLevelsPanel(r){
   if(dnList.length)h+='<div class="cg-lvsec">'+cap('up','下方支撑',dnList.length,dn.length)+dnList.map(rowHtml).join('')+'</div>';
   h+='</div>';
   if(total>4)h+='<button class="btn mini cg-more" id="cgLvMore">'+(CG.lvOpen?'收起（仅看最近 4 档）':'展开全部 '+total+' 档')+'</button>';
-  const srcTxt=d.st==='live-multi'||d.st==='public-depth-whale-gex'?'实时盘口墙 + HL巨鲸簇 + Deribit期权墙':'Coinglass 关键位快照';
+  const srcTxt=d.st==='live-multi'||d.st==='public-depth-whale-gex'?'公开多源聚合（Binance 盘口墙 + HL 巨鲸强平簇 + Deribit 期权墙 · Coinglass 加密接口降级兜底）':'Coinglass 关键位快照';
   h+='<p class="muted hint" style="margin:6px 2px 0">数据源：'+srcTxt+' <button type="button" class="btn mini" id="cgLvRefresh" style="padding:1px 6px;font-size:10.5px;margin-left:4px">↻ 实时重算</button><br>距离%按当前现价实时派生；铃档=本地预警；价位可点击复制裸数值。</p>';
   return h;
 }
@@ -984,6 +993,10 @@ function cgInit(){
     main.addEventListener('scroll',()=>{const p=document.getElementById('cgAlertPop');if(p&&!p.hidden)cgPopClose()},{passive:true});
   }
   if(!CG._watch){
+    /* 每 5s 定时推进强平窗口滑出裁剪与有效覆盖时长，即使零新成交推送也不停滞在旧数字 */
+    CG._liqTick=setInterval(()=>{
+      if(typeof document!=='undefined'&&!document.hidden&&document.getElementById('cgLiveLiqBody'))cgLiveLiqPaint();
+    },5000);
     CG._watch=setInterval(()=>{
       const el=document.getElementById('cgFresh');
       if(el){const tmp=document.createElement('div');tmp.innerHTML=cgFreshHtml();el.replaceWith(tmp.firstChild)}

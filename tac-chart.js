@@ -181,26 +181,33 @@
     return {candles,ma,priceLines,levels,last,precision:pxPrecision(last)};
   }
 
-  /* ---------------- 懒加载 ---------------- */
-  let loadState='idle',loadPromise=null;const waiters=new Set();
+  /* ---------------- 懒加载（支持瞬时网络失败后自动重置并按需重试） ---------------- */
+  let loadState='idle',loadPromise=null,lastFailAt=0;const waiters=new Set();
   function ensure(){
     if(root.LightweightCharts){loadState='ready';return Promise.resolve(root.LightweightCharts)}
-    if(loadState==='failed')return Promise.reject(Error('图表库加载失败'));
     if(loadPromise)return loadPromise;
     if(typeof document==='undefined')return Promise.reject(Error('no document'));
     loadState='loading';
-    loadPromise=new Promise((resolve,reject)=>{
+    const p=new Promise((resolve,reject)=>{
       const s=document.createElement('script');s.src=LIB;s.async=true;
-      s.onload=()=>{if(root.LightweightCharts){loadState='ready';resolve(root.LightweightCharts)}else{loadState='failed';reject(Error('图表库缺失'))}};
-      s.onerror=()=>{loadState='failed';reject(Error('图表库加载失败'))};
+      s.onload=()=>{
+        if(root.LightweightCharts){loadState='ready';loadPromise=null;resolve(root.LightweightCharts)}
+        else{loadState='idle';loadPromise=null;lastFailAt=Date.now();if(typeof s.remove==='function')try{s.remove()}catch(e){}reject(Error('图表库缺失'))}
+      };
+      s.onerror=()=>{
+        loadState='idle';loadPromise=null;lastFailAt=Date.now();
+        if(typeof s.remove==='function')try{s.remove()}catch(e){}
+        reject(Error('图表库加载失败'));
+      };
       document.head.appendChild(s);
     }).then(L=>{const fns=[...waiters];waiters.clear();fns.forEach(f=>{try{f()}catch(e){}});return L},e=>{waiters.clear();throw e});
-    return loadPromise;
+    loadPromise=p;
+    return p;
   }
-  /* 未就绪时登记重绘回调并返回 false，调用方本轮走 canvas 兜底 */
+  /* 未就绪时登记重绘回调并返回 false，调用方本轮走 canvas 兜底；失败后冷却 5s 允许自动重试 */
   function lib(redraw){
     if(root.LightweightCharts)return root.LightweightCharts;
-    if(loadState!=='failed'){if(typeof redraw==='function')waiters.add(redraw);ensure().catch(()=>{})}
+    if(!lastFailAt||Date.now()-lastFailAt>=5000){if(typeof redraw==='function')waiters.add(redraw);ensure().catch(()=>{})}
     return null;
   }
 

@@ -472,14 +472,32 @@ def main():
             raise RuntimeError('cg-snapshot.json 不存在')
         existing = json.loads(p.read_text(encoding='utf8'))
         lv = {}
+        lv_errs = {}
+        cg_ok_cnt = 0
+        pub_ok_cnt = 0
         for sym in [x.strip().upper() for x in (args.levels or '').split(',') if x.strip()]:
             try:
                 lv[sym] = fetch_levels(sym)
+                cg_ok_cnt += 1
                 log('levels(cg)', sym, len(lv[sym]['rows']), '行')
-            except Exception:
-                lv[sym] = fetch_public_levels(sym)
-                log('levels(public)', sym, len(lv[sym]['rows']), '行')
+            except Exception as e:
+                lv_errs[sym] = str(e)[:120]
+                try:
+                    lv[sym] = fetch_public_levels(sym)
+                    pub_ok_cnt += 1
+                    log('levels(public)', sym, len(lv[sym]['rows']), '行')
+                except Exception as e2:
+                    lv_errs[sym] = f'{e} | fallback: {e2}'[:160]
         existing['levels'] = lv
+        existing['levelsMeta'] = {
+            'updatedAt': int(time.time() * 1000),
+            'primarySource': 'coinglass_encrypted_key_levels',
+            'primaryStatus': 'ok' if cg_ok_cnt > 0 and not lv_errs else ('degraded' if pub_ok_cnt > 0 else 'failed'),
+            'fallbackSource': 'public_binance_depth_hl_whale_deribit_gex' if pub_ok_cnt > 0 else None,
+            'coinglassCount': cg_ok_cnt,
+            'publicFallbackCount': pub_ok_cnt,
+            'errors': lv_errs,
+        }
         p.write_text(json.dumps(existing, ensure_ascii=False, separators=(',', ':')), encoding='utf8')
         log('仅更新 levels 完成，共', len(lv), '币')
         return 0
@@ -539,15 +557,22 @@ def main():
         log('无有效数据，保留旧文件')
         return 1
     levels = {}
+    lv_errs = {}
+    cg_ok_cnt = 0
+    pub_ok_cnt = 0
     for sym in [x.strip().upper() for x in (args.levels or '').split(',') if x.strip()]:
         try:
             levels[sym] = fetch_levels(sym)
+            cg_ok_cnt += 1
             log('levels', sym, len(levels[sym]['rows']), '行')
         except Exception as e:  # noqa: BLE001
+            lv_errs[sym] = str(e)[:120]
             try:
                 levels[sym] = fetch_public_levels(sym)
+                pub_ok_cnt += 1
                 log('levels(公开盘口/期权/巨鲸兜底)', sym, len(levels[sym]['rows']), '行')
             except Exception as e2:  # noqa: BLE001
+                lv_errs[sym] = f'{e} | fallback: {e2}'[:160]
                 log('levels 失败', sym, e, '/', e2)
 
     out = {
@@ -557,6 +582,15 @@ def main():
         'note': 'Coinglass 币种快照：价格/市值/OI/24h爆仓/资金费率/ETF净流入/恐慌贪婪/多周期涨跌',
         'coins': coins,
         'levels': levels,
+        'levelsMeta': {
+            'updatedAt': int(time.time() * 1000),
+            'primarySource': 'coinglass_encrypted_key_levels',
+            'primaryStatus': 'ok' if cg_ok_cnt > 0 and not lv_errs else ('degraded' if pub_ok_cnt > 0 else 'failed'),
+            'fallbackSource': 'public_binance_depth_hl_whale_deribit_gex' if pub_ok_cnt > 0 else None,
+            'coinglassCount': cg_ok_cnt,
+            'publicFallbackCount': pub_ok_cnt,
+            'errors': lv_errs,
+        },
         'missing': miss[:40],
     }
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, separators=(',', ':')))

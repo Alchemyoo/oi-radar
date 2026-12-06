@@ -28,9 +28,12 @@
   }));
   let changed=0;
   for(const t of newRecords){
-   if(!t.auto||t.marketState)continue;
+   /* 手动与自动新增影子记录一致冻结开仓时市场状态，且校验 observedAt 不晚于 openedAt */
+   if(t.marketState)continue;
    const p=plans.find(p=>p.sym===t.sym&&p.side===t.side&&p.entry===t.entry&&p.sl===t.sl&&p.tp1===t.tp1&&p.tp2===t.tp2);
-   if(p?.marketState){t.marketState=JSON.parse(JSON.stringify(p.marketState));changed++}
+   if(p?.marketState&&(!fin(p.marketState.observedAt)||!fin(t.openedAt)||p.marketState.observedAt<=t.openedAt)){
+    t.marketState=JSON.parse(JSON.stringify(p.marketState));changed++;
+   }
   }
   return changed;
  }

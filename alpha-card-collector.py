@@ -76,6 +76,11 @@ def num(x, nd=None):
     if not math.isfinite(v): return None
     return round(v, nd) if nd is not None else v
 
+def canonical_perp_symbol(raw):
+    s=str(raw or '').strip().upper()
+    if not s: return ''
+    return s if s.endswith('USDT') else s+'USDT'
+
 def verdict(dP1h, dP15m, dOi1hPct, dOi1hUsd, volX, gateRate):
     if dP1h is None: return None
     score=50.0
@@ -92,13 +97,14 @@ def verdict(dP1h, dP15m, dOi1hPct, dOi1hUsd, volX, gateRate):
     elif oi_up and not up: score-=6; quad='价跌+OI增'
     elif oi_dn and up: score+=2; quad='价涨+OI降'
     elif oi_dn and not up: score-=2; quad='价跌+OI降'
-    else: quad='—'
+    else: quad='—' if dOi1hPct is not None else 'OI缺失'
     if volX is not None and volX>=2:
         score+=6 if (dP15m or 0)>=0 else -6
     if gateRate is not None and gateRate>=1: score-=8
     score=max(0.0,min(100.0,score))
     label='偏多' if score>=60 else ('偏空' if score<45 else '中性')
-    return {'score':int(round(score)),'label':label,'quad':quad}
+    mode='full_price_oi_vol' if dOi1hPct is not None else 'degraded_price_vol_only'
+    return {'score':int(round(score)),'label':label,'quad':quad,'scoreMode':mode}
 
 OKX_RATE='https://www.okx.com/api/v5/finance/savings/lending-rate-summary'
 
@@ -113,13 +119,15 @@ def fetch_okx_rates():
 def build_coin(row, okx, oi_hist_cache, gate_cache):
     ca=row.get('contractAddress'); chain=row.get('chainId'); sym=row.get('cexCoinName')
     if not ca or not sym: return None
-    d={'sym':sym,'coin':row.get('symbol'),'ca':ca.lower(),'chain':chain,
+    perp_sym=canonical_perp_symbol(sym)
+    base_ccy=perp_sym[:-4]
+    d={'sym':sym,'perpSym':perp_sym,'coin':row.get('symbol'),'ca':ca.lower(),'chain':chain,
        'price':num(row.get('price'),8),'pct24h':num(row.get('percentChange24h'),2),
        'vol24h':num(row.get('volume24h')),'mcap':num(row.get('marketCap')),'holders':row.get('holders')}
-    # OI: fapi openInterestHist (USD+coin) — bapi OI trend endpoint tarpits under concurrency
-    oi=None
+    # OI: fapi openInterestHist 必须传入带 USDT 后缀的规范永续合约名（如 1000CHEEMSUSDT）
+    oi=None; oi_as_of=None; oi_err=None
     try:
-        hist=get('https://fapi.binance.com/futures/data/openInterestHist?symbol='+sym+'&period=1h&limit=8', retries=4, timeout=15)
+        hist=get('https://fapi.binance.com/futures/data/openInterestHist?symbol='+perp_sym+'&period=1h&limit=8', retries=4, timeout=15)
         pts=[(int(p['timestamp']), float(p['sumOpenInterestValue'])) for p in (hist or []) if p.get('sumOpenInterestValue')]
         pts.sort()
         if pts:
@@ -130,14 +138,18 @@ def build_coin(row, okx, oi_hist_cache, gate_cache):
                 return round((cur/prev-1)*100,2), round(cur-prev)
             d['dOi1hPct'],d['dOi1hUsd']=chg(1)
             d['dOi4hPct'],d['dOi4hUsd']=chg(4)
-            oi=pts[-1][1]
-    except Exception:
-        pass
+            oi_as_of,oi=pts[-1][0],pts[-1][1]
+        else:
+            oi_err='empty_oi_hist'
+    except Exception as e:
+        oi_err=str(e)[:80]
     d['oi']=oi
+    d['oiAsOf']=oi_as_of
+    d['oiMissingReason']=None if oi is not None else (oi_err or 'oi_unavailable')
     # fapi 15m klines
     dP1h=dP15m=dP4h=volX=None
     try:
-        kl=get(FAPI+'/fapi/v1/klines?symbol='+sym+'USDT&interval=15m&limit=40')
+        kl=get(FAPI+'/fapi/v1/klines?symbol='+perp_sym+'&interval=15m&limit=40')
         cl=[float(k[4]) for k in kl]
         vols=[float(k[5]) for k in kl]
         if len(cl)>=17:
@@ -153,7 +165,7 @@ def build_coin(row, okx, oi_hist_cache, gate_cache):
     # Gate borrow book
     gr=None; gn=0
     try:
-        fb=gate_cache.setdefault(sym[:-4], get(GATE+'?currency='+sym[:-4])) or []
+        fb=gate_cache.setdefault(base_ccy, get(GATE+'?currency='+base_ccy)) or []
         if isinstance(fb,list) and fb:
             gn=len(fb); gr=min(float(x.get('rate',1e9)) for x in fb if x.get('rate') is not None)
     except Exception:
@@ -165,6 +177,7 @@ def build_coin(row, okx, oi_hist_cache, gate_cache):
     d['score']=v['score'] if v else None
     d['label']=v['label'] if v else None
     d['quad']=v['quad'] if v else None
+    d['scoreMode']=v['scoreMode'] if v else 'unavailable'
     tags=[]
     if volX is not None and volX>=2: tags.append('4h 成交量异动')
     if dP15m is not None and abs(dP15m)>=1: tags.append('15m 价格异动')
@@ -211,7 +224,7 @@ def collect(limit=80, max_age_ms=None):
             try:
                 d=f.result()
                 if d:
-                    tk=tick.get(d['sym'])
+                    tk=tick.get(d.get('perpSym') or canonical_perp_symbol(d['sym']))
                     if tk: d['futVol24h']=num(tk.get('quoteVolume'))
                     out.append(d)
                 else: print('skip', r.get('cexCoinName'))
@@ -227,7 +240,7 @@ def collect(limit=80, max_age_ms=None):
             if not r: continue
             try:
                 d2=build_coin(r,okx,{},gate_cache)
-                for k in ('dP15m','dP1h','dP4h','volX','dOi1hPct','dOi1hUsd','dOi4hPct','dOi4hUsd','score','label','quad','tags','oi'):
+                for k in ('dP15m','dP1h','dP4h','volX','dOi1hPct','dOi1hUsd','dOi4hPct','dOi4hUsd','score','label','quad','scoreMode','tags','oi','oiAsOf','oiMissingReason'):
                     if d2 and d2.get(k) is not None and c.get(k) is None: c[k]=d2[k]
             except Exception:
                 pass

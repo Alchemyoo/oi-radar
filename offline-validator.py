@@ -7,7 +7,7 @@
 2. 日内/波段多因子条件评分分档校准（<50 / 50-60 / 60-75 / >=75 四档，检验未来 4h / 12h 扣费净收益单调性）；
 3. 止盈分仓比例 (TP1=50%/72%/100%) × 时间止损上限 (24h/48h/无上限) 向量化网格稳健性矩阵。
 """
-import argparse, concurrent.futures, json, math, time, urllib.request
+import argparse, concurrent.futures, hashlib, json, math, time, urllib.request
 from pathlib import Path
 import numpy as np
 
@@ -66,17 +66,18 @@ def fetch_symbol_bundle(sym, daily_limit=30, hourly_limit=500):
         if int(r['timestamp']) <= today0 and int(r['timestamp']) % DAY_MS == 0 and float(r.get('sumOpenInterestValue') or 0) > 0
     }
 
-    # 小时级对齐：仅保留已完整收盘的 1h 柱 (endT < cur_hour0)
+    # 小时级对齐：仅保留已完整收盘的 1h 柱 (endT < cur_hour0)；OI 优先取币本位 sumOpenInterest 与线上 idPoll 口径一致
     bars_1h = [
         (int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7]))
         for k in kl_1h
         if int(k[0]) + HOUR_MS <= cur_hour0 and float(k[4]) > 0
     ]
-    oi_h_map = {
-        int(r['timestamp']): float(r['sumOpenInterestValue'])
-        for r in oi_1h
-        if int(r['timestamp']) <= cur_hour0 and float(r.get('sumOpenInterestValue') or 0) > 0
-    }
+    oi_h_map = {}
+    for r in oi_1h:
+        ts_r = int(r['timestamp'])
+        oi_val = float(r.get('sumOpenInterest') or r.get('sumOpenInterestValue') or 0)
+        if ts_r <= cur_hour0 and oi_val > 0:
+            oi_h_map[ts_r] = oi_val
     return {'sym': sym, 'px_d': px_d, 'oi_d': oi_d, 'bars_1h': bars_1h, 'oi_h': oi_h_map}
 
 
@@ -185,18 +186,115 @@ def vec_wilder_atr(h, l, c, period=14):
     return out
 
 
+def score_multi_factor(d_p, d_oi, vr, mb, close, vwap, fr=None):
+    """与 index.html scoreIntradayFactors 严格逐项同构的多因子条件评分纯函数（费率未知恒计 0 分）。"""
+    score = 20 if (d_p * mb > 0) else (10 if abs(mb) < 1.0 else 5)
+    score += 15 if abs(d_p) >= 1.2 else (12 if abs(d_p) >= 0.8 else (8 if abs(d_p) >= 0.5 else 3))
+    score += 20 if abs(d_oi) >= 5.0 else (16 if abs(d_oi) >= 3.0 else (10 if abs(d_oi) >= 1.5 else 3))
+    score += 15 if vr >= 2.0 else (12 if vr >= 1.5 else (7 if vr >= 1.1 else 2))
+    score += 0 if fr is None else (10 if abs(fr) < 0.0003 else (6 if abs(fr) < 0.0008 else 2))
+    if abs(d_oi) < 1.0 or abs(d_p) < 0.3:
+        q = None
+    elif d_oi >= 0:
+        q = 'trend' if d_p >= 0 else 'squeeze'
+    else:
+        q = 'cover' if d_p >= 0 else 'flush'
+    aligned = (
+        (q == 'trend' and close >= vwap)
+        or (q == 'squeeze' and close >= vwap)
+        or (q == 'flush' and close < vwap)
+        or (q == 'cover' and close > vwap)
+    )
+    score += 20 if aligned else 8
+    return int(round(min(100, score)))
+
+
+def split_contiguous_hourly_bars(bars):
+    """校验 1h K 线时间戳有序去重，并在任何 !=3600s 断档处切分为严格连续子段，严禁跨缺口取指标或未来收益。"""
+    if not bars:
+        return [], 0
+    by_ts = {}
+    for row in bars:
+        t = int(row[0])
+        if t not in by_ts:
+            by_ts[t] = row
+    ordered = [by_ts[t] for t in sorted(by_ts.keys())]
+    segments = []
+    cur = [ordered[0]]
+    gaps = 0
+    for row in ordered[1:]:
+        if int(row[0]) - int(cur[-1][0]) == HOUR_MS:
+            cur.append(row)
+        else:
+            gaps += 1
+            segments.append(cur)
+            cur = [row]
+    segments.append(cur)
+    return segments, gaps
+
+
+def summarize_bundle_provenance(bundles):
+    sym_ranges = []
+    total_gaps = 0
+    hasher = hashlib.sha256()
+    for b in bundles:
+        sym = b.get('sym', '')
+        px_d = b.get('px_d') or {}
+        oi_d = b.get('oi_d') or {}
+        bars_1h = b.get('bars_1h') or []
+        oi_h = b.get('oi_h') or {}
+        _, gaps = split_contiguous_hourly_bars(bars_1h)
+        total_gaps += gaps
+        d_keys = sorted(set(px_d.keys()) & set(oi_d.keys()))
+        h_keys = sorted(int(r[0]) for r in bars_1h)
+        canonical = json.dumps({
+            'sym': sym,
+            'd': [[k, round(px_d[k], 8), round(oi_d[k], 4)] for k in d_keys],
+            'h': [[int(r[0]), round(float(r[4]), 8), round(float(oi_h.get(int(r[0]) + HOUR_MS, 0.0)), 6)] for r in sorted(bars_1h, key=lambda x: int(x[0]))],
+        }, separators=(',', ':')).encode('utf8')
+        sym_sha = hashlib.sha256(canonical).hexdigest()[:16]
+        hasher.update(canonical)
+        sym_ranges.append({
+            'sym': sym,
+            'dailyStart': d_keys[0] if d_keys else None,
+            'dailyEnd': d_keys[-1] if d_keys else None,
+            'dailyCount': len(d_keys),
+            'hourlyStart': h_keys[0] if h_keys else None,
+            'hourlyEnd': h_keys[-1] if h_keys else None,
+            'hourlyCount': len(h_keys),
+            'hourlyGaps': gaps,
+            'sha256Prefix': sym_sha,
+        })
+    return {
+        'datasetSha256': hasher.hexdigest(),
+        'totalHourlyGaps': total_gaps,
+        'symbols': sym_ranges,
+    }
+
+
+def _build_24h_ret_map(bundle):
+    out = {}
+    if not bundle:
+        return out
+    segs, _ = split_contiguous_hourly_bars(bundle.get('bars_1h') or [])
+    for seg in segs:
+        if len(seg) <= 24:
+            continue
+        bt = [int(x[0]) for x in seg]
+        bc = [float(x[4]) for x in seg]
+        for idx in range(24, len(seg)):
+            if bt[idx] - bt[idx - 24] == 24 * HOUR_MS and bc[idx - 24] > 0:
+                out[bt[idx]] = (bc[idx] / bc[idx - 24] - 1.0) * 100.0
+    return out
+
+
 def compute_score_and_exit_validation(bundles, cost_pct=0.10):
-    """在 1h 真实历史矩阵上计算：
-    1) 多因子条件分四档（<50, 50-60, 60-75, >=75）在未来 4h 的方向跟随扣费净收益；
-    2) 顺势结构信号在不同 TP1 比例 × 最大持仓小时数下的净 R 稳健性矩阵。
+    """在严格时间连续的 1h 真实历史矩阵上计算：
+    1) 独立 1h 多因子动量分四档（<50, 50-60, 60-75, >=75，共享线上权重纯函数）在未来精确 +4h 的扣费净收益；
+    2) 顺势结构信号在不同 TP1 比例 × 最大持仓小时数下的净 R 稳健性矩阵（信号与持仓窗口均严禁跨时间断档）。
     """
-    btc = next((b for b in bundles if b['sym'] == 'BTCUSDT'), None)
-    btc_ret_map = {}
-    if btc and len(btc['bars_1h']) > 25:
-        bt = np.array([x[0] for x in btc['bars_1h']], dtype=np.int64)
-        bc = np.array([x[4] for x in btc['bars_1h']], dtype=float)
-        for idx in range(24, len(bt)):
-            btc_ret_map[int(bt[idx])] = (bc[idx] / bc[idx - 24] - 1.0) * 100.0
+    btc_ret_map = _build_24h_ret_map(next((b for b in bundles if b['sym'] == 'BTCUSDT'), None))
+    eth_ret_map = _build_24h_ret_map(next((b for b in bundles if b['sym'] == 'ETHUSDT'), None))
 
     score_bins = {'lt50': [], '50_60': [], '60_75': [], 'gte75': []}
     hourly_obs = 0
@@ -210,123 +308,132 @@ def compute_score_and_exit_validation(bundles, cost_pct=0.10):
     cost_frac = cost_pct / 100.0
 
     for b in bundles:
-        bars = b['bars_1h']
-        if len(bars) < 90:
+        raw_bars = b.get('bars_1h') or []
+        if len(raw_bars) < 36:
             continue
-        ts = np.array([x[0] for x in bars], dtype=np.int64)
-        o = np.array([x[1] for x in bars], dtype=float)
-        h = np.array([x[2] for x in bars], dtype=float)
-        l = np.array([x[3] for x in bars], dtype=float)
-        c = np.array([x[4] for x in bars], dtype=float)
-        v = np.array([x[5] for x in bars], dtype=float)
+        segments, _ = split_contiguous_hourly_bars(raw_bars)
         oi_map = b['oi_h']
 
-        e20 = vec_ema(c, 20)
-        e50 = vec_ema(c, 50)
-        atr = vec_wilder_atr(h, l, c, 14)
-        typ = (h + l + c) / 3.0
-
-        n = len(bars)
-        cd_until = 0
-        for i in range(30, n - 50):
-            t_cur = int(ts[i])
-            t_end = t_cur + HOUR_MS
-            oi_now = oi_map.get(t_end)
-            oi_prev = oi_map.get(t_end - HOUR_MS)
-            if not oi_now or not oi_prev:
+        for bars in segments:
+            n = len(bars)
+            if n < 36:
                 continue
-            hourly_obs += 1
-            d_oi = (oi_now / oi_prev - 1.0) * 100.0
-            d_p = (c[i] / c[i - 1] - 1.0) * 100.0
-            if abs(d_p) < 0.05:
-                continue
-            vol_avg = float(np.mean(v[i - 20 : i]))
-            vr = (v[i] / vol_avg) if vol_avg > 0 else 1.0
-            vv = float(np.sum(v[i - 20 : i + 1]))
-            vwap = float(np.sum(typ[i - 20 : i + 1] * v[i - 20 : i + 1]) / vv) if vv > 0 else c[i]
-            mb = btc_ret_map.get(t_cur, 0.0)
+            ts = np.array([x[0] for x in bars], dtype=np.int64)
+            o = np.array([x[1] for x in bars], dtype=float)
+            h = np.array([x[2] for x in bars], dtype=float)
+            l = np.array([x[3] for x in bars], dtype=float)
+            c = np.array([x[4] for x in bars], dtype=float)
+            v = np.array([x[5] for x in bars], dtype=float)
 
-            # 与 index.html idPoll 权重结构对齐的多因子条件分（费率历史未知计 5 分中性基准）
-            score = 20 if (d_p * mb > 0) else (10 if abs(mb) < 1.0 else 5)
-            score += 15 if abs(d_p) >= 1.2 else (12 if abs(d_p) >= 0.8 else (8 if abs(d_p) >= 0.5 else 3))
-            score += 20 if abs(d_oi) >= 3.0 else (16 if abs(d_oi) >= 1.8 else (10 if abs(d_oi) >= 0.9 else 3))
-            score += 15 if vr >= 2.0 else (12 if vr >= 1.5 else (7 if vr >= 1.1 else 2))
-            score += 5
-            aligned = (d_p > 0 and d_oi > 0 and c[i] >= vwap) or (d_p < 0 and d_oi > 0 and c[i] <= vwap)
-            score += 20 if aligned else 8
+            e20 = vec_ema(c, 20)
+            e50 = vec_ema(c, 50)
+            atr = vec_wilder_atr(h, l, c, 14)
+            typ = (h + l + c) / 3.0
 
-            # 未来 4h 顺动量方向收益（%），考察条件分是否具备趋势延续区分度
-            dir_sign = 1.0 if d_p > 0 else -1.0
-            fwd_4h = dir_sign * (c[i + 4] / c[i] - 1.0) * 100.0
-            bk = 'gte75' if score >= 75 else ('60_75' if score >= 60 else ('50_60' if score >= 50 else 'lt50'))
-            score_bins[bk].append(fwd_4h)
+            cd_until = 0
+            # i + 4 < n 且处于同一连续段 => ts[i + 4] - ts[i] === 4 * HOUR_MS 严格成立
+            for i in range(30, n - 4):
+                t_cur = int(ts[i])
+                if int(ts[i + 4]) - t_cur != 4 * HOUR_MS or t_cur - int(ts[i - 30]) != 30 * HOUR_MS:
+                    continue
+                t_end = t_cur + HOUR_MS
+                oi_now = oi_map.get(t_end)
+                oi_prev = oi_map.get(t_end - HOUR_MS)
+                if not oi_now or not oi_prev:
+                    continue
+                hourly_obs += 1
+                d_oi = (oi_now / oi_prev - 1.0) * 100.0
+                d_p = (c[i] / c[i - 1] - 1.0) * 100.0
+                if abs(d_p) < 0.05:
+                    continue
+                vol_avg = float(np.mean(v[i - 20 : i]))
+                vr = (v[i] / vol_avg) if vol_avg > 0 else 0.0
+                vv = float(np.sum(v[i - 19 : i + 1]))
+                vwap = float(np.sum(typ[i - 19 : i + 1] * v[i - 19 : i + 1]) / vv) if vv > 0 else float(c[i])
+                b_ret = btc_ret_map.get(t_cur)
+                e_ret = eth_ret_map.get(t_cur)
+                if b_ret is not None and e_ret is not None:
+                    mb = (b_ret + e_ret) / 2.0
+                elif b_ret is not None:
+                    mb = b_ret
+                elif e_ret is not None:
+                    mb = e_ret
+                else:
+                    mb = 0.0
 
-            # 顺势 EMA20 回踩确认信号 -> 用于出场网格向量化对照（每 6 根冷却防高度重叠）
-            if i >= cd_until and atr[i] > 0:
-                rng = max(1e-9, h[i] - l[i])
-                bull_pull = e20[i] > e50[i] and min(l[i - 2 : i + 1]) <= e20[i] * 1.003 and c[i] > e20[i] and c[i] > o[i] and (c[i] - l[i]) / rng >= 0.6
-                bear_pull = e20[i] < e50[i] and max(h[i - 2 : i + 1]) >= e20[i] * 0.997 and c[i] < e20[i] and c[i] < o[i] and (h[i] - c[i]) / rng >= 0.6
-                if bull_pull or bear_pull:
-                    is_long = bool(bull_pull)
-                    entry = c[i]
-                    stop_dist = max(atr[i] * 1.8, entry * 0.015)
-                    if stop_dist / entry <= 0.068 and i + 121 < n:
-                        sl = entry - stop_dist if is_long else entry + stop_dist
-                        tp1 = entry + stop_dist * 0.80 if is_long else entry - stop_dist * 0.80
-                        tp2 = entry + stop_dist * 2.10 if is_long else entry - stop_dist * 2.10
-                        unit_risk = stop_dist / entry + cost_frac
-                        be_px = entry * (1.0 + cost_frac + (stop_dist / entry) * 0.05) if is_long else entry * (1.0 - cost_frac - (stop_dist / entry) * 0.05)
-                        grid_count += 1
-                        cd_until = i + 6
-                        for (w_tp1, mh) in grid_configs:
-                            hit1 = False
-                            cur_sl = sl
-                            rem = 1.0
-                            realized = 0.0
-                            closed = False
-                            for j in range(i + 1, i + mh + 1):
-                                if is_long:
-                                    if l[j] <= cur_sl:
-                                        realized += rem * (((cur_sl - entry) / entry - cost_frac) / unit_risk)
-                                        closed = True
-                                        break
-                                    if not hit1 and h[j] >= tp1:
-                                        realized += w_tp1 * (((tp1 - entry) / entry - cost_frac) / unit_risk)
-                                        rem = 1.0 - w_tp1
-                                        hit1 = True
-                                        if rem <= 1e-9:
+                score = score_multi_factor(d_p, d_oi, vr, mb, float(c[i]), vwap, fr=None)
+
+                dir_sign = 1.0 if d_p > 0 else -1.0
+                fwd_4h = dir_sign * (c[i + 4] / c[i] - 1.0) * 100.0
+                bk = 'gte75' if score >= 75 else ('60_75' if score >= 60 else ('50_60' if score >= 50 else 'lt50'))
+                score_bins[bk].append(fwd_4h)
+
+                # 顺势 EMA20 回踩确认信号 -> 出场网格要求未来 120 根均处于同一连续 1h 段内，零跨缺口与零右删失
+                if i >= cd_until and atr[i] > 0 and i + 120 < n and int(ts[i + 120]) - t_cur == 120 * HOUR_MS:
+                    rng = max(1e-9, h[i] - l[i])
+                    bull_pull = e20[i] > e50[i] and min(l[i - 2 : i + 1]) <= e20[i] * 1.003 and c[i] > e20[i] and c[i] > o[i] and (c[i] - l[i]) / rng >= 0.6
+                    bear_pull = e20[i] < e50[i] and max(h[i - 2 : i + 1]) >= e20[i] * 0.997 and c[i] < e20[i] and c[i] < o[i] and (h[i] - c[i]) / rng >= 0.6
+                    if bull_pull or bear_pull:
+                        is_long = bool(bull_pull)
+                        entry = c[i]
+                        stop_dist = max(atr[i] * 1.8, entry * 0.015)
+                        if stop_dist / entry <= 0.068:
+                            sl = entry - stop_dist if is_long else entry + stop_dist
+                            tp1 = entry + stop_dist * 0.80 if is_long else entry - stop_dist * 0.80
+                            tp2 = entry + stop_dist * 2.10 if is_long else entry - stop_dist * 2.10
+                            unit_risk = stop_dist / entry + cost_frac
+                            be_px = entry * (1.0 + cost_frac + (stop_dist / entry) * 0.05) if is_long else entry * (1.0 - cost_frac - (stop_dist / entry) * 0.05)
+                            grid_count += 1
+                            cd_until = i + 6
+                            for (w_tp1, mh) in grid_configs:
+                                hit1 = False
+                                cur_sl = sl
+                                rem = 1.0
+                                realized = 0.0
+                                closed = False
+                                for j in range(i + 1, i + mh + 1):
+                                    if is_long:
+                                        if l[j] <= cur_sl:
+                                            realized += rem * (((cur_sl - entry) / entry - cost_frac) / unit_risk)
                                             closed = True
                                             break
-                                        cur_sl = be_px
-                                        continue
-                                    if hit1 and h[j] >= tp2:
-                                        realized += rem * (((tp2 - entry) / entry - cost_frac) / unit_risk)
-                                        closed = True
-                                        break
-                                else:
-                                    if h[j] >= cur_sl:
-                                        realized += rem * (((entry - cur_sl) / entry - cost_frac) / unit_risk)
-                                        closed = True
-                                        break
-                                    if not hit1 and l[j] <= tp1:
-                                        realized += w_tp1 * (((entry - tp1) / entry - cost_frac) / unit_risk)
-                                        rem = 1.0 - w_tp1
-                                        hit1 = True
-                                        if rem <= 1e-9:
+                                        if not hit1 and h[j] >= tp1:
+                                            realized += w_tp1 * (((tp1 - entry) / entry - cost_frac) / unit_risk)
+                                            rem = 1.0 - w_tp1
+                                            hit1 = True
+                                            if rem <= 1e-9:
+                                                closed = True
+                                                break
+                                            cur_sl = be_px
+                                            continue
+                                        if hit1 and h[j] >= tp2:
+                                            realized += rem * (((tp2 - entry) / entry - cost_frac) / unit_risk)
                                             closed = True
                                             break
-                                        cur_sl = be_px
-                                        continue
-                                    if hit1 and l[j] <= tp2:
-                                        realized += rem * (((entry - tp2) / entry - cost_frac) / unit_risk)
-                                        closed = True
-                                        break
-                            if not closed:
-                                grid_timeout[(w_tp1, mh)] += 1
-                                last_c = c[i + mh]
-                                ret = ((last_c - entry) / entry if is_long else (entry - last_c) / entry) - cost_frac
-                                realized += rem * (ret / unit_risk)
-                            grid_r[(w_tp1, mh)].append(realized)
+                                    else:
+                                        if h[j] >= cur_sl:
+                                            realized += rem * (((entry - cur_sl) / entry - cost_frac) / unit_risk)
+                                            closed = True
+                                            break
+                                        if not hit1 and l[j] <= tp1:
+                                            realized += w_tp1 * (((entry - tp1) / entry - cost_frac) / unit_risk)
+                                            rem = 1.0 - w_tp1
+                                            hit1 = True
+                                            if rem <= 1e-9:
+                                                closed = True
+                                                break
+                                            cur_sl = be_px
+                                            continue
+                                        if hit1 and l[j] <= tp2:
+                                            realized += rem * (((entry - tp2) / entry - cost_frac) / unit_risk)
+                                            closed = True
+                                            break
+                                if not closed:
+                                    grid_timeout[(w_tp1, mh)] += 1
+                                    last_c = c[i + mh]
+                                    ret = ((last_c - entry) / entry if is_long else (entry - last_c) / entry) - cost_frac
+                                    realized += rem * (ret / unit_risk)
+                                grid_r[(w_tp1, mh)].append(realized)
 
     bucket_labels = [
         ('lt50', '<50 分（弱条件）'),
@@ -388,6 +495,7 @@ def main():
 
     quad_res, total_daily_obs = compute_quadrant_validation(bundles, cost_pct=cost_pct)
     score_res, hold_grid, total_hourly_obs, total_grid_signals = compute_score_and_exit_validation(bundles, cost_pct=cost_pct)
+    prov = summarize_bundle_provenance(bundles)
 
     payload = {
         'schemaVersion': 1,
@@ -401,13 +509,18 @@ def main():
             'hourlyBarsPerSymbol': 500,
             'totalDailyObs': total_daily_obs,
             'totalHourlyObs': total_hourly_obs,
+            'totalHourlyGaps': prov['totalHourlyGaps'],
             'totalExitSignals': total_grid_signals,
             'roundTripCostBps': args.cost_bps,
+            'datasetSha256': prov['datasetSha256'],
         },
+        'provenance': prov,
         'quadrantValidation': quad_res,
         'scoreCalibration': {
+            'benchmarkType': 'hourly_archive_momentum_benchmark',
+            'title': '独立 1h 历史多因子动量基准（共享线上权重函数 · 非日内 15/30/60m 实时采样校准）',
             'horizon': '4h',
-            'note': '按已收盘 1h 动量方向计算未来 4h 顺向收益并扣除双边成本，用于检验多因子条件分各分档的区分度。',
+            'note': '采用与线上信号页严格同构的多因子评分纯函数（币本位 ΔOI 阈值 1.5/3/5%、BTC+ETH 均值背景、费率未知计 0 分），在严格连续无断档的 1h 归档序列上检验未来精确 +4h 顺动量扣费净收益；因采样粒度为 1h 归档而非线上 5m 闭合端点，仅作独立 1h 历史动量基准，不冒充日内 15/30/60m 实时触发校准。',
             'buckets': score_res,
         },
         'exitGridValidation': {

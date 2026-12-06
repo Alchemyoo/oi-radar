@@ -15,13 +15,22 @@
     okx:{name:'OKX',short:'OKX',col:'#3b82f6'}
   };
   const VENUE_ORDER=['binance','bybit','hyperliquid','bitget','okx'];
+  const MOI_REVALIDATE_MS=5*60*1000;
+  const MOI_SOURCE_MAX_AGE_MS=2*60*60*1000;
+  const VAL_REVALIDATE_MS=10*60*1000;
   const ST={
-    val:null,valErr:'',valLoading:false,qWin:'1d',
-    moi:null,moiErr:'',moiLoading:false,moiSort:'total',moiQ:''
+    val:null,valLoadedAt:0,valErr:'',valLoading:false,qWin:'1d',
+    moi:null,moiLoadedAt:0,moiErr:'',moiLoading:false,moiSort:'total',moiQ:''
   };
 
   const fin=v=>typeof v==='number'&&Number.isFinite(v);
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  /* 兼容浏览器全局词法作用域（const S / const jget / function reusePublic）与属性挂载两种形态 */
+  function resolveJget(){return typeof jget==='function'?jget:(typeof root.jget==='function'?root.jget:null)}
+  function resolveReuse(){return typeof reusePublic==='function'?reusePublic:(typeof root.reusePublic==='function'?root.reusePublic:null)}
+  function resolveStateS(){return (typeof S!=='undefined'&&S)?S:(root.S||null)}
+  function resolveIsTradFi(){return typeof isTradFiSymbol==='function'?isTradFiSymbol:(typeof root.isTradFiSymbol==='function'?root.isTradFiSymbol:null)}
+
   function fmtUsd(v){
     if(!fin(v))return '—';
     const a=Math.abs(v);
@@ -33,34 +42,47 @@
   function fmtPct(v,d=2){return !fin(v)?'—':(v>=0?'+':'')+v.toFixed(d)+'%'}
   function cls(v){return !fin(v)?'mut':(v>0?'up':(v<0?'down':'mut'))}
 
-  async function fetchSnap(url,key){
-    if(typeof root.reusePublic==='function'&&typeof root.jget==='function'){
-      return root.reusePublic(key,180000,()=>root.jget(url,12000));
+  async function fetchSnap(url,key,force){
+    const jg=resolveJget(),ru=resolveReuse();
+    if(ru&&jg){
+      return ru(key,180000,()=>jg(url,12000),!!force);
     }
-    if(typeof root.jget==='function')return root.jget(url,12000);
-    const r=await fetch(url);
-    if(!r.ok)throw Error('HTTP '+r.status);
-    return r.json();
+    if(jg)return jg(url,12000);
+    const ctl=typeof AbortController!=='undefined'?new AbortController():null;
+    let timer=null;
+    const deadline=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{
+        if(ctl)try{ctl.abort()}catch(e){}
+        reject(new Error('请求超时'));
+      },12000);
+    });
+    try{
+      const r=await Promise.race([fetch(url,ctl?{signal:ctl.signal}:undefined),deadline]);
+      if(!r.ok)throw Error('HTTP '+r.status);
+      return await Promise.race([r.json(),deadline]);
+    }finally{if(timer)clearTimeout(timer)}
   }
 
   async function ensureMultiOi(force){
-    if(ST.moi&&!force)return ST.moi;
+    const now=Date.now();
+    if(ST.moi&&!force&&ST.moiLoadedAt>0&&now-ST.moiLoadedAt<MOI_REVALIDATE_MS)return ST.moi;
     if(ST.moiLoading)return ST._moiP;
     ST.moiLoading=true;ST.moiErr='';
-    ST._moiP=fetchSnap('multi-oi-snapshot.json?v='+Math.floor(Date.now()/300000),'v4_multi_oi')
-      .then(d=>{if(!d||!Array.isArray(d.coins))throw Error('多所快照格式异常');ST.moi=d;return d})
-      .catch(e=>{ST.moiErr=String(e&&e.message||e);return null})
+    ST._moiP=fetchSnap('multi-oi-snapshot.json?v='+Math.floor(now/300000),'v4_multi_oi',!!force)
+      .then(d=>{if(!d||!Array.isArray(d.coins))throw Error('多所快照格式异常');ST.moi=d;ST.moiLoadedAt=Date.now();return d})
+      .catch(e=>{ST.moiErr=String(e&&e.message||e);return ST.moi||null})
       .finally(()=>{ST.moiLoading=false;ST._moiP=null});
     return ST._moiP;
   }
 
   async function ensureValidation(force){
-    if(ST.val&&!force)return ST.val;
+    const now=Date.now();
+    if(ST.val&&!force&&ST.valLoadedAt>0&&now-ST.valLoadedAt<VAL_REVALIDATE_MS)return ST.val;
     if(ST.valLoading)return ST._valP;
     ST.valLoading=true;ST.valErr='';
-    ST._valP=fetchSnap('validation.json?v='+Math.floor(Date.now()/600000),'v4_validation')
-      .then(d=>{if(!d||!d.quadrantValidation)throw Error('离线验证文件格式异常');ST.val=d;return d})
-      .catch(e=>{ST.valErr=String(e&&e.message||e);return null})
+    ST._valP=fetchSnap('validation.json?v='+Math.floor(now/600000),'v4_validation',!!force)
+      .then(d=>{if(!d||!d.quadrantValidation)throw Error('离线验证文件格式异常');ST.val=d;ST.valLoadedAt=Date.now();return d})
+      .catch(e=>{ST.valErr=String(e&&e.message||e);return ST.val||null})
       .finally(()=>{ST.valLoading=false;ST._valP=null});
     return ST._valP;
   }
@@ -96,26 +118,35 @@
       box.className='v4-dt-moi';
       strip.insertAdjacentElement('afterend',box);
     }
-    if(typeof root.isTradFiSymbol==='function'&&root.isTradFiSymbol(sym)){
+    const isTf=resolveIsTradFi();
+    if(isTf&&isTf(sym)){
       box.style.display='none';return;
     }
     if(!ST.moi){
       box.style.display='none';
-      ensureMultiOi(false).then(d=>{if(d&&root.S?.dt?.sym===sym)renderDetailMultiOi(sym)});
+      ensureMultiOi(false).then(d=>{const curS=resolveStateS();if(d&&(!curS?.dt||curS.dt.sym===sym))renderDetailMultiOi(sym)});
       return;
     }
+    const genAt=Number(ST.moi.generatedAt),ageMs=genAt>0?Date.now()-genAt:Infinity;
+    const stale=!(ageMs>=-60000&&ageMs<=MOI_SOURCE_MAX_AGE_MS);
+    const ageMin=Number.isFinite(ageMs)?Math.max(0,Math.round(ageMs/60000)):null;
     const row=coinOfMultiOi(sym,ST.moi);
     if(!row){box.style.display='none';return}
     box.style.display='';
-    const pills=VENUE_ORDER.filter(k=>row.venues[k]).map(k=>{
-      const v=row.venues[k],m=VENUE_META[k];
-      const frTxt=v.fr8h!=null?` · 8h费率 ${(v.fr8h*100).toFixed(4)}%`:'';
+    const vs=ST.moi.venueStats||{};
+    const pills=VENUE_ORDER.map(k=>{
+      const v=row.venues[k],m=VENUE_META[k],st=vs[k]?.status;
+      if(!v){
+        if(st&&st!=='ok')return `<span class="v4-vpill" style="opacity:.65"><b>${m.short}</b> <em>(${esc(st)})</em></span>`;
+        return '';
+      }
+      const frTxt=v.fr8h!=null?` · 8h费率 ${(v.fr8h*100).toFixed(4)}%${v.intervalHours&&v.intervalHours!==8?`[${v.intervalHours}h折算]`:''}`:'';
       return `<span class="v4-vpill"><i style="background:${m.col}"></i><b>${m.short}</b> ${fmtUsd(v.oi)} <em>(${v.share.toFixed(0)}%${frTxt})</em></span>`;
-    }).join('');
+    }).filter(Boolean).join('');
     box.innerHTML=
       `<div class="row" style="justify-content:space-between;gap:6px;margin-bottom:4px">`+
-        `<span style="font-size:11.5px">🌐 <b>${esc(row.base)} 全网 ${row.venueCount} 所聚合永续 OI：${fmtUsd(row.totalOiUsd)}</b> <span class="mut">（币安占 ${row.binanceSharePct.toFixed(1)}%）</span></span>`+
-        `<span class="mut" style="font-size:11px">${row.frSpreadBps!=null?`跨所 8h 费率极差 <b class="${row.frSpreadBps>=5?'up':''}">${row.frSpreadBps.toFixed(2)} bps</b>`:''}</span>`+
+        `<span style="font-size:11.5px">🌐 <b>${esc(row.base)} 已达 ${row.venueCount} 所聚合永续 OI：${fmtUsd(row.totalOiUsd)}</b> <span class="mut">（币安占 ${row.binanceSharePct.toFixed(1)}% · ${ageMin!=null?`快照 ${ageMin}m 前`:'时间未知'}${stale?' · ⚠️已超2h时效':''}）</span></span>`+
+        `<span class="mut" style="font-size:11px">${row.frSpreadBps!=null?`跨所 8h 等效费率极差 <b class="${row.frSpreadBps>=5?'up':''}">${row.frSpreadBps.toFixed(2)} bps</b>`:''}</span>`+
       `</div>`+
       stackedBarHtml(row.venues)+
       `<div class="v4-vpills">${pills}</div>`;
@@ -248,12 +279,15 @@
     ).join('');
 
     const stamp=d.generatedAt?new Date(d.generatedAt).toISOString().slice(0,16).replace('T',' ')+' UTC':'';
+    const sec2Title=d.scoreCalibration?.title||'独立 1h 历史多因子动量基准（共享线上权重函数 · 非日内 15/30/60m 实时采样校准）';
     return `<div class="chips" style="margin:2px 0 8px">`+
         `<span class="chip">引擎 <b>${esc(d.engine||'numpy')}</b></span>`+
         `<span class="chip">样本池 <b>Top${sc.universeCount||0}</b></span>`+
         `<span class="chip">日级观测 <b>${sc.totalDailyObs||0}</b></span>`+
-        `<span class="chip">1h 观测 <b>${sc.totalHourlyObs||0}</b></span>`+
+        `<span class="chip">1h 连续观测 <b>${sc.totalHourlyObs||0}</b></span>`+
+        (sc.totalHourlyGaps!=null?`<span class="chip">断档切段隔离 <b>${sc.totalHourlyGaps}</b></span>`:'')+
         `<span class="chip">双边成本扣减 <b>${sc.roundTripCostBps||10} bps</b></span>`+
+        (sc.datasetSha256?`<span class="chip" title="输入数据集 SHA256: ${esc(sc.datasetSha256)}">摘要 <b>${esc(sc.datasetSha256.slice(0,10))}</b></span>`:'')+
         (stamp?`<span class="chip">生成 <b>${stamp}</b></span>`:'')+
       `</div>`+
       `<div class="row" style="justify-content:space-between;margin:6px 0">`+
@@ -263,8 +297,8 @@
         `</div>`+
       `</div>`+
       `<div class="tblwrap" style="margin-bottom:10px"><table class="tbl"><thead><tr><th>象限分组 (|ΔOI|,|ΔP|≥5%)</th><th>观测数 n</th><th>次日毛均</th><th>扣费净均</th><th>净中位数</th><th>扣费正占比</th><th>t 统计量</th></tr></thead><tbody>${qRows}</tbody></table></div>`+
-      `<b style="font-size:12px;display:block;margin:8px 0 5px">② 多因子条件评分分档校准（1h 闭线顺动量未来 4h 扣费净收益）</b>`+
-      `<div class="tblwrap" style="margin-bottom:10px"><table class="tbl"><thead><tr><th>条件评分分档</th><th>样本数 n</th><th>4h 毛均</th><th>4h 扣费净均</th><th>扣费胜率</th><th>t 统计量</th></tr></thead><tbody>${bRows}</tbody></table></div>`+
+      `<b style="font-size:12px;display:block;margin:8px 0 5px">② ${esc(sec2Title)}</b>`+
+      `<div class="tblwrap" style="margin-bottom:10px"><table class="tbl"><thead><tr><th>1h 多因子基准分档</th><th>样本数 n</th><th>+4h 毛均</th><th>+4h 扣费净均</th><th>扣费胜率</th><th>t 统计量</th></tr></thead><tbody>${bRows}</tbody></table></div>`+
       `<b style="font-size:12px;display:block;margin:8px 0 5px">③ 顺势回踩基准结构：TP1 分仓 × 时间止损向量化网格（保守同柱先止损）</b>`+
       `<div class="tblwrap"><table class="tbl"><thead><tr><th>出场参数组合</th><th>信号数 n</th><th>胜率</th><th>单笔均 R</th><th>PF</th><th>超时强平占比</th></tr></thead><tbody>${gRows}</tbody></table></div>`+
       `<ul class="mut" style="margin:7px 0 0 16px;font-size:11.5px;line-height:1.55">${(d.warnings||[]).map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`;
@@ -305,8 +339,9 @@
   }
 
   function onNavigate(view){
+    const curS=resolveStateS();
     if(view==='opportunity'){renderOpMultiOi();mountValidationCard('v-opportunity','v4ValOpportunity',false)}
-    else if(view==='detail'&&root.S?.dt?.sym)renderDetailMultiOi(root.S.dt.sym);
+    else if(view==='detail'&&curS?.dt?.sym)renderDetailMultiOi(curS.dt.sym);
     else if(view==='evidence')mountValidationCard('v-evidence','v4ValEvidence',true);
     else if(view==='signal')mountValidationCard('v-signal','v4ValSignal',false);
     else if(view==='decide')mountValidationCard('decideHost','v4ValDecide',false);

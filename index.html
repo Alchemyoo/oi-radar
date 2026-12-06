@@ -139,7 +139,7 @@ input[type=number]{text-align:right}
 #stTime{overflow-wrap:anywhere;max-width:100%}
 #toast.on{opacity:1;transform:translateX(-50%)}
 </style>
-<link rel="stylesheet" href="layout.css?v=20261115-cg110">
+<link rel="stylesheet" href="layout.css?v=20261115-cg111">
 </head>
 <body>
 <header id="hdr">
@@ -437,19 +437,19 @@ input[type=number]{text-align:right}
 <script src="radar.js?v=20261004-3"></script>
 <script src="rolling-oi.js?v=20261007-rolling1"></script>
 <script src="rolling-scan.js?v=20261125-rs2"></script>
-<script src="whale.js?v=20261206-integrity1-opt1"></script>
-<script src="stock.js?v=20261206-integrity1-opt1"></script>
+<script src="whale.js?v=20261206-acc1"></script>
+<script src="stock.js?v=20261206-acc1"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
-<script src="live-liq.js?v=20261206-v2rt"></script>
-<script src="cg.js?v=20261115-cg29"></script>
-<script src="smc.js?v=20261206-v3cred"></script>
-<script src="tac-chart.js?v=20261206-v2rt"></script>
+<script src="live-liq.js?v=20261206-acc1"></script>
+<script src="cg.js?v=20261115-cg30"></script>
+<script src="smc.js?v=20261206-acc1"></script>
+<script src="tac-chart.js?v=20261206-acc1"></script>
 <script src="market-state.js?v=20261206-state1"></script>
-<script src="market-state-ui.js?v=20261206-v3cred"></script>
+<script src="market-state-ui.js?v=20261206-acc1"></script>
 <script src="ledger-replay.js?v=20261206-v3cred"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
-<script src="decision.js?v=20261206-v3cred2"></script>
-<script src="validation-view.js?v=20261206-v4off"></script>
+<script src="decision.js?v=20261206-acc1"></script>
+<script src="validation-view.js?v=20261206-acc1"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -535,6 +535,7 @@ const S={
   id:{on:false,timer:null,win:30,score:75,hist:new Map(),rows:[],coverage:[],monitorSymbols:[],closedEnd:0,loading:false,lastError:'',state:'closed',generation:0},
   market:{state:'未知',score:0,bias:0,updated:0},
 };
+globalThis.S=S;globalThis.reusePublic=reusePublic;
 function saveFav(){store.set(LSK.fav,[...S.fav]);if(typeof layoutFavoritesChanged==='function')layoutFavoritesChanged()}
 
 /* ================= 数据引擎 ================= */
@@ -570,6 +571,7 @@ function fetchX(url,as,timeout,scope){
 }
 const jget=(u,to,scope)=>fetchX(u,'json',to,scope);
 const bget=(u,to,scope)=>fetchX(u,'blob',to,scope);
+if(typeof globalThis!=='undefined'){globalThis.jget=jget;globalThis.bget=bget}
 
 /* 零依赖 ZIP 解压（DecompressionStream deflate-raw） */
 async function unzipText(blob){
@@ -1643,12 +1645,19 @@ function qdCsv(){
 
 /* ================= WS 实时（全市场标记价+费率） ================= */
 function wsInit(){
-  if(S.ws.sock){try{S.ws.sock.close()}catch(e){}}
+  if(!S.ws.on)return;
+  const seq=S.ws.seq=(S.ws.seq||0)+1;
+  if(S.ws.retryTimer){clearTimeout(S.ws.retryTimer);S.ws.retryTimer=null}
+  if(S.ws.sock){const prev=S.ws.sock;S.ws.sock=null;try{prev.close()}catch(e){}}
   try{
     const sock=new WebSocket('wss://fstream.binance.com/ws/!markPrice@arr');
     S.ws.sock=sock;
-    sock.onopen=()=>{S.ws.retry=0;setDot('ok');$('#ovNote').textContent='⚡ WS 实时：价格与费率每 3s 推送'};
+    sock.onopen=()=>{
+      if(S.ws.sock!==sock)return;
+      S.ws.retry=0;setDot('ok');$('#ovNote').textContent='⚡ WS 实时：价格与费率每 3s 推送';
+    };
     sock.onmessage=e=>{
+      if(S.ws.sock!==sock||!S.ws.on)return;
       try{
         const arr=JSON.parse(e.data);
         for(const m of arr){
@@ -1660,14 +1669,19 @@ function wsInit(){
       }catch(e2){}
     };
     sock.onclose=()=>{
+      if(S.ws.sock!==sock)return;
       S.ws.sock=null;
       $('#ovNote').textContent='OI 为实时快照，点 OI 列排序会全量加载';
-      if(S.ws.on&&S.ws.retry<4&&!document.hidden){
+      if(S.ws.on&&S.ws.seq===seq&&S.ws.retry<4&&!document.hidden){
         S.ws.retry++;
-        setTimeout(wsInit,1000*S.ws.retry);
+        if(S.ws.retryTimer)clearTimeout(S.ws.retryTimer);
+        S.ws.retryTimer=setTimeout(()=>{
+          S.ws.retryTimer=null;
+          if(S.ws.on&&S.ws.seq===seq)wsInit();
+        },1000*S.ws.retry);
       }
     };
-    sock.onerror=()=>{try{sock.close()}catch(e){}};
+    sock.onerror=()=>{if(S.ws.sock!==sock)return;try{sock.close()}catch(e){}};
   }catch(e){}
 }
 let wsFlushT=null;
@@ -1689,15 +1703,19 @@ function fdWsUpdate(){
   fdRender();
 }
 function wsToggle(on){
-  S.ws.on=on;
+  S.ws.on=!!on;
+  S.ws.seq=(S.ws.seq||0)+1;
+  if(S.ws.retryTimer){clearTimeout(S.ws.retryTimer);S.ws.retryTimer=null}
   const b=$('#wsToggle');
-  if(b){b.textContent=on?'⚡ 实时开':'⚡ 实时';b.classList.toggle('pri',on)}
-  if(on){wsInit();toast('WS 实时已开启（3s 推送）')}
-  else if(S.ws.sock){try{S.ws.sock.close()}catch(e){}}
+  if(b){b.textContent=on?'⚡ 实时开':'⚡ 实时';b.classList.toggle('pri',!!on)}
+  if(on){S.ws.retry=0;wsInit();toast('WS 实时已开启（3s 推送）')}
+  else if(S.ws.sock){const prev=S.ws.sock;S.ws.sock=null;try{prev.close()}catch(e){}}
 }
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){
-    if(S.ws.sock){try{S.ws.sock.close()}catch(e){}}
+    S.ws.seq=(S.ws.seq||0)+1;
+    if(S.ws.retryTimer){clearTimeout(S.ws.retryTimer);S.ws.retryTimer=null}
+    if(S.ws.sock){const prev=S.ws.sock;S.ws.sock=null;try{prev.close()}catch(e){}}
   }else if(S.ws.on)wsInit();
 });
 
@@ -1763,6 +1781,18 @@ function idQuad(dOi,dP){
   if(Math.abs(dOi)<1||Math.abs(dP)<.3)return null;
   return dOi>=0?(dP>=0?'trend':'squeeze'):(dP>=0?'cover':'flush');
 }
+function scoreIntradayFactors(dP,dOi,vr,mb,close,vwap,fr){
+  const q=idQuad(dOi,dP);
+  let score=(dP*mb>0?20:Math.abs(mb)<1?10:5);
+  score+=Math.abs(dP)>=1.2?15:Math.abs(dP)>=.8?12:Math.abs(dP)>=.5?8:3;
+  score+=Math.abs(dOi)>=5?20:Math.abs(dOi)>=3?16:Math.abs(dOi)>=1.5?10:3;
+  score+=vr>=2?15:vr>=1.5?12:vr>=1.1?7:2;
+  score+=fr==null?0:Math.abs(fr)<.0003?10:Math.abs(fr)<.0008?6:2;
+  const aligned=(q==='trend'&&close>=vwap)||(q==='squeeze'&&close>=vwap)||(q==='flush'&&close<vwap)||(q==='cover'&&close>vwap);
+  score+=aligned?20:8;
+  return Math.round(Math.min(100,score));
+}
+globalThis.scoreIntradayFactors=scoreIntradayFactors;
 function fundingEvidence(sym,now=Date.now()){
  const fdRow=(S.fd.rows||[]).find(x=>x.sym===sym),liveRow=!fdRow&&S.liveMeta?S.liveMeta.get(sym):null;
  const r=fdRow||liveRow,asOf=Number(fdRow?(r?.fetchedAt??S.fd.time):r?.fetchedAt),intervalHours=Number(r?.interval);
@@ -1813,15 +1843,9 @@ async function idPoll(){
       const vols=ks.slice(-21,-1),av=vols.reduce((a,x)=>a+x.v,0)/vols.length,vr=av?last.v/av:0,q=idQuad(dOi,dP);
       const funding=fundingEvidence(r.sym,now),fr=funding.rate;
       const mb=S.market.bias||0;
-      let score=(dP*mb>0?20:Math.abs(mb)<1?10:5);
-      score+=Math.abs(dP)>=1.2?15:Math.abs(dP)>=.8?12:Math.abs(dP)>=.5?8:3;
-      score+=Math.abs(dOi)>=5?20:Math.abs(dOi)>=3?16:Math.abs(dOi)>=1.5?10:3;
-      score+=vr>=2?15:vr>=1.5?12:vr>=1.1?7:2;
-      score+=fr==null?0:Math.abs(fr)<.0003?10:Math.abs(fr)<.0008?6:2;
-      const aligned=(q==='trend'&&last.c>=vwap)||(q==='squeeze'&&last.c>=vwap)||(q==='flush'&&last.c<vwap)||(q==='cover'&&last.c>vwap);
-      score+=aligned?20:8;
+      const score=scoreIntradayFactors(dP,dOi,vr,mb,last.c,vwap,fr);
       const script=q?QUADS[q].name:'低于日内象限阈值';
-      rows.push({sym:r.sym,dOi,dP,vr,score:Math.round(Math.min(100,score)),q,state:`${last.c>=vwap?'高于':'低于'}VWAP · 费率${fr==null?'未知/过期(0分)':(fr*100).toFixed(4)+'%/'+funding.intervalHours+'h'} · 更新${funding.asOf?new Date(funding.asOf).toISOString().slice(11,16)+' UTC':'未知'}`,fundingStatus:funding.status,fundingTime:funding.asOf,fundingInterval:funding.intervalHours,script,oi,px:last.c,vwap,atr,fr,t:end,coverage:delta.coverage});
+      rows.push({sym:r.sym,dOi,dP,vr,score,q,state:`${last.c>=vwap?'高于':'低于'}VWAP · 费率${fr==null?'未知/过期(0分)':(fr*100).toFixed(4)+'%/'+funding.intervalHours+'h'} · 更新${funding.asOf?new Date(funding.asOf).toISOString().slice(11,16)+' UTC':'未知'}`,fundingStatus:funding.status,fundingTime:funding.asOf,fundingInterval:funding.intervalHours,script,oi,px:last.c,vwap,atr,fr,t:end,coverage:delta.coverage});
     }catch(e){if(current())coverage.push(`${r.sym}: 数据请求失败`)}
   },()=>!current());
   if(!current())return;
@@ -2532,7 +2556,14 @@ function rtNotifyAlert(msg){
 
 /* sw.js 已下线：清理旧版本可能遗留的 Service Worker 注册与 oir-* 缓存 */
 try{
-  if('serviceWorker' in navigator)navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.unregister())).catch(()=>{});
+  if('serviceWorker' in navigator){
+    const appScope=(typeof location!=='undefined'&&location&&location.href)?new URL('./',location.href).href:'https://alchemyoo.github.io/oi-radar/';
+    navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>{
+      const sc=String(r&&r.scope||'');
+      const sw=String(r?.active?.scriptURL||r?.waiting?.scriptURL||r?.installing?.scriptURL||'');
+      if(sc===appScope||(sw&&sw.startsWith(appScope)&&/\/sw\.js(\?|$)/.test(sw)))r.unregister();
+    })).catch(()=>{});
+  }
   if(window.caches)caches.keys().then(ks=>ks.filter(k=>/^oir-/.test(k)).forEach(k=>caches.delete(k))).catch(()=>{});
 }catch(e){}
 
@@ -2570,7 +2601,7 @@ try{
 })();
 </script>
 <script src="strong.js?v=20261125-smc3"></script>
-<script src="layout.js?v=20261027-cap1-v4off"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
+<script src="layout.js?v=20261027-cap1-acc1"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
 <script src="coin-evidence.js?v=20261125-rolling2"></script>
 <script src="ls-ratio.js?v=20261125-ls9"></script>
 <script>stBind(false);layoutInit();window.capRadar=OiCapRadar.init(document.querySelector('#oiMarketCapRadar'),{cacheURL:'oi-radar-live.json',onCollect:true,getUniverse:()=>S.ov.list,relaySymbols:()=>[...S.ov.list].sort((a,b)=>b.vol-a.vol).slice(0,50).map(x=>x.sym),onSymbol:jumpSym});</script>

@@ -295,14 +295,73 @@
     return {base,n:base,s,sectorName:SECTOR_LABEL[s]||'美股精选'};
   }
 
-  /* 纽约美东时间（自动适配夏令时 EDT / 冬令时 EST）盘前/盘中/盘后/周末状态计算 */
+  /* NYSE / Nasdaq 法定休市日与 13:00 ET 提前半日收市规则（支持任意公历年份，含复活节耶稣受难日、感恩节及黑五半日市） */
+  function _easterMonthDay(yr){
+    const a=yr%19,b=Math.floor(yr/100),c=yr%100;
+    const d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3);
+    const h=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4;
+    const l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451);
+    const mon=Math.floor((h+l-7*m+114)/31),day=((h+l-7*m+114)%31)+1;
+    return [mon,day];
+  }
+  function _nthWeekdayOfMonth(yr,mon,targetDow,nth){
+    const firstDow=new Date(Date.UTC(yr,mon-1,1)).getUTCDay();
+    const delta=(targetDow-firstDow+7)%7;
+    return 1+delta+(nth-1)*7;
+  }
+  function _lastMondayOfMay(yr){
+    const lastDow=new Date(Date.UTC(yr,4,31)).getUTCDay();
+    return 31-((lastDow-1+7)%7);
+  }
+  function _observedFixedHoliday(yr,mon,day,allowPrevFri=true){
+    const dt=new Date(Date.UTC(yr,mon-1,day));
+    const dow=dt.getUTCDay();
+    if(dow===6){
+      if(!allowPrevFri)return null;
+      const p=new Date(Date.UTC(yr,mon-1,day-1));
+      return [p.getUTCMonth()+1,p.getUTCDate()];
+    }
+    if(dow===0){
+      const n=new Date(Date.UTC(yr,mon-1,day+1));
+      return [n.getUTCMonth()+1,n.getUTCDate()];
+    }
+    return [mon,day];
+  }
+  function usMarketCalendarStatus(yr,mon,day){
+    const same=(md,m,d)=>!!md&&md[0]===m&&md[1]===d;
+    /* 1. 固定节日补休规则（NYSE Rule 7.2：元旦落周六不在前一年 12/31 补休） */
+    if(same(_observedFixedHoliday(yr,1,1,false),mon,day))return {holiday:'元旦休市'};
+    if(mon===1&&day===_nthWeekdayOfMonth(yr,1,1,3))return {holiday:'马丁·路德·金纪念日'};
+    if(mon===2&&day===_nthWeekdayOfMonth(yr,2,1,3))return {holiday:'华盛顿诞辰(总统日)'};
+    const [em,ed]=_easterMonthDay(yr);
+    const gf=new Date(Date.UTC(yr,em-1,ed-2));
+    if(gf.getUTCMonth()+1===mon&&gf.getUTCDate()===day)return {holiday:'耶稣受难日'};
+    if(mon===5&&day===_lastMondayOfMay(yr))return {holiday:'阵亡将士纪念日'};
+    if(yr>=2022&&same(_observedFixedHoliday(yr,6,19,true),mon,day))return {holiday:'六月节'};
+    if(same(_observedFixedHoliday(yr,7,4,true),mon,day))return {holiday:'美国独立日'};
+    if(mon===9&&day===_nthWeekdayOfMonth(yr,9,1,1))return {holiday:'美国劳动节'};
+    const thxDay=_nthWeekdayOfMonth(yr,11,4,4);
+    if(mon===11&&day===thxDay)return {holiday:'感恩节'};
+    if(same(_observedFixedHoliday(yr,12,25,true),mon,day))return {holiday:'圣诞节'};
+
+    /* 2. 13:00 ET (780 mins) 官方提前半日收市：感恩节次日黑五、独立日前工作日(7/3)、平安夜工作日(12/24) */
+    if(mon===11&&day===thxDay+1)return {earlyCloseMins:780,earlyLabel:'黑五提前收市(13:00 ET)'};
+    const jul4Dow=new Date(Date.UTC(yr,6,4)).getUTCDay();
+    if(mon===7&&day===3&&jul4Dow>=2&&jul4Dow<=5)return {earlyCloseMins:780,earlyLabel:'独立日前夕半日市(13:00 ET)'};
+    const dec25Dow=new Date(Date.UTC(yr,11,25)).getUTCDay();
+    if(mon===12&&day===24&&dec25Dow>=2&&dec25Dow<=5)return {earlyCloseMins:780,earlyLabel:'平安夜半日市(13:00 ET)'};
+    return null;
+  }
+
+  /* 纽约美东时间（自动适配夏令时 EDT / 冬令时 EST + NYSE 节假日与提前收市日历）状态计算 */
   function stockMarketSession(nowMs){
     nowMs=nowMs||Date.now();
     try{
       const parts=new Intl.DateTimeFormat('en-US',{
-        timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false
+        timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false
       }).formatToParts(new Date(nowMs));
       const get=t=>(parts.find(p=>p.type===t)||{}).value||'';
+      const yr=parseInt(get('year'),10),mon=parseInt(get('month'),10),day=parseInt(get('day'),10);
       const wd=get('weekday');
       const hh=parseInt(get('hour'),10)%24,mm=parseInt(get('minute'),10);
       const mins=hh*60+mm;
@@ -312,9 +371,17 @@
         return {code:'weekend',cls:'warn',shortBadge:`🟣 美股周末休市 (${clock})`,badge:'🟣 美股周末休市 · 币安 24/7 合约独市定价',clock,
           tip:'底层美股现货周末停盘，币安合约连续交易；重点关注「标记基差%」偏离与周一美股盘前跳空收敛机会。'};
       }
-      if(mins>=570&&mins<960){
-        const left=960-mins;
-        return {code:'regular',cls:'ok',shortBadge:`🟢 美股盘中 (${clock})`,badge:`🟢 美股盘中交易 (${clock} · 距收盘 ${Math.floor(left/60)}h${left%60}m)`,clock,
+      const cal=(yr>0&&mon>0&&day>0)?usMarketCalendarStatus(yr,mon,day):null;
+      if(cal&&cal.holiday){
+        return {code:'holiday',cls:'warn',shortBadge:`🟣 美股节假日休市 (${cal.holiday} · ${clock})`,badge:`🟣 美股节假日休市 (${cal.holiday} · ${clock}) · 币安 24/7 合约独市定价`,clock,
+          tip:`今日为纽交所/纳斯达克法定休市日（${cal.holiday}），现货与美股期权停盘，注意合约流动性变薄与基差偏离。`};
+      }
+      const regClose=cal?.earlyCloseMins||960;
+      const afterClose=cal?.earlyCloseMins?(cal.earlyCloseMins+240):1200;
+      if(mins>=570&&mins<regClose){
+        const left=regClose-mins;
+        const earlyTag=cal?.earlyLabel?` · ${cal.earlyLabel}`:'';
+        return {code:'regular',cls:'ok',shortBadge:`🟢 美股盘中 (${clock}${cal?.earlyCloseMins?' · 13:00收':''})`,badge:`🟢 美股盘中交易 (${clock}${earlyTag} · 距收盘 ${Math.floor(left/60)}h${left%60}m)`,clock,
           tip:'纳斯达克/纽交所现货连续撮合中，套利做市活跃，合约标记基差通常最窄。'};
       }
       if(mins>=240&&mins<570){
@@ -322,8 +389,12 @@
         return {code:'pre',cls:'warn',shortBadge:`🟡 美股盘前 (${clock})`,badge:`🟡 美股盘前时段 (${clock} · 距开盘 ${Math.floor(left/60)}h${left%60}m)`,clock,
           tip:'盘前宏观数据与财报发布窗口，21:30/22:30(北京时间)开盘首 15m 波动率与成交量显著放大。'};
       }
-      if(mins>=960&&mins<1200){
-        const left=1200-mins;
+      if(mins>=regClose&&mins<afterClose){
+        const left=afterClose-mins;
+        if(cal?.earlyCloseMins){
+          return {code:'early_after',cls:'warn',shortBadge:`🟡 半日市盘后 (${clock} · 13:00已收市)`,badge:`🟡 美股半日市已提前收盘 (${clock} · ${cal.earlyLabel} · 盘后余 ${Math.floor(left/60)}h${left%60}m)`,clock,
+            tip:`今日为 ${cal.earlyLabel}，美股正股常规盘已于 13:00 ET 结束，当前处于低流动性盘后时段。`};
+        }
         return {code:'after',cls:'warn',shortBadge:`🟡 美股盘后 (${clock})`,badge:`🟡 美股盘后时段 (${clock} · 距夜盘 ${Math.floor(left/60)}h${left%60}m)`,clock,
           tip:'巨头财报常在盘后前 30 分钟发布，注意流动性变薄时的插针与 OI 突变。'};
       }
@@ -547,44 +618,63 @@
       `</tr>`;
     }).join('')||`<tr><td colspan="13" style="text-align:center;color:var(--dim);padding:20px">当前板块/预设下无匹配标的</td></tr>`;
 
-    /* 期权 GEX 微观结构看板 HTML */
+    /* 期权 GEX 微观结构看板 HTML（与表格行统一受 gexFreshOf 新鲜度及主交割日未过期双重门控） */
     let gexHtml='';
     if(GEX.list.length){
-      const curGx=gexOf(STOCK.gexSym)||GEX.list[0];
+      const nowRender=Date.now();
+      const firstFresh=GEX.list.find(x=>gexFreshOf(x.sym,6*3600000,nowRender));
+      const curGx=gexOf(STOCK.gexSym)||firstFresh||GEX.list[0];
       if(curGx)STOCK.gexSym=curGx.sym;
-      const gOpts=GEX.list.map(x=>`<option value="${esc(x.sym)}"${x.sym===curGx.sym?' selected':''}>${esc(x.sym.replace(/USDT$/,''))} · 净Γ ${x.netGex>=0?'+':''}${x.netGex}M (${esc(x.src)})</option>`).join('');
+      const freshCur=curGx?gexFreshOf(curGx.sym,6*3600000,nowRender):null;
+      const expEndMs=(curGx?.mainExp&&/^\d{4}-\d{2}-\d{2}$/.test(curGx.mainExp))?Date.parse(curGx.mainExp+'T21:00:00Z'):null;
+      const expPassed=expEndMs!=null&&nowRender>expEndMs;
+      const gexUsable=!!freshCur&&!expPassed;
+      const updUtc=(curGx?.updatedAt>0)?new Date(curGx.updatedAt).toISOString().slice(0,16).replace('T',' ')+' UTC':'时间未知';
+      const gOpts=GEX.list.map(x=>{
+        const xFresh=!!gexFreshOf(x.sym,6*3600000,nowRender);
+        const xExpEnd=(x?.mainExp&&/^\d{4}-\d{2}-\d{2}$/.test(x.mainExp))?Date.parse(x.mainExp+'T21:00:00Z'):null;
+        const xOk=xFresh&&!(xExpEnd!=null&&nowRender>xExpEnd);
+        return `<option value="${esc(x.sym)}"${x.sym===curGx.sym?' selected':''}>${esc(x.sym.replace(/USDT$/,''))} · ${xOk?`净Γ ${x.netGex>=0?'+':''}${x.netGex}M (${esc(x.src)})`:`[已过期归档] (${esc(x.src)})`}</option>`;
+      }).join('');
       const isPosG=curGx.netGex>=0;
       const hvlSide=(curGx.hvl&&curGx.spot)?(curGx.spot>=curGx.hvl?'HVL上方 · 正Γ控盘':'HVL下方 · 负Γ加速'):(isPosG?'正Γ控盘':'负Γ波动');
-      const expRows=(curGx.exps||[]).map(e=>`<tr>`+
+      const expRows=gexUsable?((curGx.exps||[]).map(e=>`<tr>`+
         `<td>${esc(e[0])}</td>`+
         `<td>${fC(e[1])}</td>`+
         `<td class="${e[4]>=1.2?'down':(e[4]<=0.7?'up':'')}">${e[4].toFixed(2)}</td>`+
         `<td><b>${e[5]!=null?fPrice(e[5]):'—'}</b></td>`+
         `<td class="up">${e[6]!=null?fPrice(e[6]):'—'}</td>`+
         `<td class="down">${e[7]!=null?fPrice(e[7]):'—'}</td>`+
-      `</tr>`).join('')||'<tr><td colspan="6" class="mut">暂无到期日明细</td></tr>';
+      `</tr>`).join('')||'<tr><td colspan="6" class="mut">暂无到期日明细</td></tr>')
+      :`<tr><td colspan="6" class="mut" style="text-align:center;padding:12px">期权快照已过时效（采集于 ${esc(updUtc)}${expPassed?` · 主交割日 ${esc(curGx.mainExp)} 已到期`:''}），已屏蔽过期交割明细</td></tr>`;
+
+      const kpiBody=gexUsable?(
+        `<div class="sk-gex-kpis">`+
+          `<div class="sk-gex-kpi"><span>期权锚定现价 (${esc(curGx.src)})</span><b style="color:var(--txt)">$${fPrice(curGx.spot)}</b><small>更新 ${esc(updUtc)} · P/C ${curGx.pcr}</small></div>`+
+          `<div class="sk-gex-kpi"><span>Call Wall 期权阻力墙</span><b class="up">$${fPrice(curGx.cw)}</b><small>基于当前有效未到期期权链</small></div>`+
+          `<div class="sk-gex-kpi"><span>Put Support 期权支撑墙</span><b class="down">$${fPrice(curGx.pw)}</b><small>基于当前有效未到期期权链</small></div>`+
+          `<div class="sk-gex-kpi"><span>HVL 零 Gamma 翻转点</span><b style="color:${isPosG?'#ffd666':'#fb7185'}">${curGx.hvl?'$'+fPrice(curGx.hvl):'—'} | ${isPosG?'正Γ':'负Γ'} ${curGx.netGex>=0?'+':''}${curGx.netGex}M</b><small>${hvlSide}</small></div>`+
+          `<div class="sk-gex-kpi"><span>25Δ 买卖区 & RR 偏度</span><b style="font-size:14px">${curGx.buy25?'买'+fPrice(curGx.buy25):'—'} / ${curGx.sell25?'卖'+fPrice(curGx.sell25):'—'}</b><small>25Δ RR: ${curGx.rr25!=null?(curGx.rr25>=0?'+':'')+curGx.rr25.toFixed(1)+'%':'—'}</small></div>`+
+          `<div class="sk-gex-kpi"><span>主力交割日 & Max Pain</span><b style="color:var(--blue)">${curGx.maxPain?'$'+fPrice(curGx.maxPain):'—'}</b><small>主交割 ${esc(curGx.mainExp||'近期汇总')}</small></div>`+
+        `</div>`
+      ):(
+        `<div class="banner on warn" style="margin:8px 0">⚠️ 期权快照已过期（采集于 <b>${esc(updUtc)}</b>${expPassed?`，且主力交割日 <b>${esc(curGx.mainExp)}</b> 已到期交割`:'，超过 6 小时新鲜度阈值'}）。为防旧锚定现价（历史 $${fPrice(curGx.spot)}）误导当前合约交易，已自动停用该标的 GEX 墙位与止盈/支撑参考；可切换至 BTC/ETH/SOL/XRP 点击右上「↻ 实时加密GEX」直连 Deribit 获取实时期权链。</div>`
+      );
       gexHtml=`<details class="card sk-gex-box" id="skGexFold" ${STOCK.gexOpen?'open':''}>`+
         `<summary class="sk-gex-sum">`+
-          `<span class="row" style="gap:8px;align-items:center">`+
+          `<span class="row" style="gap:8px;align-items:center;min-width:0">`+
             `<b>🎯 期权 GEX 墙 & HVL 零 Gamma 看板</b>`+
             `<select id="skGexSel" class="sk-gex-sel" onclick="event.stopPropagation()">${gOpts}</select>`+
             `<button type="button" class="btn mini" id="skGexGoBtn" onclick="event.stopPropagation()">📊 K线叠墙 ›</button>`+
           `</span>`+
           `<span class="row" style="gap:6px;align-items:center">`+
-            `<small class="mut">${curGx.src} · 覆盖 ${GEX.list.length} 标的</small>`+
+            `<small class="mut">${esc(curGx.src)} · ${esc(updUtc)}${gexUsable?' · 有效':' · 已过期'}</small>`+
             `<button type="button" class="btn mini" id="skGexLiveBtn" onclick="event.stopPropagation()" ${GEX.liveBusy?'disabled':''}>↻ 实时加密GEX</button>`+
           `</span>`+
         `</summary>`+
-        `<div class="sk-gex-kpis">`+
-          `<div class="sk-gex-kpi"><span>期权锚定现价 (${esc(curGx.src)})</span><b style="color:var(--txt)">$${fPrice(curGx.spot)}</b><small>总 Put/Call OI 比 ${curGx.pcr}</small></div>`+
-          `<div class="sk-gex-kpi"><span>真 GEX Call Wall 压力墙</span><b class="up">$${fPrice(curGx.cw)}</b><small>多单止盈参考 / 顶部正Γ压制</small></div>`+
-          `<div class="sk-gex-kpi"><span>真 GEX Put Support 支撑墙</span><b class="down">$${fPrice(curGx.pw)}</b><small>空单止盈参考 / 底部买盘承接</small></div>`+
-          `<div class="sk-gex-kpi"><span>HVL 零 Gamma 翻转点</span><b style="color:${isPosG?'#ffd666':'#fb7185'}">${curGx.hvl?'$'+fPrice(curGx.hvl):'—'} | ${isPosG?'正Γ':'负Γ'} ${curGx.netGex>=0?'+':''}${curGx.netGex}M</b><small>${hvlSide}</small></div>`+
-          `<div class="sk-gex-kpi"><span>25Δ 买卖区 & RR 偏度</span><b style="font-size:14px">${curGx.buy25?'买'+fPrice(curGx.buy25):'—'} / ${curGx.sell25?'卖'+fPrice(curGx.sell25):'—'}</b><small>25Δ RR: ${curGx.rr25!=null?(curGx.rr25>=0?'+':'')+curGx.rr25.toFixed(1)+'%':'—'} (${curGx.rr25!=null?(curGx.rr25>=0?'Call偏贵':'Put溢价'):'—'})</small></div>`+
-          `<div class="sk-gex-kpi"><span>主力交割日 & Max Pain</span><b style="color:var(--blue)">${curGx.maxPain?'$'+fPrice(curGx.maxPain):'—'}</b><small>主交割 ${esc(curGx.mainExp||'—')}</small></div>`+
-        `</div>`+
+        kpiBody+
         `<div class="sk-gex-grid">`+
-          `<div class="sk-gex-panel"><h4><span>各 Strike 多空 OI 分布 (绿=Call向上 / 红=Put向下)</span><small class="mut">竖线：现价 / PutWall / HVL / CallWall</small></h4><canvas id="skGexStrikeCv"></canvas></div>`+
+          `<div class="sk-gex-panel"><h4><span>各 Strike 多空 OI 分布 (绿=Call / 红=Put)</span><small class="mut">${gexUsable?'竖线：现价 / PutWall / HVL / CallWall':'快照过期不绘制历史墙位'}</small></h4><canvas id="skGexStrikeCv"></canvas></div>`+
           `<div class="sk-gex-panel"><h4><span>各到期日 OI / Max Pain / GEX 墙明细</span><small class="mut">定位主交割日</small></h4>`+
             `<div class="tblwrap"><table class="tbl" style="font-size:11.5px"><thead><tr><th>到期日</th><th>总OI</th><th>P/C比</th><th>MaxPain</th><th>CallWall</th><th>PutWall</th></tr></thead><tbody>${expRows}</tbody></table></div>`+
           `</div>`+
@@ -615,7 +705,7 @@
       `</tr></thead><tbody>${rowsHtml}</tbody></table></div>`+
       `<p class="muted hint" style="margin-top:6px">口径说明：合约行情来自 Binance TRADIFI_PERPETUAL；期权 GEX 墙 / HVL / Max Pain 来自 gex-snapshot（Yahoo 美股期权 + Deribit 加密期权，支持加密浏览器实时直连刷新）。点击表格中 GEX 墙价位可切换上方 Strike 分布图，点击标的名直达作战室看 K 线叠墙图。</p>`;
 
-    /* 绘制 Strike 多空 OI 柱状图 */
+    /* 绘制 Strike 多空 OI 柱状图（仅新鲜未过期时绘制行权价墙，过期时显式绘制归档停用提示） */
     if(GEX.list.length)drawGexStrikeChart(gexOf(STOCK.gexSym)||GEX.list[0]);
 
     /* 绑定事件 */
@@ -658,10 +748,21 @@
   }
 
   function drawGexStrikeChart(gx){
-    const cv=$('#skGexStrikeCv');if(!cv||!gx||!Array.isArray(gx.strikes)||!gx.strikes.length)return;
-    const W=cv.parentElement.clientWidth-20||380,H=220,dpr=window.devicePixelRatio||1;
+    const cv=$('#skGexStrikeCv');if(!cv||!gx)return;
+    const W=Math.max(200,(cv.parentElement?.clientWidth||340)-20),H=220,dpr=window.devicePixelRatio||1;
     cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);
     const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+    const nowDraw=Date.now();
+    const fresh=!!gexFreshOf(gx.sym,6*3600000,nowDraw);
+    const expEnd=(gx.mainExp&&/^\d{4}-\d{2}-\d{2}$/.test(gx.mainExp))?Date.parse(gx.mainExp+'T21:00:00Z'):null;
+    if(!fresh||(expEnd!=null&&nowDraw>expEnd)||!Array.isArray(gx.strikes)||!gx.strikes.length){
+      g.fillStyle='#94a3b8';g.font='12px -apple-system,sans-serif';g.textAlign='center';g.textBaseline='middle';
+      const upd=gx.updatedAt>0?new Date(gx.updatedAt).toISOString().slice(0,16).replace('T',' ')+' UTC':'时间未知';
+      g.fillText(`期权快照已过期 (${upd})`,W/2,H/2-10);
+      g.fillStyle='#64748b';g.font='11px -apple-system,sans-serif';
+      g.fillText('不绘制失效行权价墙 · 加密标的请点右上实时刷新',W/2,H/2+12);
+      return;
+    }
     const rows=gx.strikes;
     const padL=38,padR=10,padT=18,padB=22,pw=Math.max(40,W-padL-padR),ph=H-padT-padB;
     const midY=padT+ph*0.5;
@@ -701,6 +802,10 @@
 
   function stockInit(){
     stockLoad(false);
+    if(!STOCK.resizeBound&&typeof window!=='undefined'&&typeof window.addEventListener==='function'){
+      STOCK.resizeBound=true;
+      window.addEventListener('resize',()=>{if(STOCK.gexOpen&&GEX.list.length)drawGexStrikeChart(gexOf(STOCK.gexSym)||GEX.list[0])});
+    }
     if(!STOCK.timer){
       STOCK.timer=setInterval(()=>{
         if(typeof Layout!=='undefined'&&Layout.current==='stock'&&!document.hidden)stockLoad(true);

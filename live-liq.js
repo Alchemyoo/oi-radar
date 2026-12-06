@@ -41,8 +41,30 @@
     const retentionMs=opts.retentionMs||RETENTION_MS;
 
     let events=[],seq=0,sock=null,on=false,userPaused=false,connected=false;
-    let startedAt=0,lastEventAt=0,msgCount=0,retry=0,retryTimer=null,flushTimer=null,lastErr='';
+    let startedAt=0,connSince=null,connSpans=[],lastEventAt=0,msgCount=0,retry=0,retryTimer=null,flushTimer=null,lastErr='';
     const subs=new Set();
+
+    function closeActiveSpan(at){
+      if(connSince!=null){
+        const endT=fin(at)?at:nowFn();
+        if(endT>connSince)connSpans.push({from:connSince,to:endT});
+        connSince=null;
+      }
+    }
+
+    function computeCoverage(winStart,winEnd){
+      if(!(winEnd>winStart))return {coveredMs:0,gaps:0};
+      let covered=0,gaps=0;
+      for(const sp of connSpans){
+        if(sp.to<=winStart||sp.from>=winEnd)continue;
+        covered+=Math.max(0,Math.min(sp.to,winEnd)-Math.max(sp.from,winStart));
+        if(sp.to>winStart&&sp.to<winEnd)gaps++;
+      }
+      if(connected&&connSince!=null&&connSince<winEnd){
+        covered+=Math.max(0,winEnd-Math.max(connSince,winStart));
+      }
+      return {coveredMs:Math.min(winEnd-winStart,covered),gaps};
+    }
 
     function notify(immediate){
       if(!subs.size)return;
@@ -66,24 +88,31 @@
         if(k>0)events=events.slice(k);
       }
       if(events.length>maxEvents)events=events.slice(events.length-maxEvents);
+      const spanCut=now-Math.max(retentionMs*2,7200000);
+      if(connSpans.length&&connSpans[0].to<spanCut){
+        connSpans=connSpans.filter(s=>s.to>=spanCut);
+      }
     }
 
     function ingest(payload,receivedAt){
       const now=fin(receivedAt)?receivedAt:nowFn();
       const list=Array.isArray(payload)?payload:[payload];
-      let added=0;
+      let added=0,needsSort=false;
+      let prevMaxTs=events.length?events[events.length-1].ts:-Infinity;
       for(const item of list){
         const ev=parseOne(item,now);
         if(!ev)continue;
         ev.id=++seq;
+        if(ev.ts<prevMaxTs)needsSort=true;
+        else prevMaxTs=ev.ts;
         events.push(ev);
         if(ev.ts>lastEventAt)lastEventAt=ev.ts;
         added++;
       }
       if(added){
         msgCount+=added;
-        /* 保持按时间非降序，便于窗口二分/线性裁剪 */
-        if(events.length>=2&&events[events.length-1].ts<events[events.length-2].ts){
+        /* 对任意乱序批量帧执行全量稳定排序，杜绝中间夹杂旧时间戳导致窗口倒序扫描提前截断 */
+        if(needsSort){
           events.sort((a,b)=>a.ts-b.ts||a.id-b.id);
         }
         prune(now);
@@ -94,14 +123,20 @@
 
     function connect(){
       if(!on||!WS)return;
-      if(sock){try{sock.close()}catch(e){}sock=null}
+      if(sock){
+        const old=sock;sock=null;
+        if(connected){connected=false;closeActiveSpan(nowFn())}
+        try{old.close()}catch(e){}
+      }
       try{
         const ws=new WS(url);
         sock=ws;
         ws.onopen=()=>{
           if(sock!==ws)return;
+          const t=nowFn();
           connected=true;retry=0;lastErr='';
-          if(!startedAt)startedAt=nowFn();
+          if(!startedAt)startedAt=t;
+          if(connSince==null)connSince=t;
           notify(true);
         };
         ws.onmessage=e=>{
@@ -109,8 +144,11 @@
           try{ingest(typeof e.data==='string'?JSON.parse(e.data):e.data,nowFn())}catch(err){}
         };
         ws.onclose=()=>{
-          if(sock===ws)sock=null;
+          /* 严格比对当前活动连接实例，防止已替换旧 socket 的延迟 onclose 篡改新连接状态 */
+          if(sock!==ws)return;
+          sock=null;
           connected=false;
+          closeActiveSpan(nowFn());
           notify(true);
           if(on&&retry<6&&!(typeof document!=='undefined'&&document.hidden)){
             retry++;
@@ -118,9 +156,9 @@
             retryTimer=setTimeout(connect,Math.min(15000,1000*Math.pow(1.8,retry-1)));
           }
         };
-        ws.onerror=()=>{lastErr='连接中断';try{ws.close()}catch(e){}};
+        ws.onerror=()=>{if(sock!==ws)return;lastErr='连接中断';try{ws.close()}catch(e){}};
       }catch(e){
-        connected=false;lastErr=String(e&&e.message||e);notify(true);
+        connected=false;closeActiveSpan(nowFn());lastErr=String(e&&e.message||e);notify(true);
       }
     }
 
@@ -128,7 +166,7 @@
       if(fromUser)userPaused=false;
       if(on&&sock)return;
       on=true;
-      if(!startedAt)startedAt=nowFn();
+      /* startedAt 与监听覆盖区间仅在 ws.onopen 真实建连后起算，未连通前覆盖时长恒为 0 */
       clearTimeout(retryTimer);retryTimer=null;
       connect();
       notify(true);
@@ -136,10 +174,12 @@
 
     function stop(fromUser){
       if(fromUser)userPaused=true;
-      on=false;connected=false;
+      on=false;
+      if(connected){connected=false;closeActiveSpan(nowFn())}
+      else closeActiveSpan(nowFn());
       clearTimeout(retryTimer);retryTimer=null;
       if(flushTimer){clearTimeout(flushTimer);flushTimer=null}
-      if(sock){try{sock.close()}catch(e){}sock=null}
+      if(sock){const old=sock;sock=null;try{old.close()}catch(e){}}
       notify(true);
     }
 
@@ -170,9 +210,10 @@
         if(!largest||ev.usd>largest.usd)largest=ev;
       }
       const totalUsd=longUsd+shortUsd;
-      const coveredMs=startedAt>0?Math.max(0,Math.min(w,now-startedAt)):0;
+      const {coveredMs,gaps}=computeCoverage(cutoff,now);
+      const coveragePct=w>0?Math.min(100,coveredMs/w*100):0;
       return {
-        on,connected,userPaused,startedAt,lastEventAt,coveredMs,windowMs:w,
+        on,connected,userPaused,startedAt,lastEventAt,coveredMs,coveragePct,gaps,windowMs:w,
         count,totalUsd,longUsd,shortUsd,
         longPct:totalUsd>0?(longUsd/totalUsd*100):null,
         largest,err:lastErr
@@ -200,10 +241,14 @@
 
     function tape(q){
       q=q||{};
+      const now=fin(q.now)?q.now:nowFn();
+      prune(now);
       const lim=Math.max(1,Number(q.limit)||20),minUsd=Math.max(0,Number(q.minUsd)||0),sym=q.sym||'';
+      const winCut=fin(q.winMs)&&q.winMs>0?(now-q.winMs):-Infinity;
       const out=[];
       for(let i=events.length-1;i>=0&&out.length<lim;i--){
         const ev=events[i];
+        if(ev.ts<winCut)break;
         if(ev.usd<minUsd||!matchSym(ev,sym))continue;
         out.push(ev);
       }
@@ -212,6 +257,7 @@
 
     /* 将实时强平聚合到 K 线柱时间轴（供 Lightweight Charts 叠加爆仓气泡标记） */
     function barMarkers(sym,tfMs,bars,minUsd){
+      prune(nowFn());
       if(!sym||!Array.isArray(bars)||!bars.length||!(tfMs>0))return [];
       const thr=fin(minUsd)?minUsd:10000;
       const firstT=bars[0].t,lastEnd=bars[bars.length-1].t+tfMs;
@@ -248,8 +294,14 @@
 
     if(typeof document!=='undefined'&&typeof document.addEventListener==='function'&&!opts.noVisibilityHook){
       document.addEventListener('visibilitychange',()=>{
-        if(document.hidden){if(sock){try{sock.close()}catch(e){}sock=null;connected=false}}
-        else if(on&&!sock){retry=0;connect()}
+        if(document.hidden){
+          if(sock){
+            const old=sock;sock=null;connected=false;
+            closeActiveSpan(nowFn());
+            try{old.close()}catch(e){}
+            notify(true);
+          }
+        }else if(on&&!sock){retry=0;connect()}
       });
     }
 

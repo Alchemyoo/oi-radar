@@ -113,18 +113,21 @@ test('decision 影子账本：新单自动注入 maxHoldMs，time_exit 纳入统
   });
   vm.runInContext(src.replace('  root.DECIDE=DECIDE;','  root.__t={trackPlanInLedger,ledgerSummary,decideRender};\n  root.DECIDE=DECIDE;'),c);
 
-  /* 1. 放入一笔带 auditError 的历史卡死单 + 一笔旧口径单，验证不会阻塞新单自动入账 */
+  /* 1. 瞬时报错 (如 HTTP 429) 的活跃 v1 持仓仍必须占住同币与同宏观桶风险槽位，杜绝重复开仓；仅显式 quarantined 后释放 */
   c.DECIDE.style='swing';
   c.DECIDE.ledger=[
-    {id:'stuck1',sym:'BTCUSDT',macroBucket:'CRYPTO_BETA',side:'long',status:'open',replayVersion:1,auditError:'历史K线缺口',openedAt:Date.now()-3600000},
+    {id:'transient429',sym:'BTCUSDT',macroBucket:'CRYPTO_BETA',side:'long',status:'open',replayVersion:1,auditError:'HTTP 429',openedAt:Date.now()-3600000},
     {id:'legacy1',sym:'ETHUSDT',macroBucket:'CRYPTO_BETA',side:'long',status:'open',openedAt:Date.now()-86400000}
   ];
-  const ok=c.__t.trackPlanInLedger({
+  const samplePlan={
     sym:'BTCUSDT',base:'BTC',name:'Bitcoin',isStock:false,macroBucket:'CRYPTO_BETA',
     side:'long',execMode:'market',tier:'S',tag:'顺势回踩',entry:90000,sl:88000,tp1:91600,tp2:94200,
     close:90000,stopPct:0.0222,costPct:0.10,riskScale:1
-  },true);
-  a.equal(ok,true,'异常单与旧口径单不得阻塞同币或同宏观桶的新前向记录');
+  };
+  a.equal(c.__t.trackPlanInLedger(samplePlan,true),false,'HTTP 429 瞬时报错期间不得释放风险槽位导致重复建仓');
+  c.DECIDE.ledger[0].status='quarantined';
+  const ok=c.__t.trackPlanInLedger(samplePlan,true);
+  a.equal(ok,true,'显式手动隔离 (quarantined) 不可恢复异常单与旧口径单后，正常释放新前向记录槽位');
   a.equal(c.DECIDE.ledger[0].maxHoldMs,48*3600000,'波段单自动注入 48h 时间止损');
 
   /* 2. 经 LedgerAudit 跑完 48h 横盘后自动转为 time_exit 并计入已核验笔数 */
