@@ -139,7 +139,7 @@ input[type=number]{text-align:right}
 #stTime{overflow-wrap:anywhere;max-width:100%}
 #toast.on{opacity:1;transform:translateX(-50%)}
 </style>
-<link rel="stylesheet" href="layout.css?v=20261115-cg107">
+<link rel="stylesheet" href="layout.css?v=20261115-cg108">
 </head>
 <body>
 <header id="hdr">
@@ -440,8 +440,9 @@ input[type=number]{text-align:right}
 <script src="whale.js?v=20261206-integrity1-opt1"></script>
 <script src="stock.js?v=20261206-integrity1-opt1"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
-<script src="cg.js?v=20261115-cg25-opt1"></script>
-<script src="smc.js?v=20261206-state1-opt1"></script>
+<script src="cg.js?v=20261115-cg26"></script>
+<script src="smc.js?v=20261206-v1chart"></script>
+<script src="tac-chart.js?v=20261206-v1chart"></script>
 <script src="market-state.js?v=20261206-state1"></script>
 <script src="market-state-ui.js?v=20261206-state1"></script>
 <script src="ledger-replay.js?v=20261206-integrity1"></script>
@@ -1400,6 +1401,16 @@ function rtShowCard(){
 /* ================= OI×价格双轴图 ================= */
 function dtChartRender(){
   const cv=$('#dtChart');if(!cv)return;
+  /* V1：交互式双轴图（左轴 OI 柱 / 右轴价格线）。数据必须按时间升序：S.dt.day 本身已升序，
+     原 canvas 版对日线做了 reverse()，导致日线图横轴新旧颠倒，这里一并修正。 */
+  if(typeof TacChart!=='undefined'){
+    const res=S.dt2.chartRes,mode=S.dt2.chartMode;
+    const data=res==='day'?(S.dt.day||[]):((S.dt.rows||[]).slice(-576));
+    const oiKey=res==='day'?(mode==='oiCoin'?'oiC':'close'):(mode==='oiCoin'?'oi':'oiv');
+    const ok=TacChart.renderOi({data,res,oiKey,key:`${S.dt.dataSym||S.dt.sym}|${res}|${mode}|${data.length}`,
+      priceOf:d=>res==='day'?d.px:(d.oi>0?d.oiv/d.oi:null),fmtOi:fC,fmtPx:fPrice},dtChartRender);
+    if(ok)return;
+  }
   const ctx=cv.getContext('2d');
   const dpr=window.devicePixelRatio||1;
   const W=cv.clientWidth,H=cv.clientHeight;
@@ -1409,7 +1420,7 @@ function dtChartRender(){
   ctx.clearRect(0,0,W,H);
   const res=S.dt2.chartRes,mode=S.dt2.chartMode;
   let data=[];
-  if(res==='day'&&S.dt.day)data=[...S.dt.day].reverse();
+  if(res==='day'&&S.dt.day)data=[...S.dt.day];
   else if(res==='min'&&S.dt.rows)data=S.dt.rows.slice(-576);   /* 最近48h */
   if(data.length<2){ctx.fillStyle='#5c6579';ctx.font='12px -apple-system';ctx.textAlign='center';ctx.fillText('无数据',W/2,H/2);return}
   const oik=res==='day'?(mode==='oiCoin'?'oiC':'close'):(mode==='oiCoin'?'oi':'oiv');
@@ -2009,7 +2020,28 @@ async function dtTacticalLoad(sym,tf){
   }
 }
 
+/* 交互式图表（tac-chart.js）所需的叠加状态；与下方 canvas 兼底版同一数据源与口径 */
+function dtTacticalState(){
+  const T=S.tac;
+  const smcHit=(typeof SmcState!=='undefined')?(SmcState.SMCUI.cache.get(T.sym+'|'+T.tf)||SmcState.SMCUI.cache.get(T.sym+'|15m')):null;
+  const gx=(typeof GexState!=='undefined'&&typeof GexState.freshOf==='function')?GexState.freshOf(T.sym):null;
+  const gxReady=!!(typeof GexState!=='undefined'&&GexState.raw?.list?.length);
+  const gexBtn=$('#dtTacLayers [data-ly="gex"]');
+  if(gexBtn){
+    gexBtn.textContent=(gxReady&&!gx)?'GEX墙(无链)':'GEX墙';
+    gexBtn.style.opacity=(gxReady&&!gx)?'.68':'';
+    gexBtn.title=(gxReady&&!gx)?'该标的无公开上市期权链（未上市Pre-IPO或暂无期权市场）':'期权 GEX 墙与 HVL 零 Gamma 线（美股正股/ETF + BTC/ETH/SOL/XRP）';
+  }
+  const hasRisk=typeof SmcState!=='undefined';
+  return {sym:T.sym,tf:T.tf,bars:T.bars,loading:T.loading,err:T.err,layers:T.layers,rs:T.rs,smcRes:smcHit?.res||null,gx,gxReady,
+    isPreIpo:typeof stockMetaOf==='function'&&stockMetaOf(T.sym)?.s==='preipo',
+    wh:typeof whaleGetCoinSummary==='function'?whaleGetCoinSummary(T.sym):null,
+    rk:hasRisk?SmcState.riskCalc():null,riskSym:hasRisk?SmcState.RISK.sym:null,tp2:hasRisk?parseFloat(SmcState.RISK.tp2)||0:0,fmtPx:fPrice};
+}
+
 function dtTacticalDraw(){
+  /* V1：优先使用 TradingView Lightweight Charts（可缩放/拖动/十字光标）；库未就绪或加载失败时走下方 canvas 兼底 */
+  if(typeof TacChart!=='undefined'&&TacChart.renderTactical(dtTacticalState(),dtTacticalDraw))return;
   const cv=$('#dtTacCanvas');if(!cv)return;
   const wrap=cv.parentElement;
   const W=wrap.clientWidth||340,H=Math.max(290,wrap.clientHeight||290);
@@ -2218,11 +2250,13 @@ function dtTacticalDraw(){
       g.textAlign='center';g.fillText(fl?'多':'空',x,dy);
     }
   });
-  /* 滚动 VWAP 曲线（近 24 根成交量加权均价） */
+  /* 滚动 VWAP 曲线（统一使用 SmcCore.rollingVwap：15m=96 根 / 1h=24 根 / 4h=12 根） */
   if(T.layers.vwap&&bars.length>=10){
     const winN=T.tf==='15m'?96:(T.tf==='1h'?24:12);
+    const vw=(typeof SmcCore!=='undefined'&&SmcCore.rollingVwap)?SmcCore.rollingVwap(bars,winN):null;
     drawSeries(i=>{
       if(i<4)return 0;
+      if(vw)return vw[i]||0;
       const s0=Math.max(0,i-winN+1);
       let pv=0,vv=0;
       for(let j=s0;j<=i;j++){const typ=(bars[j].h+bars[j].l+bars[j].c)/3;pv+=typ*bars[j].v;vv+=bars[j].v}

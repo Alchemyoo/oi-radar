@@ -431,6 +431,18 @@ function cgChartDraw(){
   const msg=document.getElementById('cgKlineMsg');
   const note=document.getElementById('cgKlineNote');
   const wrap=cv.parentElement;
+  /* V1：交互式现货 K 线（缩放/拖动/十字光标）；库未就绪或无数据时走下方 canvas 兜底 */
+  if(typeof TacChart!=='undefined'){
+    const st0=CG.kline||{},rows0=st0.rows||[],last0=rows0.length?rows0[rows0.length-1].c:0;
+    const levels=CG.layers.lv?(((CG.levels||{})[CG.sym]||{}).rows||[]).filter(x=>x[3]!=null&&x[0]!=='current_price')
+      .map(x=>({price:+x[3],title:cgPx(+x[3]),color:x[0]==='option_max_pain'?'#a78bfa':(+x[3]>=last0?'#f6465d':'#2ebd85')})):[];
+    if(TacChart.renderCg({rows:rows0,ma:!!CG.layers.ma,levels,key:st0.key||'',fmtPx:cgPx},cgChartDraw)){
+      if(msg)msg.style.display='none';
+      const shown=levels.filter(l=>last0&&Math.abs(l.price-last0)/last0<=0.12).length;
+      if(note)note.textContent='Binance Vision 现货 K 线 · '+rows0.length+' 根 '+CG.tf+(shown?(' · 叠加 '+shown+' 条价位线'):'')+' · 可缩放拖动';
+      return;
+    }
+  }
   const w=wrap.clientWidth||330,h=wrap.clientHeight||300;
   const dpr=window.devicePixelRatio||1;
   cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);
@@ -484,13 +496,14 @@ function cgChartDraw(){
     const yo=y(k.o),yc=y(k.c),top=Math.min(yo,yc),bh=Math.max(1,Math.abs(yc-yo));
     g.fillRect(x-bw/2,top,bw,bh);
   });
-  /* MA20 */
+  /* MA20（统一使用 SmcCore.sma，预热期为 null） */
   if(CG.layers.ma&&rows.length>21){
+    const ma20=(typeof SmcCore!=='undefined'&&SmcCore.sma)?SmcCore.sma(rows.map(k=>k.c),20):rows.map((k,i)=>{if(i<19)return null;let s=0;for(let j=i-19;j<=i;j++)s+=rows[j].c;return s/20});
     g.strokeStyle='#f0b90b';g.lineWidth=1.2;g.beginPath();
     let started=false;
     for(let i=19;i<rows.length;i++){
-      let s=0;for(let j=i-19;j<=i;j++)s+=rows[j].c;
-      const ma=s/20,x=padL+cw*(i+0.5),yy=y(ma);
+      const ma=ma20[i];if(ma==null)continue;
+      const x=padL+cw*(i+0.5),yy=y(ma);
       if(!started){g.moveTo(x,yy);started=true}else g.lineTo(x,yy);
     }
     g.stroke();

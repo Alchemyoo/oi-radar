@@ -123,6 +123,29 @@ const SmcCore=(function(){
   }
 
   /* 公共指标算子（供 calcRegimeSwitch 与 decision.js 共用，消除重复实现） */
+  /* 简单移动平均：预热期（不足 n 根）为 null，不以 0 补齐 */
+  function calcSma(vals,n){
+    const len=Array.isArray(vals)?vals.length:0,out=new Array(len).fill(null);
+    if(!(n>0))return out;
+    let s=0;
+    for(let i=0;i<len;i++){
+      s+=vals[i];if(i>=n)s-=vals[i-n];
+      if(i>=n-1)out[i]=s/n;
+    }
+    return out;
+  }
+  /* 滚动 VWAP：近 win 根典型价 (H+L+C)/3 按成交量加权；前 minBars 根与零成交量窗口为 null */
+  function calcRollingVwap(bars,win,minBars=4){
+    const len=Array.isArray(bars)?bars.length:0,out=new Array(len).fill(null);
+    let pv=0,vv=0;
+    for(let i=0;i<len;i++){
+      const b=bars[i],v=b.v>0?b.v:0;
+      pv+=(b.h+b.l+b.c)/3*v;vv+=v;
+      if(i>=win){const o=bars[i-win],ov=o.v>0?o.v:0;pv-=(o.h+o.l+o.c)/3*ov;vv-=ov}
+      if(i>=minBars&&vv>0)out[i]=pv/vv;
+    }
+    return out;
+  }
   function calcEma(vals,span){
     const n=vals.length,out=new Array(n).fill(0);
     if(!n)return out;
@@ -278,7 +301,9 @@ const SmcCore=(function(){
       chanStopNow:chanDir[last]===1?chanLo[last]:chanHi[last]
     };
   }
-  return {analyze,calcRegimeSwitch,ema:calcEma,wilderAtr:calcWilderAtr,rsi:calcRsi,adx:calcAdx};
+  return {analyze,calcRegimeSwitch,ema:calcEma,wilderAtr:calcWilderAtr,rsi:calcRsi,adx:calcAdx,
+    /* V1 统一指标库：图表/清算页/作战室共用，口径显式命名（smaAtr=SMC 结构用简单均值 ATR，wilderAtr=RegimeSwitch/决策用 Wilder ATR） */
+    smaAtr:atr,sma:calcSma,rollingVwap:calcRollingVwap};
 })();
 
 /* ---------- 详情页面板 + 以损定量风控速算 ---------- */
