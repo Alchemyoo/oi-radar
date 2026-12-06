@@ -272,6 +272,142 @@ def cg_api(path, params=None, host='fapi', timeout=20):
 LEVEL_KEEP = ('type', 'market', 'exchange', 'price', 'distancePercent', 'amountUsd', 'label')
 
 
+def _cluster_book_walls(levels_raw, mid, is_ask, band_pct, min_dist_pct, min_sep_pct, top_n=2):
+    buckets = {}
+    step = mid * band_pct
+    if step <= 0:
+        return []
+    for item in levels_raw or []:
+        try:
+            px, qty = float(item[0]), float(item[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if px <= 0 or qty <= 0:
+            continue
+        dist = (px - mid) / mid
+        if is_ask and (dist < min_dist_pct or dist > 0.12):
+            continue
+        if (not is_ask) and (dist > -min_dist_pct or dist < -0.12):
+            continue
+        bi = round(px / step)
+        b = buckets.get(bi)
+        usd = px * qty
+        if not b:
+            buckets[bi] = [usd, px * usd]
+        else:
+            b[0] += usd
+            b[1] += px * usd
+    ranked = sorted(buckets.values(), key=lambda x: -x[0])
+    picked = []
+    for tot_usd, w_px in ranked:
+        avg_px = w_px / tot_usd
+        if any(abs(avg_px - p[0]) / mid < min_sep_pct for p in picked):
+            continue
+        picked.append((round(avg_px, 6 if avg_px < 1 else 2), round(tot_usd, 0)))
+        if len(picked) >= top_n:
+            break
+    return picked
+
+
+def fetch_public_levels(sym):
+    """当 Coinglass 加密接口轮换 v=55/66/77 常量时，从公开权威盘口/期权/巨鲸源构建同构关键价位。"""
+    import urllib.request
+    def ujson(u, timeout=12):
+        req = urllib.request.Request(u, headers={'User-Agent': UA, 'Accept': 'application/json'})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode('utf8'))
+
+    rows = []
+    ref_px = None
+    cands = [f'{sym}USDT'] + ([f'1000{sym}USDT'] if not sym.startswith('1000') else [])
+
+    # 1. Binance 现货 5000 档深度大单墙
+    for cs in cands:
+        try:
+            sp = ujson(f'https://data-api.binance.vision/api/v3/depth?symbol={cs}&limit=5000', timeout=15)
+            bids, asks = sp.get('bids') or [], sp.get('asks') or []
+            if bids and asks:
+                mid = (float(bids[0][0]) + float(asks[0][0])) / 2.0
+                ref_px = mid
+                if cs.startswith('1000') and not sym.startswith('1000'):
+                    mid /= 1000.0
+                    ref_px = mid
+                    bids = [[float(p) / 1000.0, float(q) * 1000.0] for p, q in bids]
+                    asks = [[float(p) / 1000.0, float(q) * 1000.0] for p, q in asks]
+                for px, usd in _cluster_book_walls(asks, mid, True, 0.0035, 0.0025, 0.004, 2):
+                    rows.append(['spot_sell_wall', 'spot', 'Binance 现货', px, rnd((px / mid - 1) * 100, 3), usd, '现货盘口大额卖墙'])
+                for px, usd in _cluster_book_walls(bids, mid, False, 0.0035, 0.0025, 0.004, 2):
+                    rows.append(['spot_buy_wall', 'spot', 'Binance 现货', px, rnd((px / mid - 1) * 100, 3), usd, '现货盘口大额买墙'])
+                break
+        except Exception:
+            pass
+
+    # 2. Binance USDⓈ-M 永续 1000 档近端盘口墙
+    for cs in cands:
+        try:
+            fu = ujson(f'https://www.binance.com/fapi/v1/depth?symbol={cs}&limit=1000', timeout=12)
+            bids, asks = fu.get('bids') or [], fu.get('asks') or []
+            if bids and asks:
+                mid = (float(bids[0][0]) + float(asks[0][0])) / 2.0
+                if cs.startswith('1000') and not sym.startswith('1000'):
+                    mid /= 1000.0
+                    bids = [[float(p) / 1000.0, float(q) * 1000.0] for p, q in bids]
+                    asks = [[float(p) / 1000.0, float(q) * 1000.0] for p, q in asks]
+                if not ref_px:
+                    ref_px = mid
+                for px, usd in _cluster_book_walls(asks, mid, True, 0.0012, 0.0008, 0.0018, 1):
+                    rows.append(['futures_sell_wall', 'futures', 'Binance 永续', px, rnd((px / ref_px - 1) * 100, 3), usd, '永续近端卖单墙'])
+                for px, usd in _cluster_book_walls(bids, mid, False, 0.0012, 0.0008, 0.0018, 1):
+                    rows.append(['futures_buy_wall', 'futures', 'Binance 永续', px, rnd((px / ref_px - 1) * 100, 3), usd, '永续近端买单墙'])
+                break
+        except Exception:
+            pass
+
+    # 3. Hyperliquid 巨鲸真实强平密集簇（读取本地 hl-whale-cache.json）
+    wh_file = ROOT / 'hl-whale-cache.json'
+    if wh_file.exists() and ref_px:
+        try:
+            wh = json.loads(wh_file.read_text(encoding='utf8'))
+            coin_obj = next((c for c in (wh.get('coins') or []) if str(c.get('coin') or '').upper().replace('-USD', '') == sym), None)
+            if coin_obj:
+                hs = [h for h in (coin_obj.get('holders') or []) if (h.get('lq') or 0) > 0 and (h.get('v') or 0) > 0]
+                for side_code, ltype, lbl in (('S', 'liquidation_short', 'HL 巨鲸空单强平簇'), ('L', 'liquidation_long', 'HL 巨鲸多单强平簇')):
+                    sub = [h for h in hs if h.get('s') == side_code and abs(h['lq'] - ref_px) / ref_px <= 0.12 and (h['lq'] > ref_px if side_code == 'S' else h['lq'] < ref_px)]
+                    if sub:
+                        step = ref_px * 0.006
+                        bmap = {}
+                        for h in sub:
+                            bi = round(h['lq'] / step)
+                            b = bmap.setdefault(bi, [0.0, 0.0])
+                            b[0] += float(h['v'])
+                            b[1] += float(h['lq']) * float(h['v'])
+                        best = max(bmap.values(), key=lambda x: x[0])
+                        lpx = round(best[1] / best[0], 6 if ref_px < 1 else 2)
+                        rows.append([ltype, 'futures', 'Hyperliquid', lpx, rnd((lpx / ref_px - 1) * 100, 3), round(best[0], 0), lbl])
+        except Exception:
+            pass
+
+    # 4. Deribit / GEX 期权墙（读取本地 gex-snapshot.json）
+    gx_file = ROOT / 'gex-snapshot.json'
+    if gx_file.exists() and ref_px:
+        try:
+            gx = json.loads(gx_file.read_text(encoding='utf8'))
+            g_item = next((x for x in (gx.get('symbols') or gx.get('list') or []) if x.get('sym') == f'{sym}USDT'), None)
+            if g_item:
+                oi_est = abs(float(g_item.get('netGex') or 1.0)) * 1e6
+                for key, lbl in (('cw', '期权 CallWall 压力墙'), ('pw', '期权 PutWall 支撑墙'), ('hvl', '期权 HVL 零Gamma线')):
+                    val = rnd(g_item.get(key), 4)
+                    if val and val > 0 and abs(val - ref_px) / ref_px <= 0.15:
+                        rows.append(['option_max_pain', 'options', 'Deribit 期权', val, rnd((val / ref_px - 1) * 100, 3), round(max(500_000, oi_est), 0), lbl])
+        except Exception:
+            pass
+
+    if not rows or not ref_px:
+        raise RuntimeError(f'{sym} 公开多源关键价位均不可用')
+    rows.sort(key=lambda r: -(r[3] or 0))
+    return {'t': int(time.time() * 1000), 'px': round(ref_px, 6 if ref_px < 1 else 2), 'st': 'public-depth-whale-gex', 'rows': rows}
+
+
 def fetch_levels(sym, limit=12):
     """Key price levels: order-book walls / liquidation clusters / option max pain."""
     d = cg_api('/api/coin/overview/key-levels', {'symbol': sym, 'range': '24h', 'limit': str(limit)})
@@ -326,7 +462,27 @@ def main():
     ap.add_argument('--limit', type=int, default=0, help='调试：只取前 N 个')
     ap.add_argument('--levels', default='BTC,ETH,SOL,BNB,XRP,DOGE,LINK,AVAX',
                     help='额外抓关键价位的币种，逗号分隔（空字符串关闭）')
+    ap.add_argument('--levels-only', action='store_true',
+                    help='仅刷新现有 cg-snapshot.json 中的 levels 字段')
     args = ap.parse_args()
+
+    if args.levels_only:
+        p = Path(args.out)
+        if not p.exists():
+            raise RuntimeError('cg-snapshot.json 不存在')
+        existing = json.loads(p.read_text(encoding='utf8'))
+        lv = {}
+        for sym in [x.strip().upper() for x in (args.levels or '').split(',') if x.strip()]:
+            try:
+                lv[sym] = fetch_levels(sym)
+                log('levels(cg)', sym, len(lv[sym]['rows']), '行')
+            except Exception:
+                lv[sym] = fetch_public_levels(sym)
+                log('levels(public)', sym, len(lv[sym]['rows']), '行')
+        existing['levels'] = lv
+        p.write_text(json.dumps(existing, ensure_ascii=False, separators=(',', ':')), encoding='utf8')
+        log('仅更新 levels 完成，共', len(lv), '币')
+        return 0
 
     bid = load_build_id()
     log('buildId', bid)
@@ -388,7 +544,11 @@ def main():
             levels[sym] = fetch_levels(sym)
             log('levels', sym, len(levels[sym]['rows']), '行')
         except Exception as e:  # noqa: BLE001
-            log('levels 失败', sym, e)
+            try:
+                levels[sym] = fetch_public_levels(sym)
+                log('levels(公开盘口/期权/巨鲸兜底)', sym, len(levels[sym]['rows']), '行')
+            except Exception as e2:  # noqa: BLE001
+                log('levels 失败', sym, e, '/', e2)
 
     out = {
         'generatedAt': int(time.time() * 1000),

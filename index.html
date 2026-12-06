@@ -441,14 +441,14 @@ input[type=number]{text-align:right}
 <script src="stock.js?v=20261206-integrity1-opt1"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
 <script src="live-liq.js?v=20261206-v2rt"></script>
-<script src="cg.js?v=20261115-cg27"></script>
+<script src="cg.js?v=20261115-cg29"></script>
 <script src="smc.js?v=20261206-v3cred"></script>
 <script src="tac-chart.js?v=20261206-v2rt"></script>
 <script src="market-state.js?v=20261206-state1"></script>
 <script src="market-state-ui.js?v=20261206-v3cred"></script>
 <script src="ledger-replay.js?v=20261206-v3cred"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
-<script src="decision.js?v=20261206-v3cred"></script>
+<script src="decision.js?v=20261206-v3cred2"></script>
 <script src="validation-view.js?v=20261206-v4off"></script>
 <script>
 'use strict';
@@ -2412,7 +2412,7 @@ async function resScreenerLoad(force=false){
       (typeof CG!=='undefined'&&CG.rows)?Promise.resolve({coins:CG.rows}):fetch('cg-snapshot.json').then(r=>r.ok?r.json():null).catch(()=>null),
       jget(API+'/fapi/v1/premiumIndex',20000).catch(()=>[])
     ]);
-    if(cgRes&&Array.isArray(cgRes.coins)&&typeof CG!=='undefined'&&!CG.rows)CG.rows=cgRes.coins;
+    if(cgRes&&Array.isArray(cgRes.coins)&&typeof CG!=='undefined'&&!CG.rows){CG.rows=cgRes.coins;if(cgRes.generatedAt)CG.snapT=cgRes.generatedAt;if(cgRes.levels&&Object.keys(cgRes.levels).length)CG.levels=cgRes.levels}
     const cgMap=new Map();
     for(const c of (cgRes?.coins||[])){
       const k=String(c.bs||c.s||'').toUpperCase();

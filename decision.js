@@ -504,7 +504,7 @@
     ]);
     const cgTime=Number(cgRes?.generatedAt),sourceNow=Date.now();
     const cgFresh=Number.isFinite(cgTime)&&cgTime>0&&cgTime<=sourceNow+60000&&sourceNow-cgTime<=7200000;
-    if(cgFresh&&Array.isArray(cgRes.coins)&&typeof CG!=='undefined'){CG.rows=cgRes.coins;CG.snapT=cgTime}
+    if(cgFresh&&Array.isArray(cgRes.coins)&&typeof CG!=='undefined'){CG.rows=cgRes.coins;CG.snapT=cgTime;if(cgRes.levels&&Object.keys(cgRes.levels).length)CG.levels=cgRes.levels}
     const capMap=new Map((capRows||[]).map(r=>[r.sym,r]));
     const cgMap=new Map();
     for(const c of (cgFresh?cgRes.coins||[]:[])){

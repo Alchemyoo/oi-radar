@@ -128,4 +128,11 @@ test('cgCheckAlerts：使用实时 S.tick 价格检查所有币种预警，不�
   ctx.cgCheckAlerts();
   a.equal(toasts.length,1,'当前选中 BTC 时，SOL 实时突破 210 也能正常触发预警');
   a.match(toasts[0],/SOL.*210/);
+
+  /* 关键价位多源兜底：当快照 CG.levels 为空时，cgLevelsOf 读取实时盘口墙聚合结果 */
+  const walls=ctx.cgClusterBookWalls([['101.0','50'],['101.05','80'],['104.5','200']],100,true,0.0035,0.0025,0.004,2);
+  a.equal(walls.length,2);
+  a.ok(walls[0][1]>walls[1][1],'按挂单名义美元额降序选取最强卖墙');
+  vm.runInContext('CG.levels={};CG.liveLevels={HYPE:{t:Date.now(),px:60,st:"live-multi",rows:[["spot_sell_wall","spot","Binance 现货",63,5,500000,"卖墙"]]}}',ctx);
+  a.equal(ctx.cgLevelsOf('HYPE').rows.length,1);
 });
