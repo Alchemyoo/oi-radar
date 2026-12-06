@@ -437,16 +437,16 @@ input[type=number]{text-align:right}
 <script src="radar.js?v=20261004-3"></script>
 <script src="rolling-oi.js?v=20261007-rolling1"></script>
 <script src="rolling-scan.js?v=20261125-rs2"></script>
-<script src="whale.js?v=20261206-integrity1"></script>
-<script src="stock.js?v=20261206-integrity1"></script>
+<script src="whale.js?v=20261206-integrity1-opt1"></script>
+<script src="stock.js?v=20261206-integrity1-opt1"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
-<script src="cg.js?v=20261115-cg25"></script>
-<script src="smc.js?v=20261206-state1"></script>
+<script src="cg.js?v=20261115-cg25-opt1"></script>
+<script src="smc.js?v=20261206-state1-opt1"></script>
 <script src="market-state.js?v=20261206-state1"></script>
 <script src="market-state-ui.js?v=20261206-state1"></script>
 <script src="ledger-replay.js?v=20261206-integrity1"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
-<script src="decision.js?v=20261206-state1"></script>
+<script src="decision.js?v=20261206-state1-opt1"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -1176,7 +1176,8 @@ function bind(){
     $$('#qdUni button').forEach(x=>x.classList.toggle('on',x===b));
   });
   $('#qdGo').onclick=qdGo;
-  $('#qdStop').onclick=()=>{S.qd.stop=true;abortActiveRequests();$('#qdStop').disabled=true};
+  /* 修复：原先调用 abortActiveRequests() 会中止全站所有在途请求（雷达/决策/详情等），改为仅停止象限扫描队列 */
+  $('#qdStop').onclick=()=>{S.qd.stop=true;$('#qdStop').disabled=true};
   $$('#qdFilter button').forEach(b=>b.onclick=()=>{
     S.qd.filter=b.dataset.q;
     $$('#qdFilter button').forEach(x=>x.classList.toggle('on',x===b));
@@ -1278,6 +1279,8 @@ function fdRender(){
     'oi':(a,b)=>a.oiv==null?(b.oiv==null?0:1):b.oiv==null?-1:b.oiv-a.oiv
   }[k];
   rows=[...rows].sort(cmp);
+  /* 雷达窗口行一次建索引，避免每行 S.rt.rows.find 两次（O(n·m)） */
+  const rtMap=new Map(S.rt.rows.map(x=>[x.sym,x]));
   $('#fdTime').textContent=S.fd.time?new Date(S.fd.time).toISOString().replace('T',' ').replace('.000Z',' UTC')+(Date.now()-S.fd.time>900000?' · 已过期':' · 15分钟内有效'):'';
   tb.innerHTML=rows.slice(0,150).map(r=>{
     const ann=r.interval>0?r.fr*(24/r.interval)*365*100:null;
@@ -1292,7 +1295,7 @@ function fdRender(){
     `<td>${nxt==null?'—':(hh>0?hh+'h':mm+'m')}</td>`+
     `<td class="${clsP(r.chg)}">${fP(r.chg/100)}</td>`+
     `<td>${r.oiv==null?'—':fC(r.oiv)}</td>`+
-    `<td class="${clsP(S.rt.rows.find(x=>x.sym===r.sym&&x.ready)?.d1)}">${(x=>x&&x.ready&&x.d1!=null?fP(x.d1/100):'—')(S.rt.rows.find(x=>x.sym===r.sym))}</td></tr>`;
+    `${(x=>`<td class="${x&&x.ready?clsP(x.d1):''}">${x&&x.ready&&x.d1!=null?fP(x.d1/100):'—'}</td>`)(rtMap.get(r.sym))}</tr>`;
   }).join('')||`<tr><td colspan="8" style="text-align:center;color:var(--dim);padding:18px">无数据，请先刷新</td></tr>`;
 }
 function fdMeta(){
@@ -1500,7 +1503,8 @@ async function qdOne(sym,win){
     }catch(e){if(e&&e.name==='TypeError')S.qd.noHist=true}
   }
   if(!seq){
-    const rs=[];await pool(days,4,async d=>{try{rs.push(...await fetchDay(sym,d))}catch(e){}});
+    const rs=[];await pool(days,4,async d=>{try{rs.push(...await fetchDay(sym,d))}catch(e){}},()=>S.qd.stop);
+    if(S.qd.stop)return null;
     if(!rs.length)return null;
     // Archive snapshots use the last 5m timestamp of each completed day; reject truncated days.
     rs.sort((a,b)=>a.t-b.t);seq=dailyEnd(rs.filter(x=>x.t<utcToday0()&&x.t%DAY===DAY-5*MIN&&x.oiv>0));
@@ -1542,7 +1546,7 @@ async function qdGo(){
     S.qd.done++;
     $('#qdBar i').style.width=(S.qd.done/S.qd.total*100).toFixed(1)+'%';
     $('#qdStat').textContent=`${S.qd.done}/${S.qd.total}`+(S.qd.err?` · 失败${S.qd.err}`:'');
-  });
+  },()=>S.qd.stop);
   S.qd.run=false;
   $('#qdGo').disabled=false;$('#qdStop').disabled=true;
   $('#qdBar').classList.remove('on');
@@ -1623,8 +1627,9 @@ function wsInit(){
       try{
         const arr=JSON.parse(e.data);
         for(const m of arr){
-          const t=S.tick[m.s];
-          if(t)t.mark=+m.p;
+          const t=S.tick[m.s],mp=+m.p;
+          /* 修复：原先只写 t.mark，而总览读取的是 t.px，导致“⚡实时”开关不改变任何显示 */
+          if(t&&mp>0){t.mark=mp;t.px=mp}
         }
         if(S.ws.on&&S.ov.ready)wsFlush();
       }catch(e2){}
@@ -1958,7 +1963,7 @@ function dtLiveStripRender(sym){
   const ratioPct=cr?.ratio!=null?(cr.ratio*100):null;
   el.innerHTML=
     `<div class="dt-lkpi"><span>实时标记价 / 24h</span><b>${px!=null?fPrice(px):'加载中…'} <em class="${clsP(chg)}" style="font-style:normal;font-size:11px">${chg!=null?(chg>=0?'+':'')+chg.toFixed(2)+'%':''}</em></b><small>基差 ${lm?.basis!=null?(lm.basis>=0?'+':'')+lm.basis.toFixed(3)+'%':'—'}</small></div>`+
-    `<div class="dt-lkpi"><span>实时资金费率</span><b class="${fr>0.0003?'up':(fr<-0.0001?'down':'')}">${fr!=null?(fr*100).toFixed(4)+'% / '+(lm.interval||8)+'h':'—'}</b><small>距结算 ${nxtTxt}</small></div>`+
+    `<div class="dt-lkpi"><span>实时资金费率</span><b class="${fr>0.0003?'up':(fr<-0.0001?'down':'')}">${fr!=null?(fr*100).toFixed(4)+'% / '+(lm?.interval||8)+'h':'—'}</b><small>距结算 ${nxtTxt}</small></div>`+
     `<div class="dt-lkpi"><span>合约 OI / 流通市值</span><b class="${ratioPct!=null&&ratioPct>=15?'up':''}">${ratioPct!=null?ratioPct.toFixed(1)+'%':'—'}</b><small>OI ${cr?.oiv!=null?'$'+fC(cr.oiv):'—'} · 市值 ${cr?.mcap!=null?'$'+fC(cr.mcap):'未映射'}</small></div>`+
     `<div class="dt-lkpi"><span>HL 巨鲸多空占比</span><b class="${wh?.longPct!=null?(wh.longPct>=55?'up':(wh.longPct<=45?'down':'')):''}">${wh?.longPct!=null?'多 '+wh.longPct.toFixed(0)+'% / 空 '+(100-wh.longPct).toFixed(0)+'%':'未收录'}</b><small>${wh?.nearShort?'空强平 '+fPrice(wh.nearShort.px):'仅主流57币'}</small></div>`+
     `<div class="dt-lkpi"><span>24h 成交额</span><b>${vol!=null?'$'+fC(vol):'—'}</b><small>USDT 永续单所</small></div>`;
@@ -2468,6 +2473,12 @@ function rtNotifyAlert(msg){
     try{new Notification('OI 雷达 · 自选持仓异动',{body:msg})}catch(e){}
   }
 }
+
+/* sw.js 已下线：清理旧版本可能遗留的 Service Worker 注册与 oir-* 缓存 */
+try{
+  if('serviceWorker' in navigator)navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.unregister())).catch(()=>{});
+  if(window.caches)caches.keys().then(ks=>ks.filter(k=>/^oir-/.test(k)).forEach(k=>caches.delete(k))).catch(()=>{});
+}catch(e){}
 
 (function bindTradingEnhancements(){
   const sb=$('#rtSoundBtn');

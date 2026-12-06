@@ -330,12 +330,21 @@ async function smcEnsureData(sym,tf){
   const key=sym+'|'+tf;
   const hit=SMCUI.cache.get(key);
   if(hit&&Date.now()-hit.t<3*60*1000)return hit.res;
+  /* 同一 sym|tf 的在途请求去重：切周期时 dtTacticalLoad 与 smcRender 会同时调用，原先最多发 3 个相同请求 */
+  const pend=(SMCUI.pending||(SMCUI.pending=new Map()));
+  if(pend.has(key))return pend.get(key);
+  const job=(async()=>{
   const ks=await jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=320`,20000);
   const bars=ks.map(k=>({t:k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]}));
   const res=SmcCore.analyze(bars,{sLen:10});
   if(!res)throw new Error('K线不足');
   SMCUI.cache.set(key,{t:Date.now(),res});
+  /* 缓存上限 120 条（按插入顺序淘汰最旧；决策页每轮会写入约 46 条），避免长时间扫榜无限增长 */
+  while(SMCUI.cache.size>120)SMCUI.cache.delete(SMCUI.cache.keys().next().value);
   return res;
+  })().finally(()=>pend.delete(key));
+  pend.set(key,job);
+  return job;
 }
 
 async function smcRender(){
@@ -352,14 +361,16 @@ async function smcRender(){
     return;
   }
   body.innerHTML='<p class="muted hint"><span class="spin"></span> 计算 '+SMCUI.tf+' 结构与关键流动性位…</p>';
+  const reqTf=SMCUI.tf||'15m';
   try{
-    const res=await smcEnsureData(sym,SMCUI.tf);
-    if(S.dt&&S.dt.sym!==sym)return;
+    const res=await smcEnsureData(sym,reqTf);
+    /* 修复竞态：同时校验周期，避免晚返回的 15m 结果被当作 1h 绘制 */
+    if((S.dt&&S.dt.sym!==sym)||(SMCUI.tf||'15m')!==reqTf)return;
     smcPaint(res);
     riskAutoSeed(sym,res);
     if(typeof dtTacticalDraw==='function')dtTacticalDraw();
   }catch(e){
-    body.innerHTML='<p class="muted hint">计算失败：'+e.message+'</p>';
+    body.innerHTML='<p class="muted hint"></p>';body.firstChild.textContent='计算失败：'+e.message;
   }
 }
 

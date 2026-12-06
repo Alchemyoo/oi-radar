@@ -674,7 +674,11 @@ function cgBind(){
 
 function cgInit(){
   try{const u=localStorage.getItem('cgUnit');if(u==='btc'||u==='usd')CG.unit=u}catch(e){}
-  window.addEventListener('resize',()=>{cgChartDraw()});
+  /* 修复：cgInit 每次切到清算页都会调用，原先每次都新增一个 resize 监听（泄漏且无节流） */
+  if(!CG._rzBound){
+    CG._rzBound=true;let rzRaf=0;
+    window.addEventListener('resize',()=>{cancelAnimationFrame(rzRaf);rzRaf=requestAnimationFrame(()=>{if(typeof Layout==='undefined'||Layout.current==='cg')cgChartDraw()})});
+  }
   const host=$('#cgHost');
   if(host&&!host._cgBound){
     host._cgBound=true;

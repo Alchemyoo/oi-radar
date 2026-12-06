@@ -11,7 +11,7 @@
   - `smc.js`：SMC 市场结构（BOS / CHoCH / OB / FVG / 未扫流动性池）与风险收益速算模块
   - `rolling-scan.js` / `rolling-oi.js` / `radar.js` / `strong.js` / `ls-ratio.js` / `coin-evidence.js`：OI 异动扫描（含 `data.binance.vision` 浏览器直连扫描）、强势榜、大户多空比与证据面板
   - `whale.js` / `alpha.js` / `capview.js` / `cg.js`：Hyperliquid 巨鲸、币安 Alpha、OI/市值高控盘筛选（已隔离股票与同名山寨币碰撞）、CoinGlass 清算终端
-  - `sw.js` / `manifest.webmanifest` / `icon-180.png` / `icon-1024.png`：PWA 离线缓存与桌面/手机图标
+  - `manifest.webmanifest` / `icon-180.png` / `icon-1024.png`：桌面/手机图标（`sw.js` 已下线，页面启动时会自动注销旧 Service Worker）
 
 > **零后端即刻可用**：核心行情、K线、资金费率、多空比与交易决策全部由访客浏览器直连币安官方公开接口（`fapi.binance.com`、`fstream.binance.com`、`data.binance.vision`），无需任何后端服务器即可上线运行。
 
@@ -27,7 +27,7 @@
 3. 发布完成后即可获得 `https://` 域名；也可绑定自定义域名。
 
 ### 方案 B：GitHub Pages（含覆盖更新 `alchemyoo/oi-radar` 说明）
-1. 将全部前端代码（`index.html`、`decision.js`、`stock.js`、`smc.js`、`layout.js`、`layout.css`、`rolling-scan.js`、`whale.js`、`alpha.js`、`capview.js`、`cg.js`、`strong.js`、`coin-evidence.js`、`ls-ratio.js`、`sw.js`、`cap-snapshot-collector.py`、`release.test.js` 等）提交至 GitHub 仓库 `main` 分支根目录。
+1. 将全部前端代码（`index.html`、`decision.js`、`stock.js`、`smc.js`、`layout.js`、`layout.css`、`rolling-scan.js`、`whale.js`、`alpha.js`、`capview.js`、`cg.js`、`strong.js`、`coin-evidence.js`、`ls-ratio.js`、`cap-snapshot-collector.py`、`release.test.js` 等）提交至 GitHub 仓库 `main` 分支根目录。
 2. **注意（针对已有定时采集机器人的仓库）**：若目标仓库（如 `alchemyoo/oi-radar`）后台有服务器每几分钟向 `main` 自动推送 `*.json` 快照，直接 `git push` 可能提示 `non-fast-forward` 冲突。推送前请先执行：
    ```bash
    git pull --rebase origin main

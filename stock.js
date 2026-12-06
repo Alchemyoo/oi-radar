@@ -229,7 +229,8 @@
         const cs=[],sMap=new Map(),eMap=new Map();
         for(const r of rows){
           const ps=r.instrument_name.split('-');if(ps.length<4)continue;
-          const er=ps[ps.length-3],k=+ps[ps.length-2],cp=ps[ps.length-1];
+          /* Deribit USDC 线性期权用 d 表示小数点（如 XRP_USDC-27JUN25-2d5-C），原先解析为 NaN 被丢弃 */
+          const er=ps[ps.length-3],k=+String(ps[ps.length-2]).replace('d','.'),cp=ps[ps.length-1];
           const day=parseInt(er.slice(0,-5),10),mon=mons[er.slice(-5,-2).toUpperCase()],yr=2000+parseInt(er.slice(-2),10);
           if(!isFinite(k)||mon==null)continue;
           const expMs=Date.UTC(yr,mon,day,8,0,0);
@@ -256,11 +257,12 @@
         const act=cs.sort((a,b)=>b.oi-a.oi).slice(0,320);
         const gv=[];for(let gi=0;gi<31;gi++){const st=spot*0.65+(spot*0.70)*gi/30;let gs=0;for(const c of act){const [g]=_bsGammaDelta(st,c.k,c.tYrs,c.iv,c.isCall);gs+=(c.isCall?1:-1)*c.oi*g*st*st*0.01}gv.push([st,gs])}
         let hvl=null,bd=1e18;for(let gi=0;gi<gv.length-1;gi++){const [s1,g1]=gv[gi],[s2,g2]=gv[gi+1];if((g1<=0&&g2>=0)||(g1>=0&&g2<=0)){const dn=Math.abs(g1)+Math.abs(g2);const sx=dn>0?s1+(s2-s1)*Math.abs(g1)/dn:(s1+s2)/2;if(Math.abs(sx-spot)<bd){bd=Math.abs(sx-spot);hvl=sx}}}
-        const sks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.55).sort((a,b)=>a-b);
+        /* 取离现价最近的 34 档再按价格排序；原先升序后直接 slice(0,34) 只剩现价下方行权价 */
+        const sks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.55).sort((a,b)=>Math.abs(a-spot)-Math.abs(b-spot)).slice(0,34).sort((a,b)=>a-b);
         const nextObj={
           sym,updatedAt:nowMs,src:'Deribit实时',spot:+spot.toFixed(4),netGex:+(netGex/1e6).toFixed(2),
           cw,pw,hvl:hvl?+hvl.toFixed(4):null,pcr:+(totP/Math.max(1,totC)).toFixed(2),
-          strikes:sks.slice(0,34).map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)])
+          strikes:sks.map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)])
         };
         GEX.map.set(sym,nextObj);upd++;
       }
@@ -345,8 +347,9 @@
       /* 1. 先读 cap-snapshot.json 与 gex-snapshot.json 获取全部标的 OI 与期权 GEX 基准，同时并发拉实时 24h 行情与标记价/费率/基差 */
       const [snapRes,tickArr,premArr]=await Promise.all([
         fetch('cap-snapshot.json').then(r=>r.ok?r.json():null).catch(()=>null),
-        jget(API+'/fapi/v1/ticker/24hr',25000).catch(()=>null),
-        jget(API+'/fapi/v1/premiumIndex',25000).catch(()=>null),
+        /* 复用全局 reusePublic 缓存：与决策页/总览同时段内只发一次（ticker/24hr 权重 40，premiumIndex 权重 10） */
+        (typeof reusePublic==='function'?reusePublic('tickers',5000,()=>jget(API+'/fapi/v1/ticker/24hr',25000)):jget(API+'/fapi/v1/ticker/24hr',25000)).catch(()=>null),
+        (typeof reusePublic==='function'?reusePublic('premiumIndex',5000,()=>jget(API+'/fapi/v1/premiumIndex',25000)):jget(API+'/fapi/v1/premiumIndex',25000)).catch(()=>null),
         gexLoadQuiet(false)
       ]);
       const snapMap=new Map();

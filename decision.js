@@ -472,8 +472,9 @@
       (typeof CG!=='undefined'&&CG.rows&&CG.snapT>0&&Date.now()-CG.snapT<=7200000)?Promise.resolve({coins:CG.rows,generatedAt:CG.snapT}):jget('cg-snapshot.json',10000).catch(()=>null),
       typeof whaleEnsureQuiet==='function'?whaleEnsureQuiet():Promise.resolve(null),
       (typeof GexState!=='undefined'&&typeof GexState.loadQuiet==='function')?GexState.loadQuiet():Promise.resolve(null),
-      jget(API+'/fapi/v1/ticker/24hr',25000),
-      jget(API+'/fapi/v1/premiumIndex',25000).catch(()=>[]),
+      /* 复用 index.html 的 reusePublic('tickers') 缓存，避免与总览/股票页重复请求（权重 40） */
+      (typeof reusePublic==='function'?reusePublic('tickers',5000,()=>jget(API+'/fapi/v1/ticker/24hr',25000)):jget(API+'/fapi/v1/ticker/24hr',25000)),
+      (typeof reusePublic==='function'?reusePublic('premiumIndex',5000,()=>jget(API+'/fapi/v1/premiumIndex',25000)):jget(API+'/fapi/v1/premiumIndex',25000)).catch(()=>[]),
       jget(API+'/fapi/v1/ticker/bookTicker',25000).catch(()=>[]),
       loadBenchmarks()
     ]);
@@ -1084,15 +1085,15 @@
     const [htfRaw,ltfRaw,h4Raw]=await Promise.all(reqs);
     if(!Array.isArray(htfRaw)||htfRaw.length<55||!Array.isArray(ltfRaw)||ltfRaw.length<110)return {plan:null,dataError:'候选K线不足'};
 
-    const htfAll=stripFlatBars(parseKlines(htfRaw),meta.isStock);
-    const ltfAll=stripFlatBars(parseKlines(ltfRaw),meta.isStock);
-    if(ltfAll.length<105||htfAll.length<45)return {plan:null,vetoChop:false};
-
-    /* 核心纪律：剥离最后一根未收盘 K 线，仅用 100% 已收盘 K 线跑结构与回测！ */
-    const closedHtf=htfAll.slice(0,-1);
-    const closedLtf=ltfAll.slice(0,-1);
+    /* 核心纪律：先剥离最后一根未收盘 K 线，再剥离美股零成交平盘 K 线。
+       修复：原先顺序相反，当未收盘 bar 本身 v=0 被 strip 掉时，slice(0,-1) 会误删一根真实闭线，liveBar 也会错位。 */
+    const htfP=parseKlines(htfRaw),ltfP=parseKlines(ltfRaw);
+    const closedHtf=stripFlatBars(htfP.slice(0,-1),meta.isStock);
+    const closedLtf=stripFlatBars(ltfP.slice(0,-1),meta.isStock);
+    if(closedLtf.length<104||closedHtf.length<44)return {plan:null,vetoChop:false};
     const closedH4=(!isSwing&&Array.isArray(h4Raw)&&h4Raw.length>45)?stripFlatBars(parseKlines(h4Raw).slice(0,-1),meta.isStock):null;
-    const liveBar=ltfAll[ltfAll.length-1];
+    const liveBar=ltfP[ltfP.length-1];
+    const ltfAll=[...closedLtf,liveBar];
 
     const feeRound=Math.max(0,DECIDE.feePct)/100;
     const costFrac=feeRound+(meta.spreadPct||0.02)/100;
@@ -1168,7 +1169,8 @@
     try{
       const result=await LedgerAudit.run(active,{
         now:Date.now(),concurrency:4,maxPages:4,budgetMs:30000,tp1Weight:TP1_WEIGHT,
-        fetchKlines:(sym,start,end)=>jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=5m&limit=1000&startTime=${start}&endTime=${end}`,12000),
+        /* 按时间跨度取最少根数：limit<100 时权重 1，原固定 1000 权重 5 */
+        fetchKlines:(sym,start,end)=>jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=5m&limit=${Math.max(1,Math.min(1000,Math.floor((end-start)/300000)+2))}&startTime=${start}&endTime=${end}`,12000),
         onTP1:t=>{if(typeof rtNotifyAlert==='function')rtNotifyAlert(`${t.sym} 影子记录已达TP1（完整5m闭线，非成交回报）`)}
       });
       if(manualToast)toast(result.failed?`核验未完成 ${result.failed} 笔；已保留连续闭线进度`:`核验完成 ${result.complete} 笔，${result.waiting} 笔等待下一根闭线`);
@@ -1299,8 +1301,9 @@
         }
       }
       if(added.size&&typeof MarketStateUi!=='undefined'){
-        try{const changed=MarketStateUi.annotate(div.plans,[...added],{api:API,style:DECIDE.style,observedAt:Date.now(),getCached:url=>scanRequests.get(url)||jget(url,12000)});
-          if(changed)saveLedger();
+        /* 修复：annotate 是 async，原先未 await，changed 恒为 Promise（真值）且 saveLedger 先于 marketState 写入执行 */
+        try{MarketStateUi.annotate(div.plans,[...added],{api:API,style:DECIDE.style,observedAt:Date.now(),getCached:url=>scanRequests.get(url)||jget(url,12000)})
+          .then(changed=>{if(changed)saveLedger()}).catch(()=>{/* State is diagnostic; never alter trade creation on failure. */});
         }catch(e){/* State is diagnostic; never alter trade creation on failure. */}
       }
       if(newAutoS>0&&typeof rtNotifyAlert==='function'){

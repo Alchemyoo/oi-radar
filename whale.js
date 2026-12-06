@@ -115,7 +115,8 @@ function whaleRender(){
     if(typeof setJumpContext==='function')setJumpContext(coins.map(x=>toSym(x.coin)),'巨鲸持仓');
     if(typeof jumpSym==='function')jumpSym(cand);
   };
-  $$('#whaleTabs button').forEach(b=>b.onclick=()=>{WHALE.tab=b.dataset.t;whaleRender();if(WHALE.tab==='liq')whaleLiveStart(c.coin);else whaleLiveStop()});
+  /* whaleRender 末尾已按 tab 启停实时轮询，这里不再重复 start（原先每次切 tab 立即发 2 次 metaAndAssetCtxs） */
+  $$('#whaleTabs button').forEach(b=>b.onclick=()=>{WHALE.tab=b.dataset.t;whaleRender()});
   if(WHALE.tab==='liq')whaleLiveStart(c.coin);else whaleLiveStop();
 }
 
