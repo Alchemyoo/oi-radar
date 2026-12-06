@@ -50,6 +50,7 @@
     plans:[],
     rejected:0,
     vetoedChop:0,
+    stateBlocked:0,
     deduped:0,
     regime:{crypto:null,stock:null},
     benchData:{crypto:null,stock:null},
@@ -1225,7 +1226,7 @@
     DECIDE.ledger.unshift({
       id:'tr_'+now+'_'+plan.sym,
       sym:plan.sym,base:plan.base,name:plan.name,isStock:!!plan.isStock,
-      macroBucket:bucket,style:DECIDE.style,replayVersion:1,auditComplete:false,
+      macroBucket:bucket,style:DECIDE.style,replayVersion:1,auditComplete:false,tag:plan.tag,strategyVersion:plan.strategyVersion||'legacy-v8',
       side:plan.side,execMode:plan.execMode,tier:plan.tier,auto:!!isAutoShadow,
       entry:plan.entry,sl:plan.sl,tp1:plan.tp1,tp2:plan.tp2,
       costPct:plan.costPct,riskScale:sz.scale||1,riskUsd:sz.effectiveRiskUsd,notional:sz.notional,
@@ -1245,14 +1246,14 @@
   async function decideScan(force){
     if(DECIDE.loading)return;
     if(DECIDE.plans.length&&!force&&Date.now()-DECIDE.updatedAt<45000){decideRender();return}
-    DECIDE.loading=true;DECIDE.err='';DECIDE.showAll=false;DECIDE.universeGaps=0;scanRequests.clear();DECIDE.progress={done:0,total:1,phase:'全市场多源盘口与大盘护盾扫描'};
+    DECIDE.loading=true;DECIDE.err='';DECIDE.showAll=false;DECIDE.universeGaps=0;DECIDE.stateBlocked=0;scanRequests.clear();DECIDE.progress={done:0,total:1,phase:'全市场多源盘口与大盘护盾扫描'};
     decideRender();
     try{
       await auditLedgerTrades(false);
       const cands=await gatherUniverse();
       DECIDE.progress={done:0,total:cands.length,phase:'闭线订单流与30天因果高胜率回测验真'};
       decideRender();
-      const rawFound=[];
+      let rawFound=[];
       let rej=0,vetoChop=0,failed=0;
       await pool(cands,6,async c=>{
         try{
@@ -1266,6 +1267,19 @@
         if(pTxt)pTxt.textContent=`正在执行闭线信号识别与历史回测验真 ${DECIDE.progress.done}/${DECIDE.progress.total}…`;
         if(pFill&&DECIDE.progress.total>0)pFill.style.width=(DECIDE.progress.done/DECIDE.progress.total*100).toFixed(1)+'%';
       });
+      /* Attach passive state before ranking. The only rule change is the retrospective-derived
+         4h+1h crypto gate: no new swing entry in 1h high-volatility / high-efficiency state. */
+      if(typeof MarketStateUi!=='undefined'){
+        try{await MarketStateUi.annotate(rawFound,[],{api:API,style:DECIDE.style,observedAt:Date.now(),getCached:url=>{
+          const pending=scanRequests.get(url);if(pending)return pending;
+          const p=jget(url,12000);scanRequests.set(url,p);return p;
+        }})}catch(e){}
+      }
+      if(typeof MarketStateUi!=='undefined'&&DECIDE.style==='swing'){
+        const before=rawFound.length;
+        rawFound=rawFound.filter(p=>!MarketStateUi.shouldBlock(p,DECIDE.style));
+        DECIDE.stateBlocked=before-rawFound.length;
+      }
       const div=diversifyAndSlotPlans(rawFound);
       DECIDE.plans=div.plans;
       DECIDE.deduped=div.deduped;
@@ -1277,10 +1291,17 @@
       DECIDE.updatedAt=Date.now();
       /* 全自动影子实盘记录：S级或首选主力满额槽位(期望>=0.20R)自动入账，且同宏观因子|方向严格限 1 笔并发 */
       let newAutoS=0;
+      const added=new Set();
       for(const p of div.plans){
         if((p.tier==='S'||(p.slotRank===1&&p.estExpR>=0.20))&&p.slotRank>0){
-          if(trackPlanInLedger(p,true))newAutoS++;
+          const before=new Set(DECIDE.ledger.map(t=>t.id));
+          if(trackPlanInLedger(p,true)){newAutoS++;for(const t of DECIDE.ledger)if(!before.has(t.id))added.add(t)}
         }
+      }
+      if(added.size&&typeof MarketStateUi!=='undefined'){
+        try{const changed=MarketStateUi.annotate(div.plans,[...added],{api:API,style:DECIDE.style,observedAt:Date.now(),getCached:url=>scanRequests.get(url)||jget(url,12000)});
+          if(changed)saveLedger();
+        }catch(e){/* State is diagnostic; never alter trade creation on failure. */}
       }
       if(newAutoS>0&&typeof rtNotifyAlert==='function'){
         const top=div.plans.find(p=>p.slotRank>0);
@@ -1500,12 +1521,13 @@
           `<input id="dcAcctUsd" type="number" min="100" step="500" value="${DECIDE.accountUsd}" style="width:76px;padding:5px 7px;font-size:13px" title="用于限制最大杠杆，防止窄止损算仓过大导致爆仓">`+
           `<span class="mut">U · 单笔定损</span>`+
           `<input id="dcRiskUsd" type="number" min="5" step="10" value="${DECIDE.riskUsd}" style="width:66px;padding:5px 7px;font-size:13px" title="建议设为账户本金的 1%~2%">`+
-          `<span class="mut">U · ${upStr}${DECIDE.rejected?` (拦截低质/高滑点 ${DECIDE.rejected} 个${DECIDE.vetoedChop?`，其中回测否决低胜率币 ${DECIDE.vetoedChop} 个`:''})`:''}</span>`+
+          `<span class="mut">U · ${upStr}${DECIDE.rejected?` (拦截低质/高滑点 ${DECIDE.rejected} 个${DECIDE.vetoedChop?`，其中回测否决低胜率币 ${DECIDE.vetoedChop} 个`:''})`:''}${DECIDE.stateBlocked?` · 高波/趋势门控 ${DECIDE.stateBlocked} 个`:''}</span>`+
         `</div>`+
       `</div>`+
       (DECIDE.loading?`<div class="pbar on" id="dcProgBar" style="margin-top:8px"><i></i></div><p class="mut" id="dcProgTxt" style="margin-top:4px"><span class="spin"></span> ${esc(DECIDE.progress.phase)}…</p>`:'')+
       (DECIDE.err?`<div class="banner on err" style="margin-top:8px">${esc(DECIDE.err)}</div>`:'')+
     `</div>`;
+    if(DECIDE.style==='swing')html+=`<p class="mut" style="margin:6px 2px 0;font-size:11px">状态门控：1h高波/趋势效率高时暂停加密新开仓（回顾性规则，尚待前向验证）${DECIDE.stateBlocked?` · 本轮拦截 ${DECIDE.stateBlocked} 个`:''}。</p>`;
 
     if(!DECIDE.loading&&!shown.length){
       const altSt=DECIDE.style==='swing'?'intraday':'swing';
@@ -1514,7 +1536,7 @@
       const emptyTitle=DECIDE.plans.length?'当前筛选没有结果':unknown?'数据不完整，暂不能判断结构机会':'本轮已完成评估的候选中，暂无合格结构';
       html+=`<div class="card" style="text-align:center;padding:18px 14px">`+
         `<b style="font-size:14px;color:var(--acc)">${emptyTitle}</b>`+
-        `<p class="mut" style="margin-top:7px">本轮候选 ${DECIDE.scanned} 个，评估失败 ${DECIDE.failed} 个，规则未通过 ${DECIDE.rejected} 个。扫描是筛选子集，不代表全市场。</p>`+
+        `<p class="mut" style="margin-top:7px">本轮候选 ${DECIDE.scanned} 个，评估失败 ${DECIDE.failed} 个，规则未通过 ${DECIDE.rejected} 个${DECIDE.stateBlocked?`，高波/趋势门控 ${DECIDE.stateBlocked} 个`:''}。扫描是筛选子集，不代表全市场。</p>`+
         `<div style="margin-top:10px"><button type="button" class="btn mini pri" id="dcAltStyleBtn" data-alt-st="${altSt}">${altTxt}</button></div>`+
       `</div>`;
     }else{
@@ -1687,6 +1709,7 @@
       const v=el.dataset.copy;if(!v)return;
       if(navigator.clipboard?.writeText)navigator.clipboard.writeText(v).then(()=>toast('已复制价格 '+v));
     });
+    if(typeof MarketStateUi!=='undefined')MarketStateUi.render(host,DECIDE,shown);
   }
 
   function decideInit(){

@@ -297,6 +297,7 @@
 
 /* ---------- 实战交易决策总台 (decision.js) ---------- */
 .dc-evidence{display:flex;flex-wrap:wrap;gap:5px 12px;padding:9px 12px;margin:8px 0;background:rgba(79,156,249,.07);border:1px solid var(--line);border-radius:10px;font-size:12px}.dc-evidence b{color:var(--blue)}.dc-evidence small{width:100%;color:var(--sub);font-size:11px}.dc-controls .seg{max-width:100%;overflow-x:auto}.dc-controls .seg button{flex-shrink:0;min-height:34px}.dc-playbook summary{cursor:pointer;font-size:12px;color:var(--sub)}
+.dc-state-tags{margin:7px 0 0;padding-top:7px;border-top:1px dashed var(--line);font-size:11px;color:var(--sub);overflow-wrap:anywhere}.dc-state-report{margin-top:10px;padding:10px 12px}.dc-state-report summary{cursor:pointer;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px}.dc-state-report p{font-size:11px;line-height:1.5;margin:7px 0}
 .dc-regime-grid{display:grid;grid-template-columns:1fr;gap:8px;margin-bottom:9px}
 @media(min-width:760px){.dc-regime-grid{grid-template-columns:1fr 1fr}}
 .dc-regcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:9px 12px}

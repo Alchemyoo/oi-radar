@@ -590,3 +590,4 @@ function smcRefresh(){
 }
 
 globalThis.SmcState={SMCUI,RISK,smcEnsureData,smcBuildRows,riskCalc,riskRender};
+if(typeof module!=='undefined'&&module.exports)module.exports=SmcCore;
