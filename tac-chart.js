@@ -137,6 +137,11 @@
         if(near(p))levels.push(p);
       });
     }
+    /* V2：叠加币安 !forceOrder@arr 实时强平气泡标记，按时间升序合并 */
+    if(layers.liq&&Array.isArray(st.liqMarkers)&&st.liqMarkers.length){
+      for(const lm of st.liqMarkers)if(lm&&fin(lm.time))markers.push(lm);
+      markers.sort((a,b)=>a.time-b.time);
+    }
     return {n,last,lo,hi,precision:pxPrecision(last),candles,volume,lines,cloud,markers,zones,priceLines,levels,hud,pins};
   }
 

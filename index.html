@@ -139,7 +139,7 @@ input[type=number]{text-align:right}
 #stTime{overflow-wrap:anywhere;max-width:100%}
 #toast.on{opacity:1;transform:translateX(-50%)}
 </style>
-<link rel="stylesheet" href="layout.css?v=20261115-cg108">
+<link rel="stylesheet" href="layout.css?v=20261115-cg110">
 </head>
 <body>
 <header id="hdr">
@@ -215,7 +215,7 @@ input[type=number]{text-align:right}
         <b style="font-size:12px">实战合约 K 线 <span class="mut" id="dtTacNote">叠加 GEX墙/HVL · EMA200±σ 波动轨 · 吊灯云带 · 4H POC · SMC · 算仓线</span></b>
         <div class="row" style="gap:5px">
           <div class="seg" id="dtTacTf"><button type="button" data-tf="15m" class="on">15m</button><button type="button" data-tf="1h">1h</button><button type="button" data-tf="4h">4h</button></div>
-          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex" class="on">GEX墙</button><button type="button" data-ly="rs" class="on">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on">VWAP</button><button type="button" data-ly="rk" class="on">算仓线</button></div>
+          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex" class="on">GEX墙</button><button type="button" data-ly="rs" class="on">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on">VWAP</button><button type="button" data-ly="rk" class="on">算仓线</button><button type="button" data-ly="liq" class="on" title="叠加币安 !forceOrder@arr 实时强平气泡（单柱 ≥$10K，统计下限）">爆仓流</button></div>
         </div>
       </div>
       <div class="dt-tac-wrap"><canvas id="dtTacCanvas"></canvas></div>
@@ -440,14 +440,16 @@ input[type=number]{text-align:right}
 <script src="whale.js?v=20261206-integrity1-opt1"></script>
 <script src="stock.js?v=20261206-integrity1-opt1"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
-<script src="cg.js?v=20261115-cg26"></script>
-<script src="smc.js?v=20261206-v1chart"></script>
-<script src="tac-chart.js?v=20261206-v1chart"></script>
+<script src="live-liq.js?v=20261206-v2rt"></script>
+<script src="cg.js?v=20261115-cg27"></script>
+<script src="smc.js?v=20261206-v3cred"></script>
+<script src="tac-chart.js?v=20261206-v2rt"></script>
 <script src="market-state.js?v=20261206-state1"></script>
-<script src="market-state-ui.js?v=20261206-state1"></script>
-<script src="ledger-replay.js?v=20261206-integrity1"></script>
+<script src="market-state-ui.js?v=20261206-v3cred"></script>
+<script src="ledger-replay.js?v=20261206-v3cred"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
-<script src="decision.js?v=20261206-state1-opt1"></script>
+<script src="decision.js?v=20261206-v3cred"></script>
+<script src="validation-view.js?v=20261206-v4off"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -481,14 +483,26 @@ const utcToday0=()=>{const n=new Date();return Date.UTC(n.getUTCFullYear(),n.get
 const dstr=ms=>new Date(ms).toISOString().slice(0,10);
 
 /* ---------- bounded request/DOM reuse ---------- */
+const PUBLIC_CACHE_MAX=400;
 const publicCache=new Map();
 function reusePublic(key,ttl,loader,force=false){
   const old=publicCache.get(key),now=Date.now();
   if(old?.pending)return old.pending;
-  if(!force&&old&&old.expires>now)return Promise.resolve(old.value);
+  if(!force&&old&&old.expires>now){
+    publicCache.delete(key);publicCache.set(key,old); /* LRU 触活 */
+    return Promise.resolve(old.value);
+  }
   const entry={expires:0,value:null,pending:null};
-  const pending=Promise.resolve().then(loader).then(value=>{entry.value=value;entry.expires=Date.now()+ttl;entry.pending=null;return value},error=>{if(publicCache.get(key)===entry)publicCache.delete(key);throw error});
-  entry.pending=pending;publicCache.set(key,entry);return pending;
+  const pending=Promise.resolve().then(loader).then(value=>{
+    entry.value=value;entry.expires=Date.now()+ttl;entry.pending=null;
+    while(publicCache.size>PUBLIC_CACHE_MAX){
+      let evicted=false;
+      for(const [k,v] of publicCache.entries()){if(k!==key&&!v.pending){publicCache.delete(k);evicted=true;break}}
+      if(!evicted)break;
+    }
+    return value;
+  },error=>{if(publicCache.get(key)===entry)publicCache.delete(key);throw error});
+  entry.pending=pending;publicCache.delete(key);publicCache.set(key,entry);return pending;
 }
 function renderTableRows(body,keys,markup,empty){
   if(!body)return;
@@ -1868,7 +1882,7 @@ $('#idTbl').addEventListener('click',e=>{const a=e.target.closest('a[data-sym]')
 /* ================= 交易向增强模块：直连5m扫描 / 单币作战室 / 实战K线 / 共振战法池 / 异动提示音 ================= */
 S.liveMeta=new Map();
 S.jumpCtx={list:[],label:'单币终端'};
-S.tac={sym:'',tf:'15m',bars:null,pocBars:null,rs:null,loading:false,err:'',layers:{gex:true,rs:true,smc:true,vwap:true,rk:true}};
+S.tac={sym:'',tf:'15m',bars:null,pocBars:null,rs:null,loading:false,err:'',layers:{gex:true,rs:true,smc:true,vwap:true,rk:true,liq:true}};
 S.res={preset:'squeeze',loading:false,rows:[],ready:false,ts:0};
 S.rtSound=store.get('oif_rtsound',false);
 
@@ -2003,7 +2017,7 @@ async function dtTacticalLoad(sym,tf){
     if(typeof SmcState!=='undefined'&&SmcState.SMCUI){
       /* 同步 SMC 面板周期；异步完成也必须属于当前请求。 */
       SmcState.SMCUI.tf=tf;
-      SmcState.smcEnsureData(sym,tf).then(()=>{if(current()&&S.dt.sym===sym){if(typeof smcRender==='function')smcRender();dtTacticalDraw()}}).catch(()=>{});
+      SmcState.smcEnsureData(sym,tf,T.bars).then(()=>{if(current()&&S.dt.sym===sym){if(typeof smcRender==='function')smcRender();dtTacticalDraw()}}).catch(()=>{});
     }
     if(typeof GexState!=='undefined'&&typeof GexState.loadQuiet==='function'){
       GexState.loadQuiet(false).then(()=>{
@@ -2033,9 +2047,12 @@ function dtTacticalState(){
     gexBtn.title=(gxReady&&!gx)?'该标的无公开上市期权链（未上市Pre-IPO或暂无期权市场）':'期权 GEX 墙与 HVL 零 Gamma 线（美股正股/ETF + BTC/ETH/SOL/XRP）';
   }
   const hasRisk=typeof SmcState!=='undefined';
+  const tfMs=T.tf==='15m'?900000:(T.tf==='1h'?3600000:14400000);
+  const liqMarkers=(T.layers.liq&&typeof LiveLiq!=='undefined'&&Array.isArray(T.bars)&&T.bars.length)?LiveLiq.barMarkers(T.sym,tfMs,T.bars,10000):[];
   return {sym:T.sym,tf:T.tf,bars:T.bars,loading:T.loading,err:T.err,layers:T.layers,rs:T.rs,smcRes:smcHit?.res||null,gx,gxReady,
     isPreIpo:typeof stockMetaOf==='function'&&stockMetaOf(T.sym)?.s==='preipo',
     wh:typeof whaleGetCoinSummary==='function'?whaleGetCoinSummary(T.sym):null,
+    liqMarkers,
     rk:hasRisk?SmcState.riskCalc():null,riskSym:hasRisk?SmcState.RISK.sym:null,tp2:hasRisk?parseFloat(SmcState.RISK.tp2)||0:0,fmtPx:fPrice};
 }
 
@@ -2323,8 +2340,13 @@ function dtTacticalDraw(){
 
 function dtCockpitSync(sym){
   if(!sym)return;
+  if(typeof LiveLiq!=='undefined'){
+    LiveLiq.ensureStarted();
+    if(!S._tacLiqSub)S._tacLiqSub=LiveLiq.subscribe(()=>{if(typeof Layout!=='undefined'&&Layout.current==='detail'&&S.tac?.layers?.liq&&S.tac?.bars)dtTacticalDraw()});
+  }
   dtUpdateCtxNav(sym);
   dtLiveStripRender(sym);
+  if(typeof ValidationView!=='undefined')ValidationView.renderDetailMultiOi(sym);
   ensureCoinLiveContext(sym);
   dtTacticalLoad(sym,S.tac.tf||'15m');
   if(typeof smcMount==='function'){smcMount();smcRender()}
@@ -2548,7 +2570,7 @@ try{
 })();
 </script>
 <script src="strong.js?v=20261125-smc3"></script>
-<script src="layout.js?v=20261027-cap1-20261206-integrity1"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
+<script src="layout.js?v=20261027-cap1-v4off"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
 <script src="coin-evidence.js?v=20261125-rolling2"></script>
 <script src="ls-ratio.js?v=20261125-ls9"></script>
 <script>stBind(false);layoutInit();window.capRadar=OiCapRadar.init(document.querySelector('#oiMarketCapRadar'),{cacheURL:'oi-radar-live.json',onCollect:true,getUniverse:()=>S.ov.list,relaySymbols:()=>[...S.ov.list].sort((a,b)=>b.vol-a.vol).slice(0,50).map(x=>x.sym),onSymbol:jumpSym});</script>

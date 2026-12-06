@@ -60,6 +60,7 @@ function layoutNavigate(v,restore=false){
   if(v==='whale'&&typeof whaleInit==='function')whaleInit();
   if(v==='cg'&&typeof cgInit==='function')cgInit();
   if(v==='detail'){setTimeout(dtChartRender,60);if(typeof dtTacticalDraw==='function')setTimeout(dtTacticalDraw,60)}
+  if(typeof ValidationView!=='undefined')ValidationView.onNavigate(v);
 }
 function layoutBack(){
   const r=Layout.returnTo||{view:'market',op:'strong',scroll:0};

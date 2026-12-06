@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly multi-venue OI and offline validation (on the 38th minute)
+
+[Timer]
+OnCalendar=*-*-* *:38:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

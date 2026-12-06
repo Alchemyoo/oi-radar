@@ -34,13 +34,16 @@
   }
   return changed;
  }
+ const CLOSED_STATUSES=['tp2_win','be_win','sl_loss','time_exit'];
+ /* V3：asOf 为上一根闭线 endT+1，有效窗口应覆盖当前整个执行周期 + 90s 扫描宽限（原固定 90s 会误筛 97% 正常扫描） */
+ function maxStateLagMs(s){const iv=s?.ltf?.intervalMs;return (fin(iv)&&iv>0?iv:0)+90000}
  function summarize(records,epoch=EPOCH){
   const groups=new Map();let excluded=0,active=0,closed=0;
   for(const t of records||[]){
    const s=t.marketState;
-   if(!s||s.version!==M.VERSION||s.recordMode!=='shadow-forward'||!fin(s.observedAt)||s.observedAt<epoch||!fin(t.openedAt)||t.openedAt<epoch||s.observedAt>t.openedAt||t.openedAt-s.observedAt>90000){excluded++;continue}
+   if(!s||s.version!==M.VERSION||s.recordMode!=='shadow-forward'||!fin(s.observedAt)||s.observedAt<epoch||!fin(t.openedAt)||t.openedAt<epoch||s.observedAt>t.openedAt||t.openedAt-s.observedAt>maxStateLagMs(s)){excluded++;continue}
    if(t.status==='pending'||t.status==='open'){active++;continue}
-   if(!['tp2_win','be_win','sl_loss'].includes(t.status)||!fin(t.realizedR)||!t.auditComplete||t.auditError||t.replayVersion!==1){excluded++;continue}
+   if(!CLOSED_STATUSES.includes(t.status)||!fin(t.realizedR)||!t.auditComplete||t.auditError||t.replayVersion!==1){excluded++;continue}
    closed++;
    const key=(t.tag||t.strategyTag||'原版信号')+' / '+tf(s.ltf?.intervalMs)+' / '+(s.ltf?.key||'unknown')+' / '+t.side;
    if(!groups.has(key))groups.set(key,{key,n:0,wins:0,sumR:0,gain:0,loss:0});
@@ -53,8 +56,8 @@
  }
  function exportPayload(records){
   return {version:M.VERSION,freezeEpoch:EPOCH,mode:'shadow-forward',evidence:'local-ohlc-shadow-not-exchange-fills',records:(records||[]).filter(t=>t.marketState).map(t=>{
-   const s=t.marketState,valid=fin(t.openedAt)&&fin(s.observedAt)&&s.observedAt<=t.openedAt&&t.openedAt-s.observedAt<=90000;
-   const closed=['tp2_win','be_win','sl_loss'].includes(t.status)&&t.auditComplete&&!t.auditError&&t.replayVersion===1&&fin(t.realizedR);
+   const s=t.marketState,valid=fin(t.openedAt)&&fin(s.observedAt)&&s.observedAt<=t.openedAt&&t.openedAt-s.observedAt<=maxStateLagMs(s);
+   const closed=CLOSED_STATUSES.includes(t.status)&&t.auditComplete&&!t.auditError&&t.replayVersion===1&&fin(t.realizedR);
    return {...t,strategy:t.strategy||t.profile||'legacy_structure',archetype:t.archetype||t.tag||'unknown',state:s,entryTime:t.openedAt,observedAt:s.observedAt,recordMode:valid?s.recordMode:'stale-context',r:closed?t.realizedR:null,status:closed?'closed':'open'};
   })};
  }

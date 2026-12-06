@@ -1,0 +1,320 @@
+/* OI 雷达 · V4 离线大样本实证校准 (validation.json) 与五所永续 OI 聚合视图 (multi-oi-snapshot.json)
+   纯客观历史分布与跨交易所公开持仓横向对比，不含主观喊单叙事。 */
+(function(root,factory){
+  'use strict';
+  const api=factory(root);
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  else root.ValidationView=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(root){
+  'use strict';
+  const VENUE_META={
+    binance:{name:'Binance',short:'BN',col:'#f0b90b'},
+    bybit:{name:'Bybit',short:'BB',col:'#f97316'},
+    hyperliquid:{name:'Hyperliquid',short:'HL',col:'#22d3ee'},
+    bitget:{name:'Bitget',short:'BG',col:'#a78bfa'},
+    okx:{name:'OKX',short:'OKX',col:'#3b82f6'}
+  };
+  const VENUE_ORDER=['binance','bybit','hyperliquid','bitget','okx'];
+  const ST={
+    val:null,valErr:'',valLoading:false,qWin:'1d',
+    moi:null,moiErr:'',moiLoading:false,moiSort:'total',moiQ:''
+  };
+
+  const fin=v=>typeof v==='number'&&Number.isFinite(v);
+  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  function fmtUsd(v){
+    if(!fin(v))return '—';
+    const a=Math.abs(v);
+    if(a>=1e9)return '$'+(v/1e9).toFixed(2)+'B';
+    if(a>=1e6)return '$'+(v/1e6).toFixed(1)+'M';
+    if(a>=1e3)return '$'+(v/1e3).toFixed(0)+'K';
+    return '$'+v.toFixed(0);
+  }
+  function fmtPct(v,d=2){return !fin(v)?'—':(v>=0?'+':'')+v.toFixed(d)+'%'}
+  function cls(v){return !fin(v)?'mut':(v>0?'up':(v<0?'down':'mut'))}
+
+  async function fetchSnap(url,key){
+    if(typeof root.reusePublic==='function'&&typeof root.jget==='function'){
+      return root.reusePublic(key,180000,()=>root.jget(url,12000));
+    }
+    if(typeof root.jget==='function')return root.jget(url,12000);
+    const r=await fetch(url);
+    if(!r.ok)throw Error('HTTP '+r.status);
+    return r.json();
+  }
+
+  async function ensureMultiOi(force){
+    if(ST.moi&&!force)return ST.moi;
+    if(ST.moiLoading)return ST._moiP;
+    ST.moiLoading=true;ST.moiErr='';
+    ST._moiP=fetchSnap('multi-oi-snapshot.json?v='+Math.floor(Date.now()/300000),'v4_multi_oi')
+      .then(d=>{if(!d||!Array.isArray(d.coins))throw Error('多所快照格式异常');ST.moi=d;return d})
+      .catch(e=>{ST.moiErr=String(e&&e.message||e);return null})
+      .finally(()=>{ST.moiLoading=false;ST._moiP=null});
+    return ST._moiP;
+  }
+
+  async function ensureValidation(force){
+    if(ST.val&&!force)return ST.val;
+    if(ST.valLoading)return ST._valP;
+    ST.valLoading=true;ST.valErr='';
+    ST._valP=fetchSnap('validation.json?v='+Math.floor(Date.now()/600000),'v4_validation')
+      .then(d=>{if(!d||!d.quadrantValidation)throw Error('离线验证文件格式异常');ST.val=d;return d})
+      .catch(e=>{ST.valErr=String(e&&e.message||e);return null})
+      .finally(()=>{ST.valLoading=false;ST._valP=null});
+    return ST._valP;
+  }
+
+  function coinOfMultiOi(symOrBase,moi){
+    const d=moi||ST.moi;
+    if(!d||!Array.isArray(d.coins)||!symOrBase)return null;
+    const raw=String(symOrBase).trim().toUpperCase();
+    const base=raw.endsWith('USDT')?raw.slice(0,-4).replace(/^(1000000|100000|10000|1000)/,''):raw;
+    return d.coins.find(c=>c.sym===raw||c.base===base)||null;
+  }
+
+  function stackedBarHtml(venues){
+    const segs=[];
+    for(const k of VENUE_ORDER){
+      const v=venues&&venues[k];
+      if(!v||!(v.share>0))continue;
+      const m=VENUE_META[k];
+      segs.push(`<i style="width:${v.share.toFixed(2)}%;background:${m.col}" title="${m.name}: ${fmtUsd(v.oi)} (${v.share.toFixed(1)}%)"></i>`);
+    }
+    return `<div class="v4-bar">${segs.join('')}</div>`;
+  }
+
+  /* ---------------- 1. 单币作战室：跨所 OI 与费率条 ---------------- */
+  function renderDetailMultiOi(sym){
+    if(typeof document==='undefined')return;
+    const strip=document.getElementById('dtLiveStrip');
+    if(!strip)return;
+    let box=document.getElementById('dtMultiOiBox');
+    if(!box){
+      box=document.createElement('div');
+      box.id='dtMultiOiBox';
+      box.className='v4-dt-moi';
+      strip.insertAdjacentElement('afterend',box);
+    }
+    if(typeof root.isTradFiSymbol==='function'&&root.isTradFiSymbol(sym)){
+      box.style.display='none';return;
+    }
+    if(!ST.moi){
+      box.style.display='none';
+      ensureMultiOi(false).then(d=>{if(d&&root.S?.dt?.sym===sym)renderDetailMultiOi(sym)});
+      return;
+    }
+    const row=coinOfMultiOi(sym,ST.moi);
+    if(!row){box.style.display='none';return}
+    box.style.display='';
+    const pills=VENUE_ORDER.filter(k=>row.venues[k]).map(k=>{
+      const v=row.venues[k],m=VENUE_META[k];
+      const frTxt=v.fr8h!=null?` · 8h费率 ${(v.fr8h*100).toFixed(4)}%`:'';
+      return `<span class="v4-vpill"><i style="background:${m.col}"></i><b>${m.short}</b> ${fmtUsd(v.oi)} <em>(${v.share.toFixed(0)}%${frTxt})</em></span>`;
+    }).join('');
+    box.innerHTML=
+      `<div class="row" style="justify-content:space-between;gap:6px;margin-bottom:4px">`+
+        `<span style="font-size:11.5px">🌐 <b>${esc(row.base)} 全网 ${row.venueCount} 所聚合永续 OI：${fmtUsd(row.totalOiUsd)}</b> <span class="mut">（币安占 ${row.binanceSharePct.toFixed(1)}%）</span></span>`+
+        `<span class="mut" style="font-size:11px">${row.frSpreadBps!=null?`跨所 8h 费率极差 <b class="${row.frSpreadBps>=5?'up':''}">${row.frSpreadBps.toFixed(2)} bps</b>`:''}</span>`+
+      `</div>`+
+      stackedBarHtml(row.venues)+
+      `<div class="v4-vpills">${pills}</div>`;
+  }
+
+  /* ---------------- 2. 机会页：五所永续 OI 聚合榜 ---------------- */
+  function sortMultiCoins(coins,sortKey,q){
+    const query=String(q||'').trim().toUpperCase();
+    let list=(coins||[]).filter(c=>!query||c.base.includes(query)||c.sym.includes(query));
+    list=list.slice();
+    if(sortKey==='spread')list.sort((a,b)=>(b.frSpreadBps??-1)-(a.frSpreadBps??-1)||b.totalOiUsd-a.totalOiUsd);
+    else if(sortKey==='offbn')list.sort((a,b)=>(a.binanceSharePct-b.binanceSharePct)||b.totalOiUsd-a.totalOiUsd);
+    else list.sort((a,b)=>b.totalOiUsd-a.totalOiUsd);
+    return list;
+  }
+
+  function renderOpMultiOi(){
+    if(typeof document==='undefined')return;
+    const opRes=document.getElementById('opResFold');
+    if(!opRes)return;
+    let fold=document.getElementById('opMultiOiFold');
+    if(!fold){
+      fold=document.createElement('details');
+      fold.id='opMultiOiFold';
+      fold.className='fold';
+      fold.innerHTML='<summary>全网多所永续 OI 聚合与费率差 <span>Binance · Bybit · Hyperliquid · Bitget · OKX</span></summary><div class="fold-body" id="opMultiOiHost"></div>';
+      opRes.insertAdjacentElement('afterend',fold);
+      fold.ontoggle=()=>{if(fold.open)renderOpMultiOi()};
+    }
+    const host=document.getElementById('opMultiOiHost');
+    if(!host)return;
+    if(!ST.moi){
+      if(ST.moiLoading){host.innerHTML='<p class="mut"><span class="spin"></span> 加载多所永续 OI 快照…</p>';return}
+      if(ST.moiErr){host.innerHTML=`<p class="mut">多所快照加载失败：${esc(ST.moiErr)} <button type="button" class="btn mini" id="v4MoiRetry">重试</button></p>`;
+        const b=host.querySelector('#v4MoiRetry');if(b)b.onclick=()=>{ensureMultiOi(true).then(renderOpMultiOi)};return}
+      ensureMultiOi(false).then(renderOpMultiOi);
+      host.innerHTML='<p class="mut"><span class="spin"></span> 加载多所永续 OI 快照…</p>';
+      return;
+    }
+    const d=ST.moi,vs=d.venueStats||{};
+    const ageMin=d.generatedAt?Math.max(0,Math.round((Date.now()-d.generatedAt)/60000)):null;
+    const venueSummary=VENUE_ORDER.map(k=>{
+      const s=vs[k]||{status:'missing',totalOiUsd:0},m=VENUE_META[k];
+      const pct=d.totals?.totalOiUsd>0?(s.totalOiUsd/d.totals.totalOiUsd*100):0;
+      return `<span class="chip"><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${m.col};margin-right:4px"></i>${m.name} <b>${s.status==='ok'?fmtUsd(s.totalOiUsd):esc(s.status)}</b>${s.status==='ok'?` (${pct.toFixed(1)}%)`:''}</span>`;
+    }).join('');
+    const list=sortMultiCoins(d.coins,ST.moiSort,ST.moiQ).slice(0,25);
+    const rowsHtml=list.map((r,i)=>{
+      const bn=r.venues.binance?.oi||0,bb=r.venues.bybit?.oi||0,hl=r.venues.hyperliquid?.oi||0,okx=r.venues.okx?.oi||0,bg=r.venues.bitget?.oi||0;
+      return `<tr>`+
+        `<td>${i+1}</td>`+
+        `<td><a href="javascript:void(0)" data-moi-sym="${esc(r.sym)}"><b>${esc(r.base)}</b></a></td>`+
+        `<td><b>${fmtUsd(r.totalOiUsd)}</b><div style="width:92px;margin-top:3px">${stackedBarHtml(r.venues)}</div></td>`+
+        `<td class="${r.binanceSharePct<35?'up':''}">${r.binanceSharePct.toFixed(1)}%</td>`+
+        `<td>${bn?fmtUsd(bn):'—'}</td>`+
+        `<td>${bb?fmtUsd(bb):'—'}</td>`+
+        `<td>${hl?fmtUsd(hl):'—'}</td>`+
+        `<td>${fmtUsd(okx+bg)}</td>`+
+        `<td class="${(r.frSpreadBps||0)>=5?'up':''}">${r.frSpreadBps!=null?r.frSpreadBps.toFixed(2)+' bps':'—'}</td>`+
+      `</tr>`;
+    }).join('')||`<tr><td colspan="9" style="text-align:center;color:var(--dim);padding:14px">无匹配合约</td></tr>`;
+
+    host.innerHTML=
+      `<div class="chips" style="margin:2px 0 8px"><span class="chip">全网总 OI <b>${fmtUsd(d.totals?.totalOiUsd)}</b></span>${venueSummary}<span class="chip">${ageMin!=null?`快照 ${ageMin}m 前`:''}</span></div>`+
+      `<div class="row" style="justify-content:space-between;gap:6px;margin-bottom:8px">`+
+        `<div class="seg">`+
+          `<button type="button" data-moi-s="total" class="${ST.moiSort==='total'?'on':''}">全网总 OI</button>`+
+          `<button type="button" data-moi-s="offbn" class="${ST.moiSort==='offbn'?'on':''}">外所主控度</button>`+
+          `<button type="button" data-moi-s="spread" class="${ST.moiSort==='spread'?'on':''}">跨所费率差</button>`+
+        `</div>`+
+        `<div class="row" style="gap:6px">`+
+          `<input id="v4MoiSearch" placeholder="筛币种，如 HYPE" value="${esc(ST.moiQ)}" style="background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:5px 9px;font-size:12px;width:128px">`+
+          `<button type="button" class="btn mini" id="v4MoiReload">↻</button>`+
+        `</div>`+
+      `</div>`+
+      `<div class="tblwrap"><table class="tbl"><thead><tr><th>#</th><th>币种</th><th>全网总 OI</th><th>币安占%</th><th>Binance</th><th>Bybit</th><th>Hyperliquid</th><th>OKX+Bitget</th><th>8h费率极差</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`+
+      `<p class="mut" style="margin-top:6px">口径：各所 USDT/USD 永续名义持仓横向加总，费率统一折算为 8h 等效基点差（1 bps = 0.01%）。用于识别主战场在币安之外的品种（如 Hyperliquid 主导标的）。</p>`;
+
+    host.querySelectorAll('[data-moi-s]').forEach(b=>b.onclick=()=>{ST.moiSort=b.dataset.moiS;renderOpMultiOi()});
+    const inp=host.querySelector('#v4MoiSearch');
+    if(inp)inp.oninput=()=>{ST.moiQ=inp.value;renderOpMultiOi();const i2=document.getElementById('v4MoiSearch');if(i2){i2.focus();i2.setSelectionRange(i2.value.length,i2.value.length)}};
+    const rl=host.querySelector('#v4MoiReload');
+    if(rl)rl.onclick=()=>{ensureMultiOi(true).then(renderOpMultiOi)};
+    host.querySelectorAll('[data-moi-sym]').forEach(a=>a.onclick=e=>{
+      e.preventDefault();
+      if(typeof root.setJumpContext==='function')root.setJumpContext(list.map(x=>x.sym),'多所OI榜');
+      if(typeof root.jumpSym==='function')root.jumpSym(a.dataset.moiSym);
+    });
+  }
+
+  /* ---------------- 3. 历史证据页 / 信号页 / 决策页：离线大样本实证面板 ---------------- */
+  function buildValidationHtml(d){
+    const sc=d.scope||{};
+    const wKey=ST.qWin||'1d';
+    const qBlock=(d.quadrantValidation||{})[wKey]||{quadrants:{},baseline:{}};
+    const qOrder=['trend','squeeze','flush','cover'];
+    const qRows=qOrder.map(k=>{
+      const q=(qBlock.quadrants||{})[k]||{label:k,n:0};
+      return `<tr>`+
+        `<td><b>${esc(q.label||k)}</b>${q.smallSample?' <span class="mut">· 小样本</span>':''}</td>`+
+        `<td>${q.n||0}</td>`+
+        `<td class="${cls(q.grossMeanPct)}">${fmtPct(q.grossMeanPct,3)}</td>`+
+        `<td class="${cls(q.netMeanPct)}"><b>${fmtPct(q.netMeanPct,3)}</b></td>`+
+        `<td class="${cls(q.medianPct)}">${fmtPct(q.medianPct,3)}</td>`+
+        `<td>${q.netWinRate!=null?q.netWinRate.toFixed(1)+'%':'—'}</td>`+
+        `<td class="${fin(q.tStat)&&Math.abs(q.tStat)>=1.96?(q.tStat>0?'up':'down'):'mut'}">${q.tStat!=null?(q.tStat>=0?'+':'')+q.tStat.toFixed(2):'—'}</td>`+
+      `</tr>`;
+    }).join('');
+
+    const bRows=((d.scoreCalibration||{}).buckets||[]).map(b=>
+      `<tr>`+
+        `<td><b>${esc(b.label)}</b>${b.smallSample?' <span class="mut">· 小样本</span>':''}</td>`+
+        `<td>${b.n}</td>`+
+        `<td class="${cls(b.grossMeanPct)}">${fmtPct(b.grossMeanPct,3)}</td>`+
+        `<td class="${cls(b.netMeanPct)}"><b>${fmtPct(b.netMeanPct,3)}</b></td>`+
+        `<td>${b.netWinRate!=null?b.netWinRate.toFixed(1)+'%':'—'}</td>`+
+        `<td class="${fin(b.tStat)&&Math.abs(b.tStat)>=1.96?(b.tStat>0?'up':'down'):'mut'}">${b.tStat!=null?(b.tStat>=0?'+':'')+b.tStat.toFixed(2):'—'}</td>`+
+      `</tr>`
+    ).join('');
+
+    const gRows=((d.exitGridValidation||{}).rows||[]).map(g=>
+      `<tr${g.isProdActive?' style="background:rgba(240,185,11,.08)"':''}>`+
+        `<td>${g.isProdActive?'<span class="bdg pick">★ 现行</span> ':''}<b>${esc(g.label)}</b></td>`+
+        `<td>${g.n}</td>`+
+        `<td>${g.winRate!=null?g.winRate.toFixed(1)+'%':'—'}</td>`+
+        `<td class="${cls(g.meanR)}">${g.meanR!=null?(g.meanR>=0?'+':'')+g.meanR.toFixed(3)+'R':'—'}</td>`+
+        `<td>${g.pf!=null?g.pf.toFixed(2):'—'}</td>`+
+        `<td>${g.timeoutPct!=null?g.timeoutPct.toFixed(1)+'%':'—'}</td>`+
+      `</tr>`
+    ).join('');
+
+    const stamp=d.generatedAt?new Date(d.generatedAt).toISOString().slice(0,16).replace('T',' ')+' UTC':'';
+    return `<div class="chips" style="margin:2px 0 8px">`+
+        `<span class="chip">引擎 <b>${esc(d.engine||'numpy')}</b></span>`+
+        `<span class="chip">样本池 <b>Top${sc.universeCount||0}</b></span>`+
+        `<span class="chip">日级观测 <b>${sc.totalDailyObs||0}</b></span>`+
+        `<span class="chip">1h 观测 <b>${sc.totalHourlyObs||0}</b></span>`+
+        `<span class="chip">双边成本扣减 <b>${sc.roundTripCostBps||10} bps</b></span>`+
+        (stamp?`<span class="chip">生成 <b>${stamp}</b></span>`:'')+
+      `</div>`+
+      `<div class="row" style="justify-content:space-between;margin:6px 0">`+
+        `<b style="font-size:12px">① ΔOI × Δ价格 四象限次日条件收益（已扣双边成本）</b>`+
+        `<div class="seg">`+
+          ['1d','2d','3d'].map(w=>`<button type="button" data-v4-qw="${w}" class="${wKey===w?'on':''}">${w.replace('d','天窗口')}</button>`).join('')+
+        `</div>`+
+      `</div>`+
+      `<div class="tblwrap" style="margin-bottom:10px"><table class="tbl"><thead><tr><th>象限分组 (|ΔOI|,|ΔP|≥5%)</th><th>观测数 n</th><th>次日毛均</th><th>扣费净均</th><th>净中位数</th><th>扣费正占比</th><th>t 统计量</th></tr></thead><tbody>${qRows}</tbody></table></div>`+
+      `<b style="font-size:12px;display:block;margin:8px 0 5px">② 多因子条件评分分档校准（1h 闭线顺动量未来 4h 扣费净收益）</b>`+
+      `<div class="tblwrap" style="margin-bottom:10px"><table class="tbl"><thead><tr><th>条件评分分档</th><th>样本数 n</th><th>4h 毛均</th><th>4h 扣费净均</th><th>扣费胜率</th><th>t 统计量</th></tr></thead><tbody>${bRows}</tbody></table></div>`+
+      `<b style="font-size:12px;display:block;margin:8px 0 5px">③ 顺势回踩基准结构：TP1 分仓 × 时间止损向量化网格（保守同柱先止损）</b>`+
+      `<div class="tblwrap"><table class="tbl"><thead><tr><th>出场参数组合</th><th>信号数 n</th><th>胜率</th><th>单笔均 R</th><th>PF</th><th>超时强平占比</th></tr></thead><tbody>${gRows}</tbody></table></div>`+
+      `<ul class="mut" style="margin:7px 0 0 16px;font-size:11.5px;line-height:1.55">${(d.warnings||[]).map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`;
+  }
+
+  function mountValidationCard(parentId,cardId,defaultOpen){
+    if(typeof document==='undefined')return;
+    const parent=document.getElementById(parentId);
+    if(!parent)return;
+    let card=document.getElementById(cardId);
+    if(!card){
+      card=document.createElement('details');
+      card.id=cardId;
+      card.className='card fold';
+      if(defaultOpen)card.open=true;
+      card.innerHTML='<summary><b>📊 离线大样本向量化实证校准（validation.json）</b><span>扣费净期望 · 评分单调性 · 时间止损网格</span></summary><div class="fold-body v4-val-body"></div>';
+      parent.appendChild(card);
+      card.ontoggle=()=>{if(card.open)paintValidationInto(card)};
+    }
+    if(card.open)paintValidationInto(card);
+  }
+
+  function paintValidationInto(card){
+    const body=card.querySelector('.v4-val-body');
+    if(!body)return;
+    if(!ST.val){
+      if(ST.valLoading){body.innerHTML='<p class="mut"><span class="spin"></span> 加载离线验证矩阵…</p>';return}
+      if(ST.valErr){body.innerHTML=`<p class="mut">离线验证数据未就绪：${esc(ST.valErr)}</p>`;return}
+      body.innerHTML='<p class="mut"><span class="spin"></span> 加载离线验证矩阵…</p>';
+      ensureValidation(false).then(()=>paintValidationInto(card));
+      return;
+    }
+    body.innerHTML=buildValidationHtml(ST.val);
+    body.querySelectorAll('[data-v4-qw]').forEach(b=>b.onclick=()=>{
+      ST.qWin=b.dataset.v4Qw;
+      document.querySelectorAll('#v4ValEvidence,#v4ValSignal,#v4ValDecide,#v4ValOpportunity').forEach(c=>{if(c&&c.open)paintValidationInto(c)});
+    });
+  }
+
+  function onNavigate(view){
+    if(view==='opportunity'){renderOpMultiOi();mountValidationCard('v-opportunity','v4ValOpportunity',false)}
+    else if(view==='detail'&&root.S?.dt?.sym)renderDetailMultiOi(root.S.dt.sym);
+    else if(view==='evidence')mountValidationCard('v-evidence','v4ValEvidence',true);
+    else if(view==='signal')mountValidationCard('v-signal','v4ValSignal',false);
+    else if(view==='decide')mountValidationCard('decideHost','v4ValDecide',false);
+  }
+
+  return Object.freeze({
+    ensureMultiOi,ensureValidation,coinOfMultiOi,sortMultiCoins,
+    buildValidationHtml,renderDetailMultiOi,renderOpMultiOi,mountValidationCard,onNavigate,
+    VENUE_META,VENUE_ORDER,_state:ST
+  });
+});

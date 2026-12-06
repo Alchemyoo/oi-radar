@@ -408,10 +408,34 @@
     };
   }
 
+  const KLINE_IV_MS={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000,'1d':86400000};
   const scanRequests=new Map();
+  /* V2：闭线 K 线按收盘时刻智能缓存（90s 自动刷新无需重复下载未变的历史闭线，请求量下降 ~95%；跨整点自动失效） */
   function decisionGet(url,timeout){
     if(scanRequests.has(url))return scanRequests.get(url);
-    const request=jget(url,timeout).catch(error=>{scanRequests.delete(url);throw error});
+    const load=()=>{
+      if(typeof reusePublic==='function'&&typeof url==='string'&&url.includes('/fapi/v1/klines?')&&!url.includes('startTime=')){
+        const m=/[?&]interval=([^&]+)/.exec(url);
+        const ivMs=m?KLINE_IV_MS[m[1]]:0;
+        if(ivMs>0){
+          const now=Date.now();
+          const expectedClosedEnd=Math.floor(now/ivMs)*ivMs-1;
+          const ttl=Math.max(2500,(ivMs-(now%ivMs))+2500);
+          return reusePublic('kl|'+url,ttl,()=>jget(url,timeout)).then(rows=>{
+            /* 若缓存跨过收盘边界且倒数第二根未追平上一闭合柱，强制重拉一次确保闭线零滞后 */
+            if(Array.isArray(rows)&&rows.length>=2){
+              const lastClosedEnd=Number(rows[rows.length-2]?.[6]);
+              if(Number.isFinite(lastClosedEnd)&&lastClosedEnd<expectedClosedEnd-ivMs){
+                return reusePublic('kl|'+url,ttl,()=>jget(url,timeout),true);
+              }
+            }
+            return rows;
+          });
+        }
+      }
+      return jget(url,timeout);
+    };
+    const request=load().catch(error=>{scanRequests.delete(url);throw error});
     scanRequests.set(url,request);
     return request;
   }
@@ -509,9 +533,13 @@
       }
     }
     const tickMap=new Map();
+    const gTick=(root.S&&root.S.tick&&typeof root.S.tick==='object')?root.S.tick:null;
     for(const t of (Array.isArray(tickArr)?tickArr:[])){
-      if(t.symbol&&t.symbol.endsWith('USDT')&&!STABLE_SKIP.has(t.symbol)){
-        tickMap.set(t.symbol,{px:+t.lastPrice,chg:+t.priceChangePercent,vol:+t.quoteVolume});
+      if(t.symbol&&t.symbol.endsWith('USDT')){
+        const px=+t.lastPrice,chg=+t.priceChangePercent,vol=+t.quoteVolume;
+        /* V2：同步刷新全局 S.tick，避免长会话挂机时总览与日内背景涨跌幅停留在首屏快照 */
+        if(gTick&&px>0)gTick[t.symbol]={...(gTick[t.symbol]||{}),px,chg,vol};
+        if(!STABLE_SKIP.has(t.symbol))tickMap.set(t.symbol,{px,chg,vol});
       }
     }
 
@@ -649,7 +677,8 @@
     /* 隔夜/周末大幅跳空保护：美股永续最近一根收线开盘跳空 >1.5% 时暂停开仓，等结构企稳 */
     if(isSk&&closedLtf[lastIdx-1]?.c>0&&Math.abs(closedLtf[lastIdx].o-closedLtf[lastIdx-1].c)/closedLtf[lastIdx-1].c>0.015)return null;
 
-    const livePx=liveBar.c;
+    /* V2：优先使用本轮 5s 内新鲜 ticker 现价，保证闭线缓存复用期间现价/偏离度依然实时 */
+    const livePx=(meta&&fin(meta.px)&&meta.px>0)?meta.px:liveBar.c;
     const closes=closedLtf.map(b=>b.c);
     const e10=calcEmaSeries(closes,10),e20=calcEmaSeries(closes,20),e50=calcEmaSeries(closes,50);
     const atrArr=calcAtrSeries(closedLtf,14),adxArr=calcAdxSeries(closedLtf,14),rsiArr=calcRsiSeries(closes,14);
@@ -1185,8 +1214,14 @@
     return (t&&t.riskScale!=null)?Number(t.riskScale):1;
   }
 
+  const CLOSED_LEDGER_STATUSES=['tp2_win','be_win','sl_loss','time_exit'];
+  /* 仅无核验错误的 v1 活跃单计入并发占槽，防止旧口径/历史缺口异常单永久卡死同币或同宏观桶名额 */
+  function isLiveActiveTrade(t){
+    return !!t&&(t.status==='open'||t.status==='pending')&&t.replayVersion===1&&!t.auditError;
+  }
+
   function ledgerSummary(){
-    const finished=DECIDE.ledger.filter(t=>['tp2_win','be_win','sl_loss'].includes(t.status));
+    const finished=DECIDE.ledger.filter(t=>CLOSED_LEDGER_STATUSES.includes(t.status));
     const closed=finished.filter(t=>t.replayVersion===1&&t.auditComplete&&!t.auditError);
     const legacyCnt=finished.length-closed.length;
     const cancelled=DECIDE.ledger.filter(t=>t.status==='cancelled'&&t.replayVersion===1&&t.auditComplete&&!t.auditError);
@@ -1215,20 +1250,22 @@
   function trackPlanInLedger(plan,isAutoShadow){
     const bucket=plan.macroBucket||macroBucketOf(plan);
     const bKey=bucket+'|'+plan.side;
-    const recentDup=DECIDE.ledger.find(t=>t.sym===plan.sym&&((t.status==='open'||t.status==='pending')||(isAutoShadow&&Date.now()-t.openedAt<12*3600*1000)));
+    const recentDup=DECIDE.ledger.find(t=>t.sym===plan.sym&&(isLiveActiveTrade(t)||(isAutoShadow&&!t.auditError&&Date.now()-t.openedAt<12*3600*1000)));
     if(recentDup){if(!isAutoShadow)toast(`${plan.base} 已在实盘盯盘账本中`);return false}
     /* 自动影子账本防扎堆铁律：同一宏观因子|方向最多只允许 1 笔进行中持仓，严禁多次扫描叠加同向贝塔 */
     if(isAutoShadow){
-      const activeBucketDup=DECIDE.ledger.find(t=>(t.status==='open'||t.status==='pending')&&((t.macroBucket||macroBucketOf(t))+'|'+t.side)===bKey);
+      const activeBucketDup=DECIDE.ledger.find(t=>isLiveActiveTrade(t)&&((t.macroBucket||macroBucketOf(t))+'|'+t.side)===bKey);
       if(activeBucketDup)return false;
     }
     const sz=calcSizing(plan);
     const now=Date.now();
     const tp1PctLabel=Math.round(TP1_WEIGHT*100);
+    /* V3：与 walkForwardAuditSymbol 回测严格对齐时间止损（波段 48×1h=48h，日内 44×15m=11h） */
+    const maxHoldMs=DECIDE.style==='swing'?48*3600000:44*900000;
     DECIDE.ledger.unshift({
       id:'tr_'+now+'_'+plan.sym,
       sym:plan.sym,base:plan.base,name:plan.name,isStock:!!plan.isStock,
-      macroBucket:bucket,style:DECIDE.style,replayVersion:1,auditComplete:false,tag:plan.tag,strategyVersion:plan.strategyVersion||'legacy-v8',
+      macroBucket:bucket,style:DECIDE.style,replayVersion:1,maxHoldMs,auditComplete:false,tag:plan.tag,strategyVersion:plan.strategyVersion||'legacy-v8',
       side:plan.side,execMode:plan.execMode,tier:plan.tier,auto:!!isAutoShadow,
       entry:plan.entry,sl:plan.sl,tp1:plan.tp1,tp2:plan.tp2,
       costPct:plan.costPct,riskScale:sz.scale||1,riskUsd:sz.effectiveRiskUsd,notional:sz.notional,
@@ -1399,7 +1436,7 @@
     if(!rows.length){
       h+=`<p class="mut" style="padding:8px 2px">暂无影子记录。符合条件的信号会自动入账，也可手动加入盯盘。仅按完整、已收盘的5分钟K线顺序模拟；开仓所在K线的边界区间不结算，同根止盈止损按保守规则处理。</p>`;
     }else{
-      const closedAsc=DECIDE.ledger.filter(t=>['tp2_win','be_win','sl_loss'].includes(t.status)&&t.replayVersion===1&&t.auditComplete&&!t.auditError).slice().sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt));
+      const closedAsc=DECIDE.ledger.filter(t=>CLOSED_LEDGER_STATUSES.includes(t.status)&&t.replayVersion===1&&t.auditComplete&&!t.auditError).slice().sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt));
       let eqSvg='';
       if(closedAsc.length>=1){
         const pts=[0];let acc=0;
@@ -1431,9 +1468,10 @@
           tp2_win:['🏆 TP1+TP2全胜','up'],
           be_win:['⚖️ TP1落袋+保本赢','up'],
           sl_loss:['🛑 止损离场','down'],
+          time_exit:['⏱️ 时间止损平仓','mut'],
           cancelled:['⚪ 踏空自动撤单','mut']
         };
-        const [stTxt,stCls]=stMap[t.status]||[t.status,'mut'];
+        const [stTxt,stCls]=stMap[t.status]||[esc(t.status),'mut'];
         const rRaw=(t.status==='open')?t.floatR:t.realizedR;
         const rVal=(rRaw!=null)?(rRaw*ledgerRiskScale(t)):null;
         const rStr=rVal!=null?`${rVal>=0?'+':''}${Number(rVal).toFixed(2)}R (${rRaw>=0?'+$':'-$'}${Math.abs(Math.round(rRaw*(t.riskUsd||100)))})`:'—';
@@ -1556,7 +1594,7 @@
           :`<span class="dc-slot-sub" title="同宏观方向已有2张更高分单，严禁叠加第3单">👀 同向备选观察</span>`;
         const mktTag=p.isStock?`<span class="bdg-sk">${esc(p.sectorName.replace(/^[^\s]+\s/,''))}</span>`:`<span class="dc-tag-crypto">加密永续</span>`;
         const enStr=fmtScale(p.entry,ref),slStr=fmtScale(p.sl,ref),tp1Str=fmtScale(p.tp1,ref),tp2Str=fmtScale(p.tp2,ref),curStr=fmtScale(p.close,ref);
-        const tracked=DECIDE.ledger.some(t=>t.sym===p.sym&&(t.status==='open'||t.status==='pending'));
+        const tracked=DECIDE.ledger.some(t=>t.sym===p.sym&&isLiveActiveTrade(t));
         const wfTxt=p.wf&&p.wf.n>=2?`滚动回测 ${p.wf.n}笔(胜率${p.wf.wr.toFixed(0)}%/均${p.wf.avgR>=0?'+':''}${p.wf.avgR.toFixed(2)}R)`:`新结构首触发`;
 
         html+=`<article class="dc-card ${isLong?'is-long':'is-short'}${p.tier==='S'?' is-stier':''}">`+
@@ -1713,6 +1751,7 @@
       if(navigator.clipboard?.writeText)navigator.clipboard.writeText(v).then(()=>toast('已复制价格 '+v));
     });
     if(typeof MarketStateUi!=='undefined')MarketStateUi.render(host,DECIDE,shown);
+    if(typeof ValidationView!=='undefined')ValidationView.mountValidationCard('decideHost','v4ValDecide',false);
   }
 
   function decideInit(){

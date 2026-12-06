@@ -14,7 +14,7 @@
   'use strict';
   const DEFAULT_INTERVAL = 300000;
   const ACTIVE = new Set(['pending', 'open']);
-  const TERMINAL = new Set(['cancelled', 'sl_loss', 'be_win', 'tp2_win']);
+  const TERMINAL = new Set(['cancelled', 'sl_loss', 'be_win', 'tp2_win', 'time_exit']);
   function fail(code, message) {
     const e = new Error(message); e.code = code; throw e;
   }
@@ -110,7 +110,18 @@
     if (trade.filledAt != null && time(trade.filledAt, 'filledAt') < time(trade.openedAt, 'openedAt')) fail('INVALID_TIME', 'filledAt precedes openedAt');
     const expiry = time(trade.openedAt, 'openedAt') + (trade.style === 'intraday' ? 2 : 8) * 3600000;
     if (!Number.isSafeInteger(expiry)) fail('INVALID_TIME', 'expiry exceeds safe timestamp range');
-    return { iv, now, weight, start, e, sl, tp1, tp2, long, cost, risk, be, expiry };
+    /* V3：可选最大持仓时长（时间止损），与回测 maxHold 口径对齐；未配置时保持原无限期行为以兼容旧记录 */
+    const rawMaxHold = opts.maxHoldMs !== undefined ? opts.maxHoldMs : trade.maxHoldMs;
+    let maxHoldMs = null;
+    if (rawMaxHold != null) {
+      maxHoldMs = time(rawMaxHold, 'maxHoldMs');
+      if (maxHoldMs < iv) fail('INVALID_MAX_HOLD', 'maxHoldMs must be at least one intervalMs');
+    }
+    if (trade.replayMaxHoldMs != null && maxHoldMs != null && number(trade.replayMaxHoldMs, 'replayMaxHoldMs') !== maxHoldMs) {
+      fail('MAX_HOLD_MISMATCH', 'do not change maxHoldMs during replay');
+    }
+    const effMaxHoldMs = trade.replayMaxHoldMs != null ? number(trade.replayMaxHoldMs, 'replayMaxHoldMs') : maxHoldMs;
+    return { iv, now, weight, start, e, sl, tp1, tp2, long, cost, risk, be, expiry, maxHoldMs: effMaxHoldMs };
   }
   /**
    * applyBars(trade, rawKlinesOrNormalizedBars, {now, intervalMs=300000, tp1Weight=0.72})
@@ -175,6 +186,7 @@
         out.auditedThrough = b.endT;
         out.auditedIntervalMs = p.iv;
         out.replayTp1Weight = p.weight;
+        if (p.maxHoldMs != null) out.replayMaxHoldMs = p.maxHoldMs;
         out.lastPx = b.c;
         result.processed++; result.changed = true;
         expected = b.t + p.iv;
@@ -204,6 +216,13 @@
             // Never re-use this candle's earlier low/high for the NEW stop or TP2.
           } else if (hadTp1 && (p.long ? b.h >= p.tp2 : b.l <= p.tp2)) {
             close('tp2_win', b.endT, p.tp2, r => 'TP1+TP2 全目标止盈 (' + r + 'R)');
+          }
+          if (out.status === 'open' && p.maxHoldMs != null) {
+            const holdSince = out.filledAt != null ? out.filledAt : time(trade.openedAt, 'openedAt');
+            if (b.endT + 1 - holdSince >= p.maxHoldMs) {
+              const hrs = Number((p.maxHoldMs / 3600000).toFixed(1));
+              close('time_exit', b.endT, b.c, r => '持仓满' + hrs + 'h时间止损按收盘平仓 (' + r + 'R)');
+            }
           }
           if (out.status === 'open') {
             out.lockedR = locked(); out.remainingWeight = remaining();

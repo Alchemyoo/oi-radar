@@ -6,7 +6,8 @@
 'use strict';
 const CG={rows:null,snapT:null,levels:null,loading:false,err:null,q:'',sort:'liq',dir:-1,open:{},
   sym:null,lvTab:'levels',lvOpen:false,tf:'1h',layers:{lv:true,ma:true},unit:'usd',
-  kline:{key:'',rows:null,err:'',loading:false},alerts:null};
+  kline:{key:'',rows:null,err:'',loading:false},alerts:null,
+  liveWin:900000,liveMinUsd:1000,liveOnlyCur:false};
 
 function cgSnapUrl(){return 'cg-snapshot.json?v='+Math.floor(Date.now()/300000)}
 function cgGet(url,ms){
@@ -119,12 +120,14 @@ function cgRender(){
   host.innerHTML=
     cgHeadHtml(r)+
     cgKpiHtml(r)+
+    cgLiveLiqShellHtml()+
     cgWsHtml(r)+
     cgBentoHtml(r)+
     cgFlowHtml(r)+
     cgTableHtml(rows)+
     cgNotesHtml(stamp,rows.length);
   cgBind();
+  cgLiveLiqPaint();
   cgChartTick();
   cgCheckAlerts();
 }
@@ -173,6 +176,68 @@ function cgKpiHtml(r){
       '<span class="v">'+it[1]+'</span>'+
       '<span class="s">'+(u?u+' · ':'')+it[2]+'</span>'+
     '</button>').join('')+'</div>';
+}
+
+/* V2 实时强平流终端块（币安 !forceOrder@arr，局部增量刷新，不重绘主图） */
+function cgFmtSpan(ms){
+  const s=Math.max(0,Math.floor((ms||0)/1000));
+  if(s<60)return s+'s';
+  const m=Math.floor(s/60),r=s%60;
+  return m>=60?(Math.floor(m/60)+'h'+(m%60)+'m'):(m+'m'+(r<10?'0':'')+r+'s');
+}
+function cgLiveLiqShellHtml(){
+  if(typeof LiveLiq==='undefined')return '';
+  return '<section class="card cg-liveliq" id="cgLiveLiq"><div id="cgLiveLiqBody"></div></section>';
+}
+function cgLiveLiqPaint(){
+  if(typeof LiveLiq==='undefined')return;
+  const body=typeof document!=='undefined'?document.getElementById('cgLiveLiqBody'):null;
+  if(!body)return;
+  const cur=cgCur(),curSym=cur?cgKey(cur):'BTC';
+  const win=CG.liveWin||900000,minUsd=CG.liveMinUsd||1000;
+  const allS=LiveLiq.summary(win,''),coinS=LiveLiq.summary(win,curSym);
+  const tops=LiveLiq.topCoins(win,8);
+  const tape=LiveLiq.tape({limit:12,minUsd,sym:CG.liveOnlyCur?curSym:''});
+  const winLbl=win===300000?'5m':(win===900000?'15m':'1h');
+  const stBadge=allS.connected
+    ?'<span class="lsLive"><i></i>实时连接 · 已监听 '+cgFmtSpan(allS.coveredMs)+'</span>'
+    :(allS.on?'<span class="muted" style="font-size:11px">连接币安实时流…</span>':'<span class="muted" style="font-size:11px">已暂停</span>');
+  const wins=[[300000,'5m'],[900000,'15m'],[3600000,'1h']].map(([w,l])=>'<button type="button" data-ll-win="'+w+'"'+(win===w?' class="on"':'')+'>'+l+'</button>').join('');
+  const mins=[[1000,'≥$1K'],[10000,'≥$10K'],[50000,'≥$50K']].map(([v,l])=>'<button type="button" data-ll-min="'+v+'"'+(minUsd===v?' class="on"':'')+'>'+l+'</button>').join('');
+  const topHtml=tops.length?tops.map(t=>
+    '<button type="button" class="cg-ll-chip" data-ll-sym="'+cgEsc(t.base)+'" title="切换至 '+cgEsc(t.base)+'">'+
+      '<b>'+cgEsc(t.base)+'</b><span>$'+fC(t.totalUsd)+'</span>'+
+      '<em class="'+((t.longPct||0)>=50?'down':'up')+'">'+(t.longPct!=null?('多'+t.longPct.toFixed(0)+'%'):'')+'</em>'+
+    '</button>').join(''):'<span class="muted" style="font-size:11.5px">等待窗口内强平事件推送…</span>';
+  const tapeHtml=tape.length?tape.map(ev=>{
+    const tStr=new Date(ev.ts).toISOString().slice(11,19);
+    return '<div class="cg-ll-row">'+
+      '<span class="muted">'+tStr+'</span>'+
+      '<b data-ll-sym="'+cgEsc(ev.base)+'" style="cursor:pointer">'+cgEsc(ev.base)+'</b>'+
+      '<span class="'+(ev.side==='long'?'down':'up')+'">'+(ev.side==='long'?'多强平':'空强平')+'</span>'+
+      '<span>'+cgPx(ev.px)+'</span>'+
+      '<b>$'+fC(ev.usd)+'</b>'+
+    '</div>';
+  }).join(''):'<p class="muted hint" style="margin:6px 0">当前筛选（'+(CG.liveOnlyCur?curSym+' · ':'全市场 · ')+'≥$'+fC(minUsd)+'）暂无新强平单</p>';
+  body.innerHTML=
+    '<div class="row" style="justify-content:space-between;gap:6px;margin-bottom:8px">'+
+      '<div class="row" style="gap:8px"><b>⚡ 币安秒级强平流（USDⓈ-M）</b>'+stBadge+'</div>'+
+      '<div class="row" style="gap:5px">'+
+        '<button type="button" class="btn mini'+(allS.on?' pri':'')+'" data-ll-toggle="1">'+(allS.on?'⏸ 暂停':'📡 开启')+'</button>'+
+        '<div class="seg">'+wins+'</div>'+
+        '<div class="seg">'+mins+'</div>'+
+        '<button type="button" class="btn mini'+(CG.liveOnlyCur?' pri':'')+'" data-ll-scope="1">'+(CG.liveOnlyCur?('仅 '+cgEsc(curSym)):'全市场')+'</button>'+
+      '</div>'+
+    '</div>'+
+    '<div class="cg-ll-kpis">'+
+      '<div class="cg-ll-kpi"><span>全市场 '+winLbl+' 强平下限（'+allS.count+'笔）</span><b>$'+fC(allS.totalUsd)+'</b><small><em class="down">多 $'+fC(allS.longUsd)+'</em> · <em class="up">空 $'+fC(allS.shortUsd)+'</em>'+(allS.largest?(' · 最大 '+cgEsc(allS.largest.base)+' $'+fC(allS.largest.usd)):'')+'</small></div>'+
+      '<div class="cg-ll-kpi"><span>'+cgEsc(curSym)+' '+winLbl+' 强平下限（'+coinS.count+'笔）</span><b>$'+fC(coinS.totalUsd)+'</b><small><em class="down">多 $'+fC(coinS.longUsd)+'</em> · <em class="up">空 $'+fC(coinS.shortUsd)+'</em></small></div>'+
+    '</div>'+
+    '<div class="cg-ll-grid">'+
+      '<div><div class="muted" style="font-size:11px;margin-bottom:4px">窗口强平热点 Top8（点击切币）</div><div class="cg-ll-chips">'+topHtml+'</div></div>'+
+      '<div><div class="muted" style="font-size:11px;margin-bottom:4px">最新逐笔强平（UTC）</div><div class="cg-ll-tape">'+tapeHtml+'</div></div>'+
+    '</div>'+
+    '<p class="muted hint" style="margin:6px 0 0">口径：币安 !forceOrder@arr 对每合约每 1000ms 仅推送最大一笔强平单，统计值为真实强平下限，仅统计开启后的监听时段（'+cgFmtSpan(allS.coveredMs)+'）。</p>';
 }
 
 /* L3 首屏工作区：主图 + 右栏（关键价位 / 多周期快照） */
@@ -549,17 +614,26 @@ function cgSaveAlert(sym,price,dir,notify){
   cgAlertsSave(a);
   return a.length;
 }
+function cgLivePxOf(sym){
+  if(typeof S!=='undefined'&&S&&S.tick){
+    const tk=S.tick[sym+'USDT']||S.tick['1000'+sym+'USDT'];
+    if(tk&&typeof tk.px==='number'&&Number.isFinite(tk.px)&&tk.px>0)return tk.px;
+  }
+  const row=(CG.rows||[]).find(r=>cgKey(r)===sym);
+  return (row&&typeof row.px==='number'&&Number.isFinite(row.px)&&row.px>0)?row.px:null;
+}
 function cgCheckAlerts(){
-  const r=cgCur();if(!r||r.px==null)return;
-  const sym=cgKey(r),px=r.px;
-  const a=cgAlerts();let changed=false;
+  const a=cgAlerts();if(!a.length)return;
+  let changed=false;
   a.forEach(x=>{
-    if(!x.on||x.fired||x.s!==sym)return;
+    if(!x.on||x.fired||!x.s)return;
+    const px=cgLivePxOf(String(x.s).toUpperCase());
+    if(px==null)return;
     const hit=x.dir==='down'?px<=x.price:px>=x.price;
     if(!hit)return;
     x.fired=Date.now();changed=true;
-    const msg='预警触发：'+sym+' '+(x.dir==='down'?'下穿 ≤ ':'上穿 ≥ ')+cgPx(x.price)+'（现价 '+cgPx(px)+'）';
-    toast(msg);
+    const msg='预警触发：'+x.s+' '+(x.dir==='down'?'下穿 ≤ ':'上穿 ≥ ')+cgPx(x.price)+'（现价 '+cgPx(px)+'）';
+    if(typeof toast==='function')toast(msg);
     if(x.notify&&typeof Notification!=='undefined'&&Notification.permission==='granted'){
       try{new Notification('OI 雷达·价格预警',{body:msg})}catch(e){}
     }
@@ -649,8 +723,14 @@ function cgCopyFallback(raw){
 
 function cgBind(){
   const q=$('#cgQ');
-  if(q)q.oninput=()=>{CG.q=q.value;cgRender();
-    const q2=$('#cgQ');if(q2){q2.focus();q2.setSelectionRange(q2.value.length,q2.value.length)}};
+  if(q)q.oninput=()=>{
+    CG.q=q.value;
+    clearTimeout(CG._qT);
+    CG._qT=setTimeout(()=>{
+      cgRender();
+      const q2=$('#cgQ');if(q2){q2.focus();q2.setSelectionRange(q2.value.length,q2.value.length)}
+    },120);
+  };
   $$('#cgSort button').forEach(b=>b.onclick=()=>{
     const k=b.dataset.k;
     if(CG.sort===k)CG.dir*=-1;else{CG.sort=k;CG.dir=-1}
@@ -658,7 +738,11 @@ function cgBind(){
   $$('#cgChips button').forEach(b=>b.onclick=e=>{
     e.stopPropagation();CG.sym=b.dataset.s;CG.open={};CG.lvOpen=false;cgRender()});
   $$('#cgUnit button').forEach(b=>b.onclick=e=>{e.stopPropagation();cgSetUnit(b.dataset.unit)});
-  $$('#cgSecWs [data-tf]').forEach(b=>b.onclick=()=>{CG.tf=b.dataset.tf;cgChartLoad()});
+  $$('#cgSecWs [data-tf]').forEach(b=>b.onclick=()=>{
+    CG.tf=b.dataset.tf;
+    $$('#cgSecWs [data-tf]').forEach(x=>x.classList.toggle('on',x===b));
+    cgChartLoad();
+  });
   $$('#cgSecWs [data-lay]').forEach(b=>b.onclick=()=>{
     const k=b.dataset.lay;CG.layers[k]=!CG.layers[k];
     b.classList.toggle('on',CG.layers[k]);cgChartDraw()});
@@ -692,10 +776,29 @@ function cgInit(){
     CG._rzBound=true;let rzRaf=0;
     window.addEventListener('resize',()=>{cancelAnimationFrame(rzRaf);rzRaf=requestAnimationFrame(()=>{if(typeof Layout==='undefined'||Layout.current==='cg')cgChartDraw()})});
   }
+  if(typeof LiveLiq!=='undefined'){
+    LiveLiq.ensureStarted();
+    if(!CG._liqSub)CG._liqSub=LiveLiq.subscribe(()=>{if(typeof Layout==='undefined'||Layout.current==='cg')cgLiveLiqPaint()});
+  }
   const host=$('#cgHost');
   if(host&&!host._cgBound){
     host._cgBound=true;
     host.addEventListener('click',e=>{
+      const llToggle=e.target.closest('[data-ll-toggle]');
+      if(llToggle&&typeof LiveLiq!=='undefined'){LiveLiq.toggle();cgLiveLiqPaint();return}
+      const llWin=e.target.closest('[data-ll-win]');
+      if(llWin){CG.liveWin=+llWin.dataset.llWin;cgLiveLiqPaint();return}
+      const llMin=e.target.closest('[data-ll-min]');
+      if(llMin){CG.liveMinUsd=+llMin.dataset.llMin;cgLiveLiqPaint();return}
+      const llScope=e.target.closest('[data-ll-scope]');
+      if(llScope){CG.liveOnlyCur=!CG.liveOnlyCur;cgLiveLiqPaint();return}
+      const llSym=e.target.closest('[data-ll-sym]');
+      if(llSym){
+        const s=llSym.dataset.llSym;
+        if((CG.rows||[]).some(r=>cgKey(r)===s)){CG.sym=s;CG.open={};CG.lvOpen=false;cgRender()}
+        else if(typeof jumpSym==='function')jumpSym(s+'USDT');
+        return;
+      }
       const t=e.target.closest('[data-copy]');
       if(!t)return;
       e.stopPropagation();

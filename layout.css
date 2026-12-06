@@ -254,6 +254,26 @@
 .dt-tac-card{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:8px 9px;margin-bottom:10px}
 .dt-tac-wrap{position:relative;height:300px;width:100%;overflow:hidden;margin-top:6px;border-radius:8px;background:#0d121c;border:1px solid rgba(35,44,63,.8)}
 @media(min-width:900px){.dt-tac-wrap{height:380px}}
+/* V2 实时强平流面板 */
+.cg-liveliq{padding:10px 12px;margin:8px 0}
+.cg-ll-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-bottom:8px}
+.cg-ll-kpi{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;display:flex;flex-direction:column;gap:2px}
+.cg-ll-kpi span{font-size:11px;color:var(--sub)}.cg-ll-kpi b{font-size:16px}.cg-ll-kpi small{font-size:11px;color:var(--dim)}.cg-ll-kpi em{font-style:normal}
+.cg-ll-grid{display:grid;grid-template-columns:1fr;gap:8px}@media(min-width:820px){.cg-ll-grid{grid-template-columns:1fr 1.25fr}}
+.cg-ll-chips{display:flex;flex-wrap:wrap;gap:5px}
+.cg-ll-chip{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:11.5px;display:inline-flex;align-items:center;gap:5px}
+.cg-ll-chip em{font-style:normal;font-size:10.5px}
+.cg-ll-tape{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:4px 8px;max-height:142px;overflow-y:auto;font-variant-numeric:tabular-nums}
+.cg-ll-row{display:grid;grid-template-columns:62px 58px 48px 1fr auto;gap:6px;align-items:center;font-size:11.5px;padding:2.5px 0;border-bottom:1px solid rgba(35,44,63,.45)}
+.cg-ll-row:last-child{border-bottom:none}
+/* V4 五所永续 OI 分布条与标签 */
+.v4-bar{display:flex;height:6px;border-radius:4px;overflow:hidden;background:var(--line);width:100%}
+.v4-bar i{display:block;height:100%}
+.v4-dt-moi{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:0 0 10px}
+.v4-vpills{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.v4-vpill{font-size:11px;color:var(--txt);display:inline-flex;align-items:center;gap:4px;background:rgba(10,13,19,.55);border:1px solid rgba(35,44,63,.8);border-radius:6px;padding:2px 6px}
+.v4-vpill i{width:6px;height:6px;border-radius:50%;display:inline-block}
+.v4-vpill em{font-style:normal;color:var(--sub);font-size:10.5px}
 #dtTacCanvas{display:block;width:100%;height:100%}
 .smc-act{display:inline-flex;gap:3px}
 .smc-act button{padding:2px 6px;font-size:10.5px;border-radius:5px;border:1px solid var(--line);background:var(--card2);color:var(--sub)}

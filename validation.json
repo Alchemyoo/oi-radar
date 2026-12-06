@@ -1,0 +1,400 @@
+{
+  "schemaVersion": 1,
+  "version": "offline-validation-v1",
+  "generatedAt": 1796552616357,
+  "engine": "numpy-2.5.5-vectorized",
+  "scope": {
+    "universeCount": 25,
+    "symbols": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "ZECUSDT",
+      "XRPUSDT",
+      "HYPEUSDT",
+      "STRKUSDT",
+      "BNBUSDT",
+      "DOGEUSDT",
+      "EVAAUSDT",
+      "CKBUSDT",
+      "NEARUSDT",
+      "1000PEPEUSDT",
+      "ALGOUSDT",
+      "BTWUSDT",
+      "ADAUSDT",
+      "SUIUSDT",
+      "ENAUSDT",
+      "UAIUSDT",
+      "LINKUSDT",
+      "UNIUSDT",
+      "MEMEUSDT",
+      "TAOUSDT",
+      "FIGHTUSDT",
+      "WLDUSDT"
+    ],
+    "dailyWindowDays": 30,
+    "hourlyBarsPerSymbol": 500,
+    "totalDailyObs": 700,
+    "totalHourlyObs": 10600,
+    "totalExitSignals": 667,
+    "roundTripCostBps": 10.0
+  },
+  "quadrantValidation": {
+    "1d": {
+      "baseline": {
+        "n": 700,
+        "grossMeanPct": 0.421,
+        "netMeanPct": 0.421,
+        "medianPct": -0.737,
+        "posRate": 41.7,
+        "netWinRate": 41.7,
+        "sePct": 0.695,
+        "tStat": 0.61,
+        "smallSample": false
+      },
+      "quadrants": {
+        "squeeze": {
+          "n": 1,
+          "grossMeanPct": 10.594,
+          "netMeanPct": 10.494,
+          "medianPct": 10.494,
+          "posRate": 100.0,
+          "netWinRate": 100.0,
+          "sePct": null,
+          "tStat": null,
+          "smallSample": true,
+          "label": "下跌增仓 (P↓·OI↑)"
+        },
+        "trend": {
+          "n": 50,
+          "grossMeanPct": 11.164,
+          "netMeanPct": 11.064,
+          "medianPct": 1.227,
+          "posRate": 54.0,
+          "netWinRate": 52.0,
+          "sePct": 5.327,
+          "tStat": 2.08,
+          "smallSample": false,
+          "label": "上涨增仓 (P↑·OI↑)"
+        },
+        "flush": {
+          "n": 90,
+          "grossMeanPct": 2.039,
+          "netMeanPct": 1.939,
+          "medianPct": 1.324,
+          "posRate": 66.7,
+          "netWinRate": 66.7,
+          "sePct": 2.315,
+          "tStat": 0.84,
+          "smallSample": false,
+          "label": "下跌减仓 (P↓·OI↓)"
+        },
+        "cover": {
+          "n": 0,
+          "grossMeanPct": null,
+          "netMeanPct": null,
+          "medianPct": null,
+          "posRate": null,
+          "netWinRate": null,
+          "sePct": null,
+          "tStat": null,
+          "smallSample": true,
+          "label": "上涨减仓 (P↑·OI↓)"
+        }
+      }
+    },
+    "2d": {
+      "baseline": {
+        "n": 675,
+        "grossMeanPct": 0.696,
+        "netMeanPct": 0.696,
+        "medianPct": -0.626,
+        "posRate": 43.1,
+        "netWinRate": 43.1,
+        "sePct": 0.715,
+        "tStat": 0.97,
+        "smallSample": false
+      },
+      "quadrants": {
+        "squeeze": {
+          "n": 6,
+          "grossMeanPct": -4.646,
+          "netMeanPct": -4.746,
+          "medianPct": -5.257,
+          "posRate": 16.7,
+          "netWinRate": 16.7,
+          "sePct": 3.85,
+          "tStat": -1.23,
+          "smallSample": true,
+          "label": "下跌增仓 (P↓·OI↑)"
+        },
+        "trend": {
+          "n": 59,
+          "grossMeanPct": 13.389,
+          "netMeanPct": 13.289,
+          "medianPct": 3.945,
+          "posRate": 57.6,
+          "netWinRate": 55.9,
+          "sePct": 5.152,
+          "tStat": 2.58,
+          "smallSample": false,
+          "label": "上涨增仓 (P↑·OI↑)"
+        },
+        "flush": {
+          "n": 138,
+          "grossMeanPct": 0.543,
+          "netMeanPct": 0.443,
+          "medianPct": 0.482,
+          "posRate": 55.1,
+          "netWinRate": 55.1,
+          "sePct": 1.037,
+          "tStat": 0.43,
+          "smallSample": false,
+          "label": "下跌减仓 (P↓·OI↓)"
+        },
+        "cover": {
+          "n": 0,
+          "grossMeanPct": null,
+          "netMeanPct": null,
+          "medianPct": null,
+          "posRate": null,
+          "netWinRate": null,
+          "sePct": null,
+          "tStat": null,
+          "smallSample": true,
+          "label": "上涨减仓 (P↑·OI↓)"
+        }
+      }
+    },
+    "3d": {
+      "baseline": {
+        "n": 650,
+        "grossMeanPct": 0.747,
+        "netMeanPct": 0.747,
+        "medianPct": -0.72,
+        "posRate": 41.7,
+        "netWinRate": 41.7,
+        "sePct": 0.74,
+        "tStat": 1.01,
+        "smallSample": false
+      },
+      "quadrants": {
+        "squeeze": {
+          "n": 7,
+          "grossMeanPct": -1.42,
+          "netMeanPct": -1.52,
+          "medianPct": -5.191,
+          "posRate": 14.3,
+          "netWinRate": 14.3,
+          "sePct": 6.668,
+          "tStat": -0.23,
+          "smallSample": true,
+          "label": "下跌增仓 (P↓·OI↑)"
+        },
+        "trend": {
+          "n": 62,
+          "grossMeanPct": 9.732,
+          "netMeanPct": 9.632,
+          "medianPct": -0.211,
+          "posRate": 48.4,
+          "netWinRate": 46.8,
+          "sePct": 3.937,
+          "tStat": 2.45,
+          "smallSample": false,
+          "label": "上涨增仓 (P↑·OI↑)"
+        },
+        "flush": {
+          "n": 183,
+          "grossMeanPct": 1.622,
+          "netMeanPct": 1.522,
+          "medianPct": 0.536,
+          "posRate": 55.7,
+          "netWinRate": 55.2,
+          "sePct": 1.766,
+          "tStat": 0.86,
+          "smallSample": false,
+          "label": "下跌减仓 (P↓·OI↓)"
+        },
+        "cover": {
+          "n": 2,
+          "grossMeanPct": -2.114,
+          "netMeanPct": -2.214,
+          "medianPct": -2.214,
+          "posRate": 0.0,
+          "netWinRate": 0.0,
+          "sePct": 0.447,
+          "tStat": -4.96,
+          "smallSample": true,
+          "label": "上涨减仓 (P↑·OI↓)"
+        }
+      }
+    }
+  },
+  "scoreCalibration": {
+    "horizon": "4h",
+    "note": "按已收盘 1h 动量方向计算未来 4h 顺向收益并扣除双边成本，用于检验多因子条件分各分档的区分度。",
+    "buckets": [
+      {
+        "n": 5041,
+        "grossMeanPct": 0.019,
+        "netMeanPct": -0.081,
+        "medianPct": -0.089,
+        "posRate": 50.1,
+        "netWinRate": 47.3,
+        "sePct": 0.054,
+        "tStat": -1.5,
+        "smallSample": false,
+        "bucket": "lt50",
+        "label": "<50 分（弱条件）"
+      },
+      {
+        "n": 2389,
+        "grossMeanPct": -0.132,
+        "netMeanPct": -0.232,
+        "medianPct": -0.201,
+        "posRate": 47.1,
+        "netWinRate": 44.3,
+        "sePct": 0.108,
+        "tStat": -2.15,
+        "smallSample": false,
+        "bucket": "50_60",
+        "label": "50–59 分（中性）"
+      },
+      {
+        "n": 1746,
+        "grossMeanPct": 0.411,
+        "netMeanPct": 0.311,
+        "medianPct": -0.221,
+        "posRate": 47.5,
+        "netWinRate": 45.8,
+        "sePct": 0.183,
+        "tStat": 1.7,
+        "smallSample": false,
+        "bucket": "60_75",
+        "label": "60–74 分（次优候选）"
+      },
+      {
+        "n": 809,
+        "grossMeanPct": 2.053,
+        "netMeanPct": 1.953,
+        "medianPct": -0.049,
+        "posRate": 50.6,
+        "netWinRate": 49.2,
+        "sePct": 0.518,
+        "tStat": 3.77,
+        "smallSample": false,
+        "bucket": "gte75",
+        "label": "≥75 分（多因子共振）"
+      }
+    ]
+  },
+  "exitGridValidation": {
+    "note": "顺势 EMA20 回踩确认结构在保守同柱先止损规则下的 TP1 分仓比例 × 时间止损网格实证（★ 为 v3 现行生产参数）。",
+    "rows": [
+      {
+        "tp1WeightPct": 50,
+        "maxHoldHours": 24,
+        "label": "TP1平50% · 24h时间止损",
+        "n": 667,
+        "winRate": 56.4,
+        "meanR": -0.016,
+        "pf": 0.96,
+        "timeoutPct": 6.4,
+        "isProdActive": false
+      },
+      {
+        "tp1WeightPct": 50,
+        "maxHoldHours": 48,
+        "label": "TP1平50% · 48h时间止损",
+        "n": 667,
+        "winRate": 55.9,
+        "meanR": -0.021,
+        "pf": 0.95,
+        "timeoutPct": 0.6,
+        "isProdActive": false
+      },
+      {
+        "tp1WeightPct": 50,
+        "maxHoldHours": 120,
+        "label": "TP1平50% · 120h近似无上限",
+        "n": 667,
+        "winRate": 55.9,
+        "meanR": -0.02,
+        "pf": 0.95,
+        "timeoutPct": 0.0,
+        "isProdActive": false
+      },
+      {
+        "tp1WeightPct": 72,
+        "maxHoldHours": 24,
+        "label": "TP1平72% · 24h时间止损",
+        "n": 667,
+        "winRate": 56.4,
+        "meanR": -0.022,
+        "pf": 0.95,
+        "timeoutPct": 6.4,
+        "isProdActive": false
+      },
+      {
+        "tp1WeightPct": 72,
+        "maxHoldHours": 48,
+        "label": "TP1平72% · 48h时间止损",
+        "n": 667,
+        "winRate": 55.9,
+        "meanR": -0.028,
+        "pf": 0.94,
+        "timeoutPct": 0.6,
+        "isProdActive": true
+      },
+      {
+        "tp1WeightPct": 72,
+        "maxHoldHours": 120,
+        "label": "TP1平72% · 120h近似无上限",
+        "n": 667,
+        "winRate": 55.9,
+        "meanR": -0.028,
+        "pf": 0.94,
+        "timeoutPct": 0.0,
+        "isProdActive": false
+      },
+      {
+        "tp1WeightPct": 100,
+        "maxHoldHours": 24,
+        "label": "TP1平100% · 24h时间止损",
+        "n": 667,
+        "winRate": 56.4,
+        "meanR": -0.031,
+        "pf": 0.93,
+        "timeoutPct": 2.1,
+        "isProdActive": false
+      },
+      {
+        "tp1WeightPct": 100,
+        "maxHoldHours": 48,
+        "label": "TP1平100% · 48h时间止损",
+        "n": 667,
+        "winRate": 55.9,
+        "meanR": -0.037,
+        "pf": 0.92,
+        "timeoutPct": 0.3,
+        "isProdActive": false
+      },
+      {
+        "tp1WeightPct": 100,
+        "maxHoldHours": 120,
+        "label": "TP1平100% · 120h近似无上限",
+        "n": 667,
+        "winRate": 55.9,
+        "meanR": -0.038,
+        "pf": 0.91,
+        "timeoutPct": 0.0,
+        "isProdActive": false
+      }
+    ]
+  },
+  "warnings": [
+    "离线统计属于历史条件分布描述，含当前活跃标的幸存者偏差与跨币横截面相关性，t 统计量未做聚类稳健修正。",
+    "所有净均值与净胜率已统一扣除双边 10 bps (0.10%) 手续费与滑点估算，不含极端行情穿仓滑点与资金费。",
+    "样本量 n<30 的分组已标记 smallSample，仅供描述观察，不构成未来交易胜率承诺。"
+  ]
+}

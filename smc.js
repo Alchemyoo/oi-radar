@@ -103,10 +103,10 @@ const SmcCore=(function(){
     }
     const last=n-1,close=bars[last].c,atrNow=A[last]||0;
     const pdPos=(swingHigh!=null&&swingLow!=null&&swingHigh>swingLow)?(close-swingLow)/(swingHigh-swingLow):null;
-    let liveObs=obs.filter(o=>o.state!==2).slice(-8);
-    if(!liveObs.length)liveObs=obs.slice(-3);
+    /* V3 修复：已跌破/涨破失效的 OB (state===2) 绝不回退混入 liveObs，杜绝失效订单块虚增 +20 分 */
+    const liveObs=obs.filter(o=>o.state!==2).slice(-8);
     const liveFvgs=fvgs.filter(f=>f.state!==2).slice(-8);
-    const nearOB=liveObs.filter(o=>atrNow&&(o.dir===1?o.top>=close-atrNow*4:o.bottom<=close+atrNow*4));
+    const nearOB=liveObs.filter(o=>o.state!==2&&atrNow&&(o.dir===1?o.top>=close-atrNow*4:o.bottom<=close+atrNow*4));
     const unsweptBsl=swingsH.filter(x=>!x.swept&&x.price>close).sort((a,b)=>a.price-b.price);
     const unsweptSsl=swingsL.filter(x=>!x.swept&&x.price<close).sort((a,b)=>b.price-a.price);
     let score=0;const parts=[];
@@ -350,11 +350,20 @@ function smcMount(){
   }
 }
 
-async function smcEnsureData(sym,tf){
+async function smcEnsureData(sym,tf,preloadedBars){
   tf=tf||SMCUI.tf||'15m';
   const key=sym+'|'+tf;
   const hit=SMCUI.cache.get(key);
-  if(hit&&Date.now()-hit.t<3*60*1000)return hit.res;
+  if(hit&&Date.now()-hit.t<3*60*1000&&!Array.isArray(preloadedBars))return hit.res;
+  /* 若调用方（如 dtTacticalLoad）已拉取同周期 K 线，直接复用，消除重复网络请求 */
+  if(Array.isArray(preloadedBars)&&preloadedBars.length>=35){
+    const res=SmcCore.analyze(preloadedBars,{sLen:10});
+    if(res){
+      SMCUI.cache.set(key,{t:Date.now(),res});
+      while(SMCUI.cache.size>120)SMCUI.cache.delete(SMCUI.cache.keys().next().value);
+      return res;
+    }
+  }
   /* 同一 sym|tf 的在途请求去重：切周期时 dtTacticalLoad 与 smcRender 会同时调用，原先最多发 3 个相同请求 */
   const pend=(SMCUI.pending||(SMCUI.pending=new Map()));
   if(pend.has(key))return pend.get(key);

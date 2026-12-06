@@ -1,0 +1,66 @@
+name: Offline validation and multi-venue OI
+
+on:
+  workflow_dispatch:
+    inputs:
+      universe:
+        description: 'Top liquid symbols for offline validation'
+        required: false
+        default: '30'
+  schedule:
+    - cron: '35 2 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: oi-radar-offline-validation
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install scientific and exchange packages
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install numpy ccxt
+          python3 -m py_compile multi-oi-collector.py offline-validator.py tools/gen_smc_golden.py
+
+      - name: Collect multi-venue OI snapshot
+        run: |
+          python3 multi-oi-collector.py --use-ccxt --output multi-oi-snapshot.json
+
+      - name: Run vectorized offline validation
+        env:
+          UNIVERSE: ${{ inputs.universe || '30' }}
+        run: |
+          python3 offline-validator.py --universe "$UNIVERSE" --output validation.json
+
+      - name: Verify regression and schema tests
+        run: |
+          node --test v2-realtime.test.js v3-credibility.test.js v4-offline.test.js
+
+      - name: Commit updated snapshots
+        run: |
+          git config user.name 'oi-radar-validator[bot]'
+          git config user.email 'oi-radar-validator[bot]@users.noreply.github.com'
+          git pull --rebase origin main
+          git add multi-oi-snapshot.json validation.json
+          if git diff --cached --quiet; then
+            echo 'Snapshots unchanged; no commit needed.'
+          else
+            git commit -m "chore: refresh offline validation and multi-venue OI"
+            git push origin HEAD:main
+          fi

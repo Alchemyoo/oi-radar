@@ -5,8 +5,10 @@
 本项目为**纯静态前端 Web 应用（支持移动端/桌面端自适应及 PWA 主屏幕安装）**，搭配可选的离线 JSON 快照采集脚本：
 
 - **前端核心文件**：
-  - `index.html` / `layout.js` / `layout.css`：主框架、单币战术作战室（K 线 + 24h VWAP + SMC OB/FVG + 入场/止损/止盈画线 + 以损定量仓位计算器）
-  - `decision.js`：默认首页 **「🎯 决策」** 多周期（`1h+15m` / `4h+1h`）自动做多/做空、入场方式（现价/限价）、止损 `SL` 与分批止盈 `TP1/TP2` 决策引擎
+  - `index.html` / `layout.js` / `layout.css` / `tac-chart.js`：主框架、单币战术作战室（TradingView Lightweight Charts 交互式 K 线 + 24h VWAP + SMC OB/FVG + 实时爆仓气泡 + 入场/止损/止盈画线 + 以损定量仓位计算器）
+  - `decision.js` / `ledger-replay.js` / `ledger-audit.js` / `market-state.js` / `market-state-ui.js`：默认首页 **「🎯 决策」** 多周期（`1h+15m` / `4h+1h`）闭线决策引擎、K 线收盘智能缓存、带 `48h/11h` 时间止损的因果影子账本与市场状态诊断
+  - `live-liq.js`：币安 USDⓈ-M `!forceOrder@arr` 全市场秒级实时强平流引擎（清算页实时统计 + 作战室 K 线爆仓气泡叠加）
+  - `validation-view.js` / `multi-oi-collector.py` / `offline-validator.py`：五所永续 OI 与 8h 等效费率差聚合视图（Binance / Bybit / Hyperliquid / Bitget / OKX）及 NumPy 向量化大样本离线实证校准面板（`validation.json`）
   - `stock.js`：**「📈 股票」** 币安 TradFi 美股/ETF/独角兽/大宗商品永续合约终端（含美东盘前/盘中/盘后/夜盘状态雷达与板块热度）
   - `smc.js`：SMC 市场结构（BOS / CHoCH / OB / FVG / 未扫流动性池）与风险收益速算模块
   - `rolling-scan.js` / `rolling-oi.js` / `radar.js` / `strong.js` / `ls-ratio.js` / `coin-evidence.js`：OI 异动扫描（含 `data.binance.vision` 浏览器直连扫描）、强势榜、大户多空比与证据面板
