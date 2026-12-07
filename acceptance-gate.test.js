@@ -895,3 +895,225 @@ test('I / P2-1..P2-5：LF许可证零CRLF、隐藏页重连取消、挂单同棒
     global.document=prevDoc;
   }
 });
+
+test('J / 20261207-1741 生产验收十二项全量回归门禁 (P1-01/02 + P2-01..P2-10)',async()=>{
+  const OrderFlowCore=require('./orderflow.js');
+  const MarketStateUi=require('./market-state-ui.js');
+  const {futureCohort}=require('./tools/market-state-diagnostics.js');
+  const IV5=300000,IV1=60000,H=3600000,NOW=Date.UTC(2026,11,7,9,40);
+
+  const mkSeries=(iv,n,fn,end=NOW)=>Array.from({length:n},(_,i)=>{
+    const d=fn(i),t=end-(n-i)*iv;
+    return [t,d.o,d.h,d.l,d.c,d.q>0?d.q/d.c:0,t+iv-1,d.q,d.trades===undefined?100:d.trades,0,d.tbq===undefined?(d.q+d.delta)/2:d.tbq];
+  });
+  const healthy5=mkSeries(IV5,40,i=>i===28?{o:98.6,h:98.8,l:97.5,c:98.5,q:320000,delta:-65000,trades:120}:i===29?{o:98.5,h:99.4,l:98.4,c:99.2,q:260000,delta:48000}:i>=37?{o:99.6,h:100.6,l:99.5,c:100.4,q:300000,delta:42000,trades:85}:{o:99.5,h:100.2,l:99.2,c:99.7,q:200000,delta:4000});
+  const healthy1=mkSeries(IV1,65,i=>i>=60?{o:100.1,h:100.5,l:100,c:100.4,q:60000,delta:9000,trades:32}:{o:100,h:100.3,l:99.9,c:100.1,q:45000,delta:2500,trades:40});
+  const trap1=mkSeries(IV1,65,i=>i>=62?{o:100.2,h:100.3,l:99.2,c:99.3,q:90000,delta:-24000,trades:60}:{o:100.2,h:100.6,l:100,c:100.4,q:45000,delta:3000,trades:40});
+
+  class FrozenClock extends Date{constructor(...args){super(...(args.length?args:[NOW]))}static now(){return NOW}}
+  const runRefine=async(raw5,raw1,over={})=>{
+    const map={'TESTUSDT|5m':raw5,'TESTUSDT|1m':raw1};
+    const h=makeDecisionHost({
+      Date:FrozenClock,OrderFlowCore,
+      jget:async url=>{
+        const m=/symbol=([^&]+)&interval=([^&]+)/.exec(url);
+        const v=m&&map[m[1]+'|'+m[2]];
+        if(v instanceof Error)throw v;
+        return v||[];
+      }
+    });
+    const basePlan={
+      sym:'TESTUSDT',base:'TEST',name:'TEST',isStock:false,side:'long',execMode:'market',tier:'A',
+      tag:'顺势回踩确认',score:75,estExpR:0.24,wf:{n:4,wr:75,avgR:0.32},
+      close:100.4,entry:100.4,sl:97.8,tp1:102.6,tp2:106,atr:1.4,costPct:0.08,
+      reasons:['主信号触发'],invalidNote:'原始铁律',...over
+    };
+    return h.c.refinePlansWithMicroOrderFlow([basePlan]);
+  };
+
+  /* P1-01(a)：缺失 takerBuyQuoteVolume (null) 严禁补 0 制造 -100% 假卖流误删候选 */
+  const neutral5=mkSeries(IV5,40,i=>i>=37?{o:100.2,h:100.3,l:99.9,c:99.99,q:200000,delta:15000}:{o:100,h:100.4,l:99.9,c:100.2,q:200000,delta:15000});
+  const noTbq5=neutral5.map(k=>{const c=k.slice();c[10]=null;return c});
+  const anNoTbq=OrderFlowCore.analyzeWindow(OrderFlowCore.parseClosedMicroKlines(noTbq5,IV5,NOW),'long',{intervalMs:IV5,asOf:NOW});
+  a.equal(anNoTbq.usable,false);
+  a.equal(anNoTbq.reason,'missing_executed_flow');
+  const refNoTbq=await runRefine(noTbq5,healthy1);
+  a.equal(refNoTbq.vetoed,0,'缺失主动买额时严禁制造假 bleedTrap 一票否决候选');
+  a.equal(refNoTbq.plans.length,1);
+
+  /* P1-01(b)：缺失 trades (null) 严禁补 1 制造 100x 巨单虚假升 S */
+  const fading5=mkSeries(IV5,40,i=>i===14?{o:98.6,h:98.8,l:97.5,c:98.5,q:200000,delta:-65000}:i===15?{o:98.5,h:99.4,l:98.4,c:99.2,q:200000,delta:48000}:{o:99.6,h:100.6,l:99.5,c:100.4,q:200000,delta:i>=34?12000:60000});
+  const missingTrades5=fading5.map(k=>{const c=k.slice();if(c[0]>=NOW-3*IV5)c[8]=null;return c});
+  const anNoTr=OrderFlowCore.analyzeWindow(OrderFlowCore.parseClosedMicroKlines(missingTrades5,IV5,NOW),'long',{intervalMs:IV5,asOf:NOW});
+  a.equal(anNoTr.clipRatio,null,'笔数缺失时 clipRatio 必须为 null，严禁伪造 100x');
+  a.equal(anNoTr.highConviction,false);
+  const refNoTr=await runRefine(missingTrades5,healthy1);
+  a.equal(refNoTr.plans[0].tier,'A','笔数缺失不得触发高笔均拐点虚假晋升 S 级');
+  a.equal(refNoTr.plans[0].score,79);
+
+  /* P1-01(c)：全 0 无成交窗口必须识别为 no_executed_volume 并标记“微观未验证” */
+  const zero5=mkSeries(IV5,40,()=>({o:100,h:101,l:99,c:100,q:0,delta:0,trades:0}));
+  const anZero=OrderFlowCore.analyzeWindow(OrderFlowCore.parseClosedMicroKlines(zero5,IV5,NOW),'long',{intervalMs:IV5,asOf:NOW});
+  a.equal(anZero.usable,false);
+  a.equal(anZero.reason,'no_executed_volume');
+  const refBothFail=await runRefine(new Error('5m down'),new Error('1m down'));
+  a.equal(refBothFail.plans[0].microFlow.grade,'unverified');
+  a.match(refBothFail.plans[0].microFlow.badge,/微观未验证/);
+
+  /* P1-02：隔日 24h 旧 5m 窗口绝不可与当前 1m 组成假“双周期共振”升 S */
+  const stale5=healthy5.map(k=>{const c=k.slice();c[0]-=24*H;c[6]-=24*H;return c});
+  const anStale5=OrderFlowCore.analyzeWindow(OrderFlowCore.parseClosedMicroKlines(stale5,IV5,NOW),'long',{intervalMs:IV5,asOf:NOW});
+  a.equal(anStale5.usable,false);
+  a.equal(anStale5.reason,'stale_window');
+  const refStale5=await runRefine(stale5,healthy1);
+  a.notEqual(refStale5.plans[0].tier,'S','24h 过期 5m 严禁与当前 1m 组成双共振升 S');
+  a.notEqual(refStale5.plans[0].microFlow.grade,'dual_s_confirm');
+
+  /* P2-08：解释忠实性（5m 缺失不称“5m有效”；原 limit 单不称“已转挂单”；未破 VWAP 不称“失守微观VWAP”） */
+  const refMiss5=await runRefine(new Error('5m down'),trap1);
+  a.doesNotMatch(refMiss5.plans[0].reasons.join(' '),/5m结构有效|5m结构未见/);
+  a.match(refMiss5.plans[0].reasons.join(' '),/5m微观未验证/);
+  const refOrigLim=await runRefine(healthy5,trap1,{execMode:'limit'});
+  a.equal(refOrigLim.delayed,0);
+  a.doesNotMatch(refOrigLim.plans[0].reasons.join(' '),/已将市价候选转为|已自动放弃市价/);
+  a.match(refOrigLim.plans[0].reasons.join(' '),/维持原回踩限价挂单/);
+  const aboveVwapBleed=mkSeries(IV5,40,i=>i>=38?{o:110,h:110.5,l:108.5,c:109,q:260000,delta:-52000}:{o:100,h:101,l:99,c:100,q:200000,delta:0});
+  const anAboveBleed=OrderFlowCore.analyzeWindow(OrderFlowCore.parseClosedMicroKlines(aboveVwapBleed,IV5,NOW),'long',{intervalMs:IV5,asOf:NOW});
+  a.equal(anAboveBleed.bleedTrap,true);
+  a.equal(anAboveBleed.aboveMicroVwap,true);
+  a.doesNotMatch(anAboveBleed.trapReasons.join(' '),/失守微观VWAP|跌破微观VWAP/);
+
+  /* P2-01：筹码路径完全在历史分布区间外（long/short 对称）严禁 clamp 到边缘箱判重度阻力墙 */
+  for(const side of ['long','short']){
+    const vpBars=Array.from({length:72},(_,i)=>side==='long'
+      ?{t:i*H,o:99.95,c:99.95,h:100,l:i===0?90:99.9,v:100,q:9995}
+      :{t:i*H,o:90.05,c:90.05,h:i===0?100:90.1,l:90,v:100,q:9005});
+    const vp=SmcCore.volumeProfile(vpBars,71,{win:72,bins:24});
+    const pp=SmcCore.evalPathwayProfile(vp,side==='long'?100.5:89.5,side==='long'?102:88,1,side);
+    a.equal(pp.outOfProfile,true);
+    a.equal(pp.heavyWall,false,`${side} 越界突破路径不得把身后边缘箱判为前方重墙`);
+    a.equal(pp.extremeWall,false);
+    a.equal(pp.maxPathDensity,0);
+    a.equal(pp.meanPathDensity,0);
+  }
+
+  /* P2-02：归档库 QuotaExceededError 写失败时，严禁裁剪删除内存与主表中的溢出记录 */
+  const failStore=new Map();
+  const hQuota=makeDecisionHost({
+    localStorage:{
+      getItem:k=>failStore.get(k)||null,
+      setItem:(k,v)=>{
+        if(k==='oif_live_ledger_archive_v3')throw new Error('QuotaExceededError');
+        failStore.set(k,v);
+      }
+    }
+  });
+  hQuota.s.ledger=Array.from({length:215},(_,i)=>({
+    id:'q_'+i,sym:'BTCUSDT',base:'BTC',side:'long',execMode:'market',status:'tp2_win',
+    replayVersion:1,auditComplete:true,realizedR:1,riskUsd:100,baseRiskUsd:100,effectiveAccountScale:1,
+    openedAt:NOW-H-i*1000,closedAt:NOW-i*1000
+  }));
+  const savedOk=hQuota.t.saveLedger();
+  a.equal(savedOk,false);
+  a.equal(hQuota.s.ledger.length,215,'归档写失败时内存必须无损保留全部 215 条记录');
+  a.equal(JSON.parse(failStore.get('oif_live_ledger_v3')).length,215);
+  a.equal(hQuota.t.ledgerSummary().verifiedCnt,215);
+  a.equal(hQuota.t.ledgerSummary().totR,215);
+  a.ok(hQuota.s.storageErr.length>0);
+
+  /* P2-03：限价单 maxHold=48h 时间止损与 LedgerReplay 5m 回放严格同截止时刻与同净 R（不偷吃第 49 小时） */
+  const hHold=makeDecisionHost();
+  const ltf51=Array.from({length:51},(_,i)=>({t:i*H,endT:(i+1)*H-1,o:100,h:i===0?103:106,l:i===0?101:99,c:i===0?102:(i===49?105:100)}));
+  const m5_600=Array.from({length:50*12},(_,i)=>{
+    const hr=Math.floor(i/12);
+    return {t:i*IV5,endT:(i+1)*IV5-1,o:hr===0?102:100,h:hr===0?103:106,l:hr===0?101:99,c:hr===0?102:(hr===49?105:100)};
+  });
+  const simHold=hHold.t.simOneTrade(ltf51,0,'long','limit',100,90,110,120,0.001,48);
+  const repHold=Replay.applyBars({
+    sym:'BTCUSDT',side:'long',execMode:'limit',style:'swing',status:'pending',
+    entry:100,sl:90,tp1:110,tp2:120,costPct:0.1,openedAt:H,filledAt:null,hitTp1:false,maxHoldMs:48*H,replayVersion:1
+  },m5_600,{now:51*H});
+  a.equal(ltf51[simHold.exitIdx].endT,repHold.trade.closedAt,'simOneTrade 与 LedgerReplay 时间止损截止毫秒严格一致 (48h)');
+  a.equal(Number(simHold.r.toFixed(2)),repHold.trade.realizedR);
+
+  /* P2-04：挂单成交率只统计限价单，99 笔市价成交 + 1 笔限价撤单必须得 0% 而非 99% */
+  const hFill=makeDecisionHost();
+  hFill.s.ledger=Array.from({length:99},(_,i)=>({
+    id:'m_'+i,sym:'BTCUSDT',execMode:'market',status:'tp2_win',replayVersion:1,auditComplete:true,realizedR:1,riskUsd:100,baseRiskUsd:100,effectiveAccountScale:1,openedAt:NOW-H,closedAt:NOW
+  }));
+  hFill.s.ledger.push({id:'lim_c1',sym:'ETHUSDT',execMode:'limit',status:'cancelled',replayVersion:1,auditComplete:true,realizedR:0,openedAt:NOW-H,closedAt:NOW});
+  const sumFill=hFill.t.ledgerSummary();
+  a.equal(sumFill.limitFillRate,0,'0 限价成交 + 1 限价撤单的挂单成交率必须为 0%');
+  a.equal(sumFill.fillRate,0);
+
+  /* P2-05 & P2-06：预登记每币独立分组（30 币各 1 笔产生 30 个 smallSample=true 组）+ high/trend 拦截并行写入反事实队列 */
+  const stLow={version:'market-state-v1',recordMode:'shadow-forward',observedAt:NOW-1000,ltf:{intervalMs:H,key:'low/trend'},htf:{intervalMs:4*H,key:'mid/trend'}};
+  const cross30=Array.from({length:30},(_,i)=>({
+    id:'c30_'+i,sym:'COIN'+i+'USDT',tag:'顺势回踩闭线确认',side:'long',status:'tp2_win',
+    replayVersion:1,auditComplete:true,auditError:'',realizedR:0.5,openedAt:NOW,closedAt:NOW+1000,marketState:stLow
+  }));
+  const uiSum=MarketStateUi.summarize(cross30);
+  a.equal(uiSum.rows.length,30,'30 个不同币种各 1 笔必须拆分为 30 个独立币种组');
+  a.ok(uiSum.rows.every(r=>r.n===1&&r.smallSample===true),'每组仅 1 笔时严禁跨币合并标记 smallSample=false');
+  const fc30=futureCohort(MarketStateUi.exportPayload(cross30).records,{freezeEpoch:MarketStateUi.EPOCH});
+  a.equal(fc30.status,'collecting','无任何单币独立组满 30 笔时，前向队列状态必须维持 collecting');
+
+  const hGate=makeDecisionHost({Date:FrozenClock,MarketStateUi});
+  const cardFields={adx:28,cvd4Pct:6,spreadPct:0.01,tp1Pct:0.01,tp2Pct:0.02,netRR1:0.9,netRR2:2.0,slReason:'sl',tp1Src:'tp1',tp2Src:'tp2',reasons:['主信号'],invalidNote:'铁律'};
+  const blockedPlan=mkPlan({...cardFields,sym:'BLOCKUSDT',base:'BLOCK',underlyingGroup:'BLOCKUSDT',quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,planCreatedAt:NOW,priceSource:'markPrice',marketState:{...stLow,ltf:{intervalMs:H,key:'high/trend'}}});
+  const allowedPlan=mkPlan({...cardFields,sym:'ALLOWUSDT',base:'ALLOW',underlyingGroup:'ALLOWUSDT',quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,planCreatedAt:NOW,priceSource:'markPrice',marketState:stLow});
+  hGate.t.setUniverse(async()=>[{sym:'BLOCKUSDT'},{sym:'ALLOWUSDT'}]);
+  hGate.t.setEvaluate(async x=>({plan:x.sym==='BLOCKUSDT'?blockedPlan:allowedPlan}));
+  await hGate.c.decideScan(true);
+  a.deepEqual(Array.from(hGate.s.plans,x=>x.sym),['ALLOWUSDT']);
+  a.deepEqual(Array.from(hGate.s.ledger,x=>x.sym),['ALLOWUSDT']);
+  a.deepEqual(Array.from(hGate.s.counterfactualLedger,x=>x.sym),['BLOCKUSDT'],'被门控拦截信号必须进入独立反事实纸面队列');
+  a.ok(hGate.storage.has('oif_state_counterfactual_v1'));
+
+  /* P2-09 & P2-10：CG 公共兜底新鲜 GEX 正常输出（无 math NameError）+ 多空比实时外层时间与归档时间严格分列 */
+  let py='python';
+  for(const cmd of ['python','python3']){try{execFileSync(cmd,['--version'],{stdio:'ignore'});py=cmd;break}catch(e){}}
+  const pyCgCheck=`
+import importlib.util, json, sys, tempfile, time, urllib.request
+from pathlib import Path
+root = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('cg_col', root / 'cg-snapshot-collector.py')
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+now_ms = int(time.time() * 1000)
+class FakeResp:
+    def __init__(self, obj): self._raw = json.dumps(obj).encode('utf8')
+    def read(self): return self._raw
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+urllib.request.urlopen = lambda req, timeout=15: FakeResp({'T': now_ms - 200, 'bids': [['1480', '60'], ['1440', '200']], 'asks': [['1520', '50'], ['1560', '200']]})
+with tempfile.TemporaryDirectory() as td:
+    tmp = Path(td); m.ROOT = tmp
+    (tmp / 'gex-snapshot.json').write_text(json.dumps({'updatedAt': now_ms - 30000, 'symbols': [{'sym': 'ETHUSDT', 'updatedAt': now_ms - 30000, 'netGex': 9.05, 'cw': 1550, 'pw': 1450, 'hvl': 1500}]}), encoding='utf8')
+    out = m.fetch_public_levels('ETH')
+    assert out['sources']['gex_options']['status'] == 'ok', out['sources']
+    cw = next(r for r in out['rows'] if r[0] == 'gex_call_wall')
+    assert cw[5] is None and cw[7]['gammaUsd1Pct'] == 9050000.0
+print('CG_MATH_OK')
+`;
+  a.equal(execFileSync(py,['-B','-c',pyCgCheck,ROOT],{encoding:'utf8'}).trim(),'CG_MATH_OK');
+
+  const lsBody={innerHTML:''},lsStamp={textContent:''};
+  const lsCtx=vm.createContext({
+    Date,Math,Number,String,Array,Object,Map,Set,Promise,isFinite,encodeURIComponent,AbortSignal,
+    setTimeout:()=>1,clearTimeout:()=>{},
+    window:{},
+    S:{dt:{sym:'SOLUSDT',rows:[{t:Date.UTC(2026,10,14,23,55),ret:1.2,top:1.3,pos:1.4,taker:0.98}]}},
+    document:{querySelector:sel=>sel==='#lsBody'?lsBody:(sel==='#lsStamp'?lsStamp:null)},
+    fetch:async()=>({ok:true,json:async()=>({
+      global:{longShortRatio:'2.1500',timestamp:Date.UTC(2026,11,7,9,45)},
+      topAccount:{longShortRatio:'2.3000',timestamp:Date.UTC(2026,11,7,9,45)},
+      topPosition:{longShortRatio:'2.6000',timestamp:Date.UTC(2026,11,7,9,45)}
+    })})
+  });
+  vm.runInContext(fs.readFileSync(path.join(ROOT,'ls-ratio.js'),'utf8'),lsCtx);
+  lsCtx.window.lsRender();
+  await new Promise(r=>setImmediate(r));
+  a.match(lsStamp.textContent,/实时截至 UTC 12-07 09:45/);
+  a.match(lsStamp.textContent,/归档走势截至 11-14 23:55/);
+  a.doesNotMatch(lsStamp.textContent,/实时值 · 最新 UTC 11-14/);
+});

@@ -48,38 +48,55 @@
    if(t.status==='pending'||t.status==='open'){active++;continue}
    if(!CLOSED_STATUSES.includes(t.status)||!fin(t.realizedR)||!t.auditComplete||t.auditError||t.replayVersion!==1){excluded++;continue}
    closed++;
-   const key=(t.tag||t.strategyTag||'原版信号')+' / '+tf(s.ltf?.intervalMs)+' / '+(s.ltf?.key||'unknown')+' / '+t.side;
-   if(!groups.has(key))groups.set(key,{key,n:0,wins:0,sumR:0,gain:0,loss:0});
+   /* 严格遵照预登记契约：每个「币种 / 战法 / 周期 / 状态 / 方向」组独立统计，严禁跨币合并凑满 n=30 */
+   const sym=t.sym||t.symbol||'UNKNOWN';
+   const strat=t.tag||t.strategyTag||'原版信号';
+   const frame=tf(s.ltf?.intervalMs);
+   const stKey=s.ltf?.key||'unknown';
+   const key=sym+' / '+strat+' / '+frame+' / '+stKey+' / '+t.side;
+   if(!groups.has(key))groups.set(key,{key,sym,strategyTag:strat,timeframe:frame,stateKey:stKey,side:t.side,n:0,wins:0,sumR:0,gain:0,loss:0});
    const g=groups.get(key),r=t.realizedR;g.n++;g.wins+=r>0?1:0;g.sumR+=r;if(r>0)g.gain+=r;else g.loss-=r;
   }
-  return {closed,active,excluded,rows:[...groups.values()].sort((a,b)=>a.key.localeCompare(b.key)).map(g=>({...g,winRate:g.wins/g.n,meanR:g.sumR/g.n,pf:g.loss>0?g.gain/g.loss:null,smallSample:g.n<30}))};
+  const rows=[...groups.values()].sort((a,b)=>a.key.localeCompare(b.key)).map(g=>({...g,winRate:g.wins/g.n,meanR:g.sumR/g.n,pf:g.loss>0?g.gain/g.loss:null,smallSample:g.n<30}));
+  return {closed,active,excluded,readyGroups:rows.filter(r=>!r.smallSample).length,rows};
  }
  function shouldBlock(plan,style){
   return style==='swing'&&!!plan&&!plan.isStock&&plan.marketState?.ltf?.key==='high/trend';
  }
- function exportPayload(records){
-  return {version:M.VERSION,freezeEpoch:EPOCH,mode:'shadow-forward',evidence:'local-ohlc-shadow-not-exchange-fills',records:(records||[]).filter(t=>t.marketState).map(t=>{
-   const s=t.marketState,valid=fin(t.openedAt)&&fin(s.observedAt)&&s.observedAt<=t.openedAt&&t.openedAt-s.observedAt<=maxStateLagMs(s);
-   const closed=CLOSED_STATUSES.includes(t.status)&&t.auditComplete&&!t.auditError&&t.replayVersion===1&&fin(t.realizedR);
-   return {...t,strategy:t.strategy||t.profile||'legacy_structure',archetype:t.archetype||t.tag||'unknown',state:s,entryTime:t.openedAt,observedAt:s.observedAt,recordMode:valid?s.recordMode:'stale-context',r:closed?t.realizedR:null,status:closed?'closed':'open'};
-  })};
+ function mapExportRow(t,isCounterfactual){
+  const s=t.marketState,valid=fin(t.openedAt)&&fin(s.observedAt)&&s.observedAt<=t.openedAt&&t.openedAt-s.observedAt<=maxStateLagMs(s);
+  const closed=CLOSED_STATUSES.includes(t.status)&&t.auditComplete&&!t.auditError&&t.replayVersion===1&&fin(t.realizedR);
+  return {...t,symbol:t.symbol||t.sym||'UNKNOWN',counterfactual:!!(isCounterfactual||t.counterfactual),gateDecision:(isCounterfactual||t.counterfactual)?(t.gateDecision||'block_high_trend'):'allow',strategy:t.strategy||t.profile||'legacy_structure',archetype:t.archetype||t.tag||'unknown',state:s,entryTime:t.openedAt,observedAt:s.observedAt,recordMode:valid?s.recordMode:'stale-context',r:closed?t.realizedR:null,status:closed?'closed':'open'};
+ }
+ function exportPayload(records,counterfactualRecords){
+  const mainOut=(records||[]).filter(t=>t&&t.marketState).map(t=>mapExportRow(t,false));
+  const cfOut=(counterfactualRecords||[]).filter(t=>t&&t.marketState).map(t=>mapExportRow(t,true));
+  const out={version:M.VERSION,freezeEpoch:EPOCH,mode:'shadow-forward',independentUnit:'symbol/strategy/timeframe/state/side',evidence:'local-ohlc-shadow-not-exchange-fills',records:mainOut};
+  if(Array.isArray(counterfactualRecords))out.counterfactualRecords=cfOut;
+  return out;
  }
  function render(host,state,shown=state.plans){
+  if(typeof document==='undefined'||!host||typeof host.append!=='function')return;
   host.querySelectorAll('[data-dc-chart]').forEach(b=>{
    const p=shown[+b.dataset.dcChart];if(!p)return;
    const card=b.closest('.dc-card');if(!card||card.querySelector('.dc-state-tags'))return;
-   const line=document.createElement('p');line.className='dc-state-tags';line.textContent=label(p.marketState);line.title='仅描述已闭线市场状态；不参与评分或交易过滤。';
+   const line=document.createElement('p');line.className='dc-state-tags';line.textContent=label(p.marketState);line.title='已闭线市场状态标签；4h+1h 加密波段在 1h 高波/趋势效率高状态暂停新开仓，被拦截信号转入独立反事实纸面队列。';
    card.append(line);
   });
-  const sum=summarize(state.ledger),box=document.createElement('details');box.className='card dc-state-report';box.id='dcStateReport';
-  box.innerHTML='<summary><b>市场状态诊断 · 新记录</b><span>已核验 '+sum.closed+' · 进行中 '+sum.active+'</span></summary>'+
-   '<p class="mut">冻结版本之后的影子记录；旧记录与历史回测不回填。已启用1h高波/趋势效率高门控，被拦截信号不在本账本。每组不足30笔仅展示，R按逐单模型，不当组合收益。</p>'+
-   '<div class="tblwrap"><table class="tbl"><thead><tr><th>战法 / 状态 / 方向</th><th>笔数</th><th>净盈利占比</th><th>平均R</th><th>PF</th></tr></thead><tbody>'+
+  const sum=summarize(state.ledger),cfSum=summarize(state.counterfactualLedger||[]),box=document.createElement('details');box.className='card dc-state-report';box.id='dcStateReport';
+  const cfHtml=(cfSum.closed||cfSum.active)?
+   '<b style="font-size:12px;display:block;margin:8px 0 4px">门控拦截反事实纸面队列（1h high/trend · 未建仓独立追踪：已核验 '+cfSum.closed+' · 进行中 '+cfSum.active+'）</b>'+
+   '<div class="tblwrap"><table class="tbl"><thead><tr><th>币种 / 战法 / 状态 / 方向 (反事实)</th><th>笔数</th><th>净盈利占比</th><th>平均R</th><th>PF</th></tr></thead><tbody>'+
+   (cfSum.rows.length?cfSum.rows.map(g=>'<tr><td>'+esc(g.key)+(g.smallSample?' · 样本不足':'')+'</td><td>'+g.n+'</td><td>'+(g.winRate*100).toFixed(1)+'%</td><td>'+g.meanR.toFixed(3)+'</td><td>'+(g.pf===null?'—':g.pf.toFixed(2))+'</td></tr>').join(''):'<tr><td colspan="5">反事实记录进行中，等待 5m 闭线完结核验。</td></tr>')+
+   '</tbody></table></div>':'';
+  box.innerHTML='<summary><b>市场状态诊断 · 新记录</b><span>放行已核验 '+sum.closed+' (进行中 '+sum.active+') · 反事实已核验 '+cfSum.closed+' (进行中 '+cfSum.active+')</span></summary>'+
+   '<p class="mut">冻结版本之后的影子记录；旧记录与历史回测不回填。每个「币种/战法/状态/方向」独立计组（不足30笔标样本不足，严禁跨币合并凑数）。被 1h 高波/趋势门控拦截的信号并行存入独立反事实纸面队列。</p>'+
+   '<div class="tblwrap"><table class="tbl"><thead><tr><th>币种 / 战法 / 状态 / 方向</th><th>笔数</th><th>净盈利占比</th><th>平均R</th><th>PF</th></tr></thead><tbody>'+
    (sum.rows.length?sum.rows.map(g=>'<tr><td>'+esc(g.key)+(g.smallSample?' · 样本不足':'')+'</td><td>'+g.n+'</td><td>'+(g.winRate*100).toFixed(1)+'%</td><td>'+g.meanR.toFixed(3)+'</td><td>'+(g.pf===null?'—':g.pf.toFixed(2))+'</td></tr>').join(''):'<tr><td colspan="5">尚无足够新状态样本；不能填写历史胜率。</td></tr>')+
-   '</tbody></table></div><p class="mut">未纳入新状态统计 '+sum.excluded+' 条（无状态、旧版本、非前向或未核验）。冻结起点 '+new Date(EPOCH).toISOString()+'</p><button type="button" class="btn mini" id="dcStateExport">导出状态记录 JSON</button>';
+   '</tbody></table></div>'+cfHtml+'<p class="mut">未纳入新状态统计 '+sum.excluded+' 条（无状态、旧版本、非前向或未核验）。冻结起点 '+new Date(EPOCH).toISOString()+'</p><button type="button" class="btn mini" id="dcStateExport">导出状态与反事实记录 JSON</button>';
   host.append(box);
   box.querySelector('#dcStateExport').onclick=()=>{
-   const payload=exportPayload(state.ledger);
+   const payload=exportPayload(state.ledger,state.counterfactualLedger||[]);
    const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='oi-state-records.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   };
  }

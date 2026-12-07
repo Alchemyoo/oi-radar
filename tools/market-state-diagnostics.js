@@ -90,12 +90,19 @@ function futureCohort(records, { freezeEpoch } = {}) {
     if (reason) rejected[reason] = (rejected[reason] || 0) + 1;
     else admitted.push(t);
   }
-  const totals = aggregate(admitted);
-  const groups = { byStrategyState: grouped(admitted, ['strategy','1h_state']),
-    byStrategyArchetypeState: grouped(admitted, ['strategy','archetype','1h_state']) };
+  const normalizedAdmitted = admitted.map(t => ({ ...t, symbol: t.symbol || t.sym || 'UNKNOWN' }));
+  const totals = aggregate(normalizedAdmitted);
+  const bySymbolStrategySideState = grouped(normalizedAdmitted, ['symbol','strategy','side','1h_state']);
+  const groups = {
+    bySymbolStrategySideState,
+    byStrategyState: grouped(normalizedAdmitted, ['strategy','1h_state']),
+    byStrategyArchetypeState: grouped(normalizedAdmitted, ['strategy','archetype','1h_state'])
+  };
   for (const gs of Object.values(groups)) verifyPartition(gs, totals);
-  return { mode: 'shadow-forward', freezeEpoch, status: totals.closed < 30 ? 'collecting' : 'descriptive-only',
-    ...totals, rejected, records: admitted, groups };
+  const readyIndependentGroups = bySymbolStrategySideState.filter(g => !g.insufficientSample).length;
+  return { mode: 'shadow-forward', freezeEpoch, independentUnit: 'symbol/strategy/side/1h_state',
+    readyIndependentGroups, status: readyIndependentGroups > 0 ? 'descriptive-only' : 'collecting',
+    ...totals, rejected, records: normalizedAdmitted, groups };
 }
 function parseCsv(text) {
   const rows = [], row = []; let value = '', quote = false;

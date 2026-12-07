@@ -15,7 +15,9 @@
 
   const FIVE_M_MS=300000;
   const ONE_M_MS=60000;
+  const MAX_CROSS_SCALE_SKEW_MS=FIVE_M_MS+ONE_M_MS;
   const fin=v=>typeof v==='number'&&Number.isFinite(v);
+  const numOrNull=v=>(v===null||v===undefined||v===''||typeof v==='boolean')?null:(Number.isFinite(+v)?+v:null);
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
   function resolveJget(){return typeof jget==='function'?jget:(root&&typeof root.jget==='function'?root.jget:null)}
@@ -43,7 +45,7 @@
   }
 
   /**
-   * 解析 Binance K 线并严格剥离未收盘柱，按时间升序去重。
+   * 解析 Binance K 线并严格剥离未收盘柱，保留缺失成交字段状态（绝不将未知主动买额补 0 或未知笔数补 1）。
    * 支持原始数组行 [t, o, h, l, c, v, endT, q, trades, tbBase, tbQuote] 或已归一化对象。
    */
   function parseClosedMicroKlines(raw,intervalMs,nowMs){
@@ -54,20 +56,38 @@
       if(!k)continue;
       let b;
       if(Array.isArray(k)){
-        const t=+k[0],o=+k[1],h=+k[2],l=+k[3],c=+k[4],v=+k[5]||0;
-        const endT=fin(+k[6])&&+k[6]>0?+k[6]:(t+intervalMs-1);
-        const q=+k[7]||0,trades=Math.max(1,Math.floor(+k[8]||1)),tbq=+k[10]||0;
-        b={t,endT,o,h,l,c,v,q,trades,tbq,delta:2*tbq-q};
+        const t=numOrNull(k[0]),o=numOrNull(k[1]),h=numOrNull(k[2]),l=numOrNull(k[3]),c=numOrNull(k[4]);
+        const vRaw=numOrNull(k[5]),endRaw=numOrNull(k[6]);
+        const endT=(endRaw!==null&&endRaw>0)?endRaw:(t!==null?t+intervalMs-1:NaN);
+        const qRaw=numOrNull(k[7]),trRaw=numOrNull(k[8]),tbqRaw=numOrNull(k[10]);
+        const hasQ=qRaw!==null&&qRaw>=0;
+        const hasFlow=hasQ&&tbqRaw!==null&&tbqRaw>=0&&tbqRaw<=qRaw*1.000001+1e-6;
+        const tbq=hasFlow?Math.min(qRaw,tbqRaw):null;
+        const delta=hasFlow?(2*tbq-qRaw):null;
+        const hasTrades=trRaw!==null&&trRaw>=0&&(!hasQ||qRaw===0||trRaw>=1);
+        const trades=hasTrades?Math.floor(trRaw):null;
+        b={t,endT,o,h,l,c,v:vRaw!==null&&vRaw>=0?vRaw:0,q:hasQ?qRaw:null,trades,tbq,delta,hasQ,hasFlow,hasTrades};
       }else if(typeof k==='object'){
-        const t=+k.t,o=+k.o,h=+k.h,l=+k.l,c=+k.c,v=+k.v||0;
-        const endT=fin(+k.endT)&&+k.endT>0?+k.endT:(t+intervalMs-1);
-        const q=fin(+k.q)?+k.q:(v*c||0);
-        const trades=Math.max(1,Math.floor(+k.trades||1));
-        const tbq=fin(+k.tbq)?+k.tbq:(fin(+k.delta)?(q+ +k.delta)/2:q*0.5);
-        const delta=fin(+k.delta)?+k.delta:(2*tbq-q);
-        b={t,endT,o,h,l,c,v,q,trades,tbq,delta};
+        const t=numOrNull(k.t),o=numOrNull(k.o),h=numOrNull(k.h),l=numOrNull(k.l),c=numOrNull(k.c);
+        const vRaw=numOrNull(k.v),endRaw=numOrNull(k.endT);
+        const endT=(endRaw!==null&&endRaw>0)?endRaw:(t!==null?t+intervalMs-1:NaN);
+        const qRaw=numOrNull(k.q),trRaw=numOrNull(k.trades),tbqRaw=numOrNull(k.tbq),dRaw=numOrNull(k.delta);
+        const hasQ=qRaw!==null&&qRaw>=0;
+        let tbq=null,delta=null,hasFlow=false;
+        if(hasQ&&tbqRaw!==null&&tbqRaw>=0&&tbqRaw<=qRaw*1.000001+1e-6){
+          tbq=Math.min(qRaw,tbqRaw);
+          delta=(dRaw!==null&&Math.abs(dRaw)<=qRaw*1.000001+1e-6)?dRaw:(2*tbq-qRaw);
+          hasFlow=true;
+        }else if(hasQ&&dRaw!==null&&Math.abs(dRaw)<=qRaw*1.000001+1e-6){
+          delta=dRaw;
+          tbq=(qRaw+dRaw)/2;
+          hasFlow=true;
+        }
+        const hasTrades=trRaw!==null&&trRaw>=0&&(!hasQ||qRaw===0||trRaw>=1);
+        const trades=hasTrades?Math.floor(trRaw):null;
+        b={t,endT,o,h,l,c,v:vRaw!==null&&vRaw>=0?vRaw:0,q:hasQ?qRaw:null,trades,tbq,delta,hasQ,hasFlow,hasTrades};
       }else continue;
-      if(!(fin(b.t)&&fin(b.c)&&b.c>0&&b.h>=b.l))continue;
+      if(!(fin(b.t)&&fin(b.o)&&fin(b.h)&&fin(b.l)&&fin(b.c)&&b.c>0&&b.h>=b.l))continue;
       /* 硬性闭线门禁：未到达收盘时刻 endT 的在途 K 线一律丢弃，严禁混入实时跳动未定型 Delta */
       if(b.endT>=now||b.t+intervalMs>now)continue;
       byT.set(b.t,b);
@@ -97,17 +117,55 @@
         return {usable:false,reason:'time_gap',gapAt:sub[i].t};
       }
     }
+    const lastSub=sub[totalNeed-1];
+    const lastEndT=fin(lastSub.endT)?lastSub.endT:(lastSub.t+iv-1);
+    if(fin(opts.expectedClosedEnd)){
+      if(lastEndT<opts.expectedClosedEnd-iv||lastEndT>opts.expectedClosedEnd+iv){
+        return {usable:false,reason:lastEndT>opts.expectedClosedEnd+iv?'future_window':'stale_window',asOf:lastEndT,expectedClosedEnd:opts.expectedClosedEnd};
+      }
+    }
+    if(fin(opts.asOf)){
+      const maxAgeMs=fin(opts.maxAgeMs)?opts.maxAgeMs:(iv*2+15000);
+      const ageMs=opts.asOf-lastEndT;
+      if(ageMs>maxAgeMs||ageMs<-5000){
+        return {usable:false,reason:ageMs<-5000?'future_window':'stale_window',asOf:lastEndT,ageMs};
+      }
+    }
 
-    let baseQSum=0,baseClipSum=0;
+    /* 成交数据真实性门禁：任何一柱缺失成交额 q 或主动买额/净 Delta 超出合法范围，一律标为 missing_executed_flow，严禁补 0 制造 -100% 假卖流 */
+    let baseQSum=0,focusQSum=0,baseClipSum=0,tradesComplete=true;
     const clips=new Array(totalNeed);
     for(let i=0;i<totalNeed;i++){
-      const q=Math.max(0,sub[i].q||0);
-      const tr=Math.max(1,sub[i].trades||1);
-      clips[i]=q/tr;
-      if(i<baseCount){baseQSum+=q;baseClipSum+=clips[i]}
+      const bi=sub[i];
+      const qVal=bi.hasQ===false?null:numOrNull(bi.q);
+      const tbqVal=numOrNull(bi.tbq);
+      const dVal=numOrNull(bi.delta);
+      const validQ=qVal!==null&&qVal>=0;
+      const validFlow=bi.hasFlow!==false&&validQ&&(
+        (tbqVal!==null&&tbqVal>=0&&tbqVal<=qVal*1.000001+1e-6)||
+        (dVal!==null&&Math.abs(dVal)<=qVal*1.000001+1e-6)
+      );
+      if(!validFlow){
+        return {usable:false,reason:'missing_executed_flow',asOf:lastEndT,missingAt:bi.t};
+      }
+      if(i<baseCount)baseQSum+=qVal;
+      else focusQSum+=qVal;
+
+      const trVal=bi.hasTrades===false?null:numOrNull(bi.trades);
+      if(qVal>0&&(trVal===null||trVal<1)){
+        tradesComplete=false;
+        clips[i]=null;
+      }else{
+        clips[i]=qVal>0?(qVal/Math.floor(trVal)):0;
+        if(i<baseCount)baseClipSum+=clips[i];
+      }
     }
-    const baseQ=(baseQSum/baseCount)||1;
-    const baseClip=(baseClipSum/baseCount)||1;
+    /* 无真实成交量窗口（如全 0 成交死水柱）不得伪补基准均值 1 冒充“微观流中性” */
+    if(!(baseQSum>0&&focusQSum>0)){
+      return {usable:false,reason:'no_executed_volume',asOf:lastEndT,baseQuoteAvg:0};
+    }
+    const baseQ=baseQSum/baseCount;
+    const baseClip=(tradesComplete&&baseClipSum>0)?(baseClipSum/baseCount):null;
 
     const focus=sub.slice(baseCount);
     const fn=focus.length;
@@ -142,10 +200,14 @@
 
     const tail2MeanQ=tail2.reduce((a,x)=>a+Math.max(0,x.q||0),0)/Math.max(1,tail2.length);
     const tail2VolRatio=tail2MeanQ/baseQ;
-    const tail3Clip=(clips.slice(totalNeed-3).reduce((a,x)=>a+x,0)/3)/baseClip;
+    const tail3Clip=(tradesComplete&&baseClip!==null&&baseClip>0)
+      ?((clips.slice(totalNeed-3).reduce((a,x)=>a+(x||0),0)/3)/baseClip)
+      :null;
 
-    /* 1. 假承接陷阱 A：尾盘主动单失血砸盘（整根大周期看似企稳，实则尾盘 10~15m 主动逆向倾泻且失守微观 VWAP） */
-    const bleedTrap=(tail3DeltaPct<=-9.0&&!mvwapOk)||(tail2DeltaPct<=-12.0&&tail2VolRatio>=1.10&&sgn*(lastB.c-lastB.o)<0);
+    /* 1. 假承接陷阱 A：分支1=尾盘3柱主动逆向倾泻且失守微观VWAP；分支2=尾盘2柱放量逆向吞没收反线 */
+    const bleed3=tail3DeltaPct<=-9.0&&!mvwapOk;
+    const bleed2=tail2DeltaPct<=-12.0&&tail2VolRatio>=1.10&&sgn*(lastB.c-lastB.o)<0;
+    const bleedTrap=bleed3||bleed2;
 
     /* 2. 假承接陷阱 B：高位反向限价墙被动吸收（后半段巨量 >=1.5x 顺向市价猛扫却留 >=45% 反向长影线滞涨，且尾棒翻空回落） */
     let opposingWallTrap=false;
@@ -164,7 +226,8 @@
 
     const trap=bleedTrap||opposingWallTrap||cvdDivergenceTrap;
     const trapReasons=[];
-    if(bleedTrap)trapReasons.push(`尾盘微观主动${isLong?'卖盘失血':'买盘逼空'} (${fmtSignedPct(rawTail3DeltaPct)} 且失守微观VWAP)`);
+    if(bleed3)trapReasons.push(`尾盘3柱微观主动${isLong?'卖盘失血':'买盘逼空'} (${fmtSignedPct(rawTail3DeltaPct)} 且${isLong?'跌破':'升破'}微观VWAP)`);
+    else if(bleed2)trapReasons.push(`尾盘2柱放量(${tail2VolRatio.toFixed(2)}x)主动${isLong?'砸盘收阴':'逼空收阳'} (Delta ${fmtSignedPct(sgn*tail2DeltaPct)})`);
     if(opposingWallTrap)trapReasons.push(`${isLong?'上方卖墙':'下方买墙'}放量被动吸收阻击（巨量市价扫单滞涨留长影线后翻${isLong?'空':'多'}）`);
     if(cvdDivergenceTrap)trapReasons.push(`微观 CVD 量价背离（后半程价${isLong?'升':'跌'}但顺向Delta恶化至 ${fmtSignedPct(h2DeltaPct)}）`);
 
@@ -196,10 +259,10 @@
       }
     }
 
-    /* 5. 微观 Delta 正向拐点（后半程净主动流改善且尾盘站稳微观 VWAP，或尾盘大单强劲主动扫盘） */
+    /* 5. 微观 Delta 正向拐点（后半程净主动流改善且尾盘站稳微观 VWAP，或笔数完整前提下尾盘大单强劲主动扫盘） */
     const deltaInflection=!trap&&(
       (h2DeltaPct>h1DeltaPct&&tail3DeltaPct>=1.5&&mvwapRelaxOk)||
-      (tail3DeltaPct>=5.0&&tail3Clip>=1.05)
+      (tradesComplete&&fin(tail3Clip)&&tail3DeltaPct>=5.0&&tail3Clip>=1.05)
     );
     const highConviction=!trap&&passiveAbsorption&&deltaInflection;
     const grade=trap?'trap':(highConviction?'absorption_inflect':(passiveAbsorption?'absorbed':(deltaInflection?'inflect':'neutral')));
@@ -215,8 +278,8 @@
 
     return {
       usable:true,intervalMs:iv,side:isLong?'long':'short',
-      asOf:lastB.endT,lastClose:lastB.c,microVwap,aboveMicroVwap:mvwapOk,
-      baseQuoteAvg:baseQ,baseClipUsd:baseClip,
+      asOf:lastEndT,lastClose:lastB.c,microVwap,aboveMicroVwap:mvwapOk,
+      baseQuoteAvg:baseQ,baseClipUsd:baseClip,tradesComplete,
       h1DeltaPct,h2DeltaPct,tail3DeltaPct,tail2DeltaPct,lastDeltaPct,
       rawTail3DeltaPct,rawTotalDeltaPct,
       tail2VolRatio,clipRatio:tail3Clip,
@@ -228,69 +291,99 @@
   }
 
   /**
-   * 融合 5m（3h 结构微观订单流）与 1m（60m 临盘执行订单流），输出两阶段门禁、时机降级建议与评分修正。
+   * 融合 5m（3h 结构微观订单流）与 1m（60m 临盘执行订单流），校验时效与双周期对齐，输出门禁、时机建议与忠实解释。
    */
-  function combineMultiScale(flow5m,flow1m,side){
+  function combineMultiScale(flow5m,flow1m,side,opts){
+    opts=opts||{};
     const isLong=side!=='short';
-    const f5=(flow5m&&flow5m.usable)?flow5m:null;
-    const f1=(flow1m&&flow1m.usable)?flow1m:null;
-    if(!f5&&!f1){
-      return {usable:false,hardVeto:false,delayMarketToLimit:false,scoreDelta:0,highConviction:false,grade:'unavailable',badge:'',reason:''};
+    let f5=(flow5m&&flow5m.usable)?flow5m:null;
+    let f1=(flow1m&&flow1m.usable)?flow1m:null;
+    let stale5m=false,stale1m=false;
+
+    if(fin(opts.asOf)){
+      if(f5&&(!fin(f5.asOf)||opts.asOf-f5.asOf<-5000||opts.asOf-f5.asOf>(f5.intervalMs||FIVE_M_MS)*2+15000)){
+        stale5m=true;f5=null;
+      }
+      if(f1&&(!fin(f1.asOf)||opts.asOf-f1.asOf<-5000||opts.asOf-f1.asOf>(f1.intervalMs||ONE_M_MS)*2+15000)){
+        stale1m=true;f1=null;
+      }
     }
-    /* 1. 5m 结构级假承接陷阱：硬性一票否决（离线实证该子集均 R = -0.086R / PF 0.80） */
+    /* 双周期时间轴对齐硬门禁：隔日/过期 5m 绝不可与当前 1m 拼接为“双周期共振”或跨日否决当前候选 */
+    if(f5&&f1&&fin(f5.asOf)&&fin(f1.asOf)&&Math.abs(f5.asOf-f1.asOf)>MAX_CROSS_SCALE_SKEW_MS){
+      if(f5.asOf<f1.asOf){stale5m=true;f5=null}
+      else{stale1m=true;f1=null}
+    }
+
+    if(!f5&&!f1){
+      const qualityReason=(stale5m||stale1m)?'stale_window':((flow5m&&flow5m.reason)||(flow1m&&flow1m.reason)||'unavailable');
+      return {
+        usable:false,verified:false,hardVeto:false,delayMarketToLimit:false,scoreDelta:0,highConviction:false,
+        grade:'unverified',badge:'⚠️ 微观未验证',qualityReason,
+        reason:'近端已成交订单流字段缺失、无成交或时效超限，微观层未验证（不作剔除或升档依据）'
+      };
+    }
+    /* 1. 5m 结构级假承接陷阱：硬性一票否决（离线实证该子集均 R = -0.071R） */
     if(f5&&f5.trap){
       return {
-        usable:true,hardVeto:true,delayMarketToLimit:false,scoreDelta:-15,highConviction:false,
+        usable:true,verified:true,hardVeto:true,delayMarketToLimit:false,scoreDelta:-15,highConviction:false,
         grade:'trap_5m',
         badge:'🛑 5m假承接拦截',
         reason:`5m已成交订单流识别假承接：${f5.trapReasons.join('；')}`,
         flow5m:f5,flow1m:f1
       };
     }
-    /* 2. 5m 结构健康，但近 15m 的 1m 闭合流出现即时逆向倾泻/被动墙阻击：拦截盲目市价追单，降级为微观回踩限价单 */
+    /* 2. 近 15m 的 1m 闭合流出现即时逆向倾泻/被动墙阻击：忠实区分 5m 是否可用及当前上下文（诊断建议 vs 原限价 vs 市价转挂单） */
     if(f1&&f1.trap){
+      const pfx=f5?'5m结构未见微观陷阱，但':'5m微观未验证，仅观测到';
+      const isPlanCtx=opts.context==='plan';
+      const alreadyLimit=isPlanCtx&&opts.execMode==='limit';
+      const actionTxt=alreadyLimit
+        ?'维持原回踩限价挂单（忌提前追市价）'
+        :(isPlanCtx?'建议将市价候选转为回踩限价挂单':'临盘忌现价追单，宜等待回踩限价承接');
       return {
-        usable:true,hardVeto:false,delayMarketToLimit:true,scoreDelta:-4,highConviction:false,
+        usable:true,verified:!!f5,hardVeto:false,delayMarketToLimit:!alreadyLimit,scoreDelta:-4,highConviction:false,
         grade:'delay_1m',
-        badge:'⏱️ 1m逆流·转挂单',
-        reason:`5m结构有效，但近15分钟1m订单流${isLong?'卖压未净':'买盘顶撞'} (${fmtSignedPct(f1.rawTail3DeltaPct)})，已自动放弃市价追单转为回踩挂单`,
+        badge:alreadyLimit?'⏱️ 1m逆流·维持挂单':(isPlanCtx?'⏱️ 1m逆流·转挂单':'⏱️ 1m临盘逆流'),
+        reason:`${pfx}近15分钟1m订单流${isLong?'卖压未净':'买盘顶撞'} (${fmtSignedPct(f1.rawTail3DeltaPct)})，${actionTxt}`,
         flow5m:f5,flow1m:f1
       };
     }
-    /* 3. 双周期共振确认：5m 被动吸收 + Delta 拐点（实证胜率 72.4% / PF 2.02）叠加 1m 顺向接力 */
+    /* 3. 双周期共振确认：5m 被动吸收 + Delta 拐点（26币实证胜率 72.1% / PF 1.98）叠加新鲜对齐的 1m 顺向接力 */
     const f1Confirm=!!(f1&&(f1.deltaInflection||f1.passiveAbsorption));
     if(f5&&f5.highConviction){
       const dual=f1Confirm;
+      const clipTxt=fin(f5.clipRatio)?` · 笔均单量 ${f5.clipRatio.toFixed(2)}x`:'';
       return {
-        usable:true,hardVeto:false,delayMarketToLimit:false,
+        usable:true,verified:true,hardVeto:false,delayMarketToLimit:false,
         scoreDelta:dual?9:7,
         highConviction:true,
         grade:dual?'dual_s_confirm':'s_confirm_5m',
         badge:dual?'🛡️ 5m+1m吸收拐点':'🛡️ 5m被动吸收+拐点',
-        reason:`${dual?'5m+1m双周期':'5m细粒度'}已成交订单流确认：极值区${isLong?'限价买盘被动吸收卖压':'限价卖盘被动吸收买压'}后微观Delta翻${isLong?'正':'负'} (尾盘 ${fmtSignedPct(f5.rawTail3DeltaPct)} · 笔均单量 ${f5.clipRatio.toFixed(2)}x)`,
+        reason:`${dual?'5m+1m双周期':'5m细粒度'}已成交订单流确认：极值区${isLong?'限价买盘被动吸收卖压':'限价卖盘被动吸收买压'}后微观Delta翻${isLong?'正':'负'} (尾盘 ${fmtSignedPct(f5.rawTail3DeltaPct)}${clipTxt})`,
         flow5m:f5,flow1m:f1
       };
     }
     if((f5&&(f5.passiveAbsorption||f5.deltaInflection))||f1Confirm){
       const parts=[];
-      if(f5?.passiveAbsorption)parts.push(`5m极值被动吸收`);
+      if(!f5)parts.push('5m微观未验证');
+      if(f5?.passiveAbsorption)parts.push('5m极值被动吸收');
       if(f5?.deltaInflection)parts.push(`5m尾盘Delta顺向(${fmtSignedPct(f5.rawTail3DeltaPct)})`);
       if(f1Confirm)parts.push(`1m临盘拐点确认(${fmtSignedPct(f1.rawTail3DeltaPct)})`);
       return {
-        usable:true,hardVeto:false,delayMarketToLimit:false,
-        scoreDelta:4,highConviction:false,
+        usable:true,verified:!!f5,hardVeto:false,delayMarketToLimit:false,
+        scoreDelta:f5?4:2,highConviction:false,
         grade:'partial_confirm',
-        badge:'⚡ 微观流顺向',
+        badge:f5?'⚡ 微观流顺向':'⚡ 仅1m顺向(5m未验)',
         reason:`细粒度已成交订单流同向：${parts.join(' + ')}`,
         flow5m:f5,flow1m:f1
       };
     }
     return {
-      usable:true,hardVeto:false,delayMarketToLimit:false,
+      usable:true,verified:!!f5,hardVeto:false,delayMarketToLimit:false,
       scoreDelta:0,highConviction:false,
       grade:'neutral',
-      badge:'微观流中性',
-      reason:f5?`5m微观订单流中性（尾盘Delta ${fmtSignedPct(f5.rawTail3DeltaPct)} · 微观VWAP ${fmtPx(f5.microVwap)}）`:'',
+      badge:f5?'微观流中性':'1m中性(5m未验)',
+      reason:f5?`5m微观订单流中性（尾盘Delta ${fmtSignedPct(f5.rawTail3DeltaPct)} · 微观VWAP ${fmtPx(f5.microVwap)}）`:'5m微观未验证，1m临盘订单流中性',
       flow5m:f5,flow1m:f1
     };
   }
@@ -339,11 +432,12 @@
   }
 
   function buildDetailHtml(sym,bundle,side){
-    const f5=analyzeWindow(bundle.closed5m,side,{intervalMs:FIVE_M_MS,baseCount:24,focusCount:12});
-    const f1=analyzeWindow(bundle.closed1m,side,{intervalMs:ONE_M_MS,baseCount:45,focusCount:15});
-    const comb=combineMultiScale(f5,f1,side);
+    const refNow=fin(bundle&&bundle.fetchedAt)?bundle.fetchedAt:undefined;
+    const f5=analyzeWindow(bundle.closed5m,side,{intervalMs:FIVE_M_MS,baseCount:24,focusCount:12,asOf:refNow});
+    const f1=analyzeWindow(bundle.closed1m,side,{intervalMs:ONE_M_MS,baseCount:45,focusCount:15,asOf:refNow});
+    const comb=combineMultiScale(f5,f1,side,{asOf:refNow,context:'detail'});
     if(!comb.usable){
-      return `<p class="mut">当前合约闭合子周期 K 线不足或存在停牌断档（美股休市或新币预热），暂不评估微观订单流。</p>`;
+      return `<p class="mut">当前合约闭合子周期订单流未通过质量/时效门禁（${esc(comb.qualityReason||'数据不足或休市停牌')}），暂不评估微观订单流。</p>`;
     }
     const isLong=side!=='short';
     const stCls=comb.hardVeto?'err':(comb.delayMarketToLimit?'warn':(comb.highConviction?'ok':''));
@@ -366,12 +460,12 @@
       :'—';
     const infCls=f5.usable?(f5.rawTail3DeltaPct>1.5?'up':(f5.rawTail3DeltaPct<-1.5?'down':'')):'mut';
     const f1Txt=f1.usable
-      ?`${fmtSignedPct(f1.rawTail3DeltaPct)} · 单笔${f1.clipRatio.toFixed(2)}x`
-      :'待加载';
+      ?`${fmtSignedPct(f1.rawTail3DeltaPct)}${fin(f1.clipRatio)?` · 单笔${f1.clipRatio.toFixed(2)}x`:' · 笔数缺失'}`
+      :'未验证';
     const f1Cls=f1.usable?(f1.trap?'down':(f1.rawTail3DeltaPct>1.5?'up':(f1.rawTail3DeltaPct<-1.5?'down':''))):'mut';
     const vwTxt=f5.usable
       ?`${fmtPx(f5.microVwap)} (${f5.aboveMicroVwap?(isLong?'站稳上方':'压制下方'):(isLong?'跌破均价':'突破均价')})`
-      :'—';
+      :'未验证';
 
     const sideBtns=['long','short'].map(s=>`<button type="button" data-of-side="${s}" class="${side===s?'on':''}">${s==='long'?'按做多评估':'按做空评估'}</button>`).join('');
 
@@ -384,7 +478,7 @@
         kpi(isLong?'3h底部被动限价吸收':'3h顶部被动限价吸收',esc(absTxt),f5.usable?`极值区逆向市价单被吸收后翻${isLong?'多':'空'}`:'—',absCls)+
         kpi('5m尾盘15m主动Delta',esc(infTxt),f5.usable?`前半30m ${fmtSignedPct(isLong?f5.h1DeltaPct:-f5.h1DeltaPct)} → 后半30m ${fmtSignedPct(isLong?f5.h2DeltaPct:-f5.h2DeltaPct)}`:'—',infCls)+
         kpi('1m临盘流 & 笔均强度',esc(f1Txt),f1.usable?(f1.trap?'⚠️ 临盘逆向冲击，忌追市价':'近3分钟真实成交单量比'):'—',f1Cls)+
-        kpi('1h内微观5m VWAP',esc(vwTxt),f5.usable?`5m笔均单额 ${fmtUsd(f5.baseClipUsd*f5.clipRatio)} (${f5.clipRatio.toFixed(2)}x)`:'—',f5.usable&&f5.aboveMicroVwap?'up':'mut')+
+        kpi('1h内微观5m VWAP',esc(vwTxt),f5.usable?(fin(f5.baseClipUsd)&&fin(f5.clipRatio)?`5m笔均单额 ${fmtUsd(f5.baseClipUsd*f5.clipRatio)} (${f5.clipRatio.toFixed(2)}x)`:'成交笔数字段缺失'):'—',f5.usable&&f5.aboveMicroVwap?'up':'mut')+
       `</div>`+
       (f5.usable?buildMiniDeltaStrip(f5.bars,'近 1 小时（12 × 5m 闭合柱）主动买卖净 Delta 轨迹'):'')+
       (f1.usable?buildMiniDeltaStrip(f1.bars,'近 15 分钟（15 × 1m 闭合柱）临盘执行微观流'):'');
@@ -436,10 +530,12 @@
       UI.cache.set(sym,{t:Date.now(),bundle});
       while(UI.cache.size>60)UI.cache.delete(UI.cache.keys().next().value);
       const side=inferSide();
+      const refNow=fin(bundle.fetchedAt)?bundle.fetchedAt:Date.now();
       const comb=combineMultiScale(
-        analyzeWindow(bundle.closed5m,side,{intervalMs:FIVE_M_MS,baseCount:24,focusCount:12}),
-        analyzeWindow(bundle.closed1m,side,{intervalMs:ONE_M_MS,baseCount:45,focusCount:15}),
-        side
+        analyzeWindow(bundle.closed5m,side,{intervalMs:FIVE_M_MS,baseCount:24,focusCount:12,asOf:refNow}),
+        analyzeWindow(bundle.closed1m,side,{intervalMs:ONE_M_MS,baseCount:45,focusCount:15,asOf:refNow}),
+        side,
+        {asOf:refNow,context:'detail'}
       );
       if(stamp)stamp.textContent=`5m+1m 闭线 · ${comb.badge||'已就绪'} · ${new Date().toTimeString().slice(0,5)}`;
       body.innerHTML=buildDetailHtml(sym,bundle,side);

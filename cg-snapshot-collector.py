@@ -13,7 +13,7 @@ Universe: top N USDT-perp base symbols by market cap from cap-snapshot.json
 Output rows are compact (short keys) so the file stays small enough to serve
 cheaply from GitHub Pages.
 """
-import argparse, base64, gzip, json, re, subprocess, sys, tempfile, threading, time, zlib
+import argparse, base64, gzip, json, math, re, subprocess, sys, tempfile, threading, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -419,8 +419,8 @@ def fetch_public_levels(sym):
                     sources['hyperliquid_whale_liq'] = {'status': 'symbol_absent', 'sourceAsOf': wh_ts}
             else:
                 sources['hyperliquid_whale_liq'] = {'status': 'stale_archived', 'sourceAsOf': wh_ts}
-        except Exception:
-            pass
+        except Exception as exc:
+            sources['hyperliquid_whale_liq'] = {'status': 'collector_error', 'sourceAsOf': None, 'error': f'{type(exc).__name__}: {exc}'}
 
     # 4. Deribit / GEX 期权墙（严格 <=2h 时效门禁；Gamma 暴露 $/1% 独立存列，绝不伪造挂单名义额或保底 50万）
     gx_file = ROOT / 'gex-snapshot.json'
@@ -454,8 +454,8 @@ def fetch_public_levels(sym):
                     sources['gex_options'] = {'status': 'ok' if emitted_gx else 'out_of_band', 'sourceAsOf': g_ts}
                 else:
                     sources['gex_options'] = {'status': 'stale_archived', 'sourceAsOf': g_ts}
-        except Exception:
-            pass
+        except Exception as exc:
+            sources['gex_options'] = {'status': 'collector_error', 'sourceAsOf': None, 'error': f'{type(exc).__name__}: {exc}'}
 
     if not rows or not ref_px:
         raise RuntimeError(f'{sym} 公开多源关键价位均不可用')

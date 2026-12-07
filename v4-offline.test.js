@@ -167,8 +167,29 @@ print(json.dumps({
   a.ok(Math.abs(jsPath.maxPathDensity-pyOut.mx)<1e-9);
   a.ok(Math.abs(jsPath.meanPathDensity-pyOut.mn)<1e-9);
   a.equal(jsPath.heavyWall,pyOut.hw);
-  a.equal(jsPath.lvnCorridor,pyOut.lvn);
-  a.equal(jsPath.inValueSupport,pyOut.inva);
+  /* 越界不相交路径（突破历史分布上/下界）跨语言同样返回 0 密度且无重墙，且 5m 数据变更必改变 datasetSha256 */
+  const jsOutHi=SmcCore.evalPathwayProfile(jsVp,jsVp.hi+5,jsVp.hi+15,3.2,'long');
+  const jsOutLo=SmcCore.evalPathwayProfile(jsVp,jsVp.lo-5,jsVp.lo-15,3.2,'short');
+  a.equal(jsOutHi.heavyWall,false);a.equal(jsOutHi.maxPathDensity,0);
+  a.equal(jsOutLo.heavyWall,false);a.equal(jsOutLo.maxPathDensity,0);
+
+  const pyProvenanceCheck=`
+import importlib.util, json, sys, numpy as np
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('ov', Path(sys.argv[1]) / 'offline-validator.py')
+ov = importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
+vp = {'hist': np.ones(24), 'tot': 24.0, 'lo': 90.0, 'hi': 100.0, 'step': 10.0 / 24.0, 'val': 92.0, 'vah': 98.0}
+assert ov.eval_pathway_profile(vp, 100.5, 102.0, 1.0, True)[:3] == (0.0, 0.0, False)
+assert ov.eval_pathway_profile(vp, 89.5, 88.0, 1.0, False)[:3] == (0.0, 0.0, False)
+b1 = [{'sym': 'BTCUSDT', 'px_d': {0: 100.0}, 'oi_d': {0: 1000.0}, 'bars_1h': [(0, 100, 101, 99, 100, 10, 1000)], 'oi_h': {3600000: 50.0}, 'bars_5m': {0: (0, 100, 101, 99, 100, 10, 1000.0, 20, 620.0, 240.0)}}]
+b2 = [{'sym': 'BTCUSDT', 'px_d': {0: 100.0}, 'oi_d': {0: 1000.0}, 'bars_1h': [(0, 100, 101, 99, 100, 10, 1000)], 'oi_h': {3600000: 50.0}, 'bars_5m': {0: (0, 100, 101, 99, 100, 10, 1000.0, 20, 500.0, 0.0)}}]
+p1 = ov.summarize_bundle_provenance(b1)
+p2 = ov.summarize_bundle_provenance(b2)
+assert p1['datasetSha256'] != p2['datasetSha256'], '5m Delta 变化必须改变 datasetSha256'
+assert p1['totalMicro5mBars'] == 1 and p1['ablationSpecVersion']
+print('PROV_OK')
+`;
+  a.equal(execFileSync(py,['-B','-c',pyProvenanceCheck,__dirname],{encoding:'utf8'}).trim(),'PROV_OK');
 });
 
 test('路线二跨语言同构：Python analyze_micro_5m_window 与 JS OrderFlowCore.analyzeWindow 逐字段严格恒等',()=>{

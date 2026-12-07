@@ -15,6 +15,7 @@ API = 'https://www.binance.com'
 DAY_MS = 86400 * 1000
 HOUR_MS = 3600 * 1000
 FIVE_M_MS = 300 * 1000
+ABLATION_SPEC_VERSION = 'avwap-vp-intersect-v2+micro-5m-strict-v2'
 UA = {'User-Agent': 'Mozilla/5.0 Chrome/126.0', 'Accept': 'application/json'}
 STABLE_SKIP = {'USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT', 'USDEUSDT', 'DAIUSDT', 'BUSDUSDT'}
 
@@ -295,44 +296,96 @@ def calc_vp_causal(h, l, c, v, end_idx, win=72, n_bins=24):
 
 
 def eval_pathway_profile(vp, entry, target_px, atr_val, is_long):
-    """与前端 SmcCore.evalPathwayProfile 严格同构的路径筹码阻力与低量通道评估。"""
+    """与前端 SmcCore.evalPathwayProfile 严格同构的路径筹码阻力与低量通道评估（计算路径与历史区间交集，禁止越界钳制边缘箱）。"""
     hist = vp['hist']
     n_bins = len(hist)
     mean_bin = vp['tot'] / n_bins if vp['tot'] > 0 else 0.0
-    if mean_bin <= 0 or vp['step'] <= 0:
-        return 1.0, 1.0, False, False, True
+    if mean_bin <= 0 or vp['step'] <= 0 or n_bins <= 0:
+        return 0.0, 0.0, False, False, True
+    vp_lo = float(vp['lo'])
+    vp_hi = float(vp.get('hi')) if vp.get('hi') is not None else (vp_lo + n_bins * float(vp['step']))
     p_min, p_max = (entry, target_px) if target_px > entry else (target_px, entry)
     span = p_max - p_min
     z0, z1 = p_min + span * 0.15, p_min + span * 0.85
-    b0 = min(n_bins - 1, max(0, int((z0 - vp['lo']) / vp['step'])))
-    b1 = min(n_bins - 1, max(0, int((z1 - vp['lo']) / vp['step'])))
-    sub = hist[b0 : b1 + 1]
-    max_dens = float(np.max(sub) / mean_bin) if sub.size else 1.0
-    mean_dens = float(np.mean(sub) / mean_bin) if sub.size else 1.0
     in_va = (entry >= vp['val'] - atr_val * 0.25) if is_long else (entry <= vp['vah'] + atr_val * 0.25)
+    ov0 = max(z0, vp_lo)
+    ov1 = min(z1, vp_hi)
+    path_span = max(1e-9, z1 - z0)
+    overlap_span = max(0.0, ov1 - ov0)
+    if not (overlap_span > 0.0):
+        return 0.0, 0.0, False, False, in_va
+    path_cov = min(1.0, overlap_span / path_span)
+    b0 = min(n_bins - 1, max(0, int(math.floor((ov0 - vp_lo) / vp['step']))))
+    b1 = min(n_bins - 1, max(b0, int(math.floor((max(ov0, ov1 - 1e-12) - vp_lo) / vp['step']))))
+    sub = hist[b0 : b1 + 1]
+    max_dens = float(np.max(sub) / mean_bin) if sub.size else 0.0
+    mean_dens = float((np.mean(sub) / mean_bin) * path_cov) if sub.size else 0.0
     heavy_wall = max_dens > 2.10
-    lvn_corridor = (not heavy_wall) and (mean_dens <= 1.15)
+    lvn_corridor = (path_cov >= 0.5) and (not heavy_wall) and (mean_dens <= 1.15)
     return max_dens, mean_dens, heavy_wall, lvn_corridor, in_va
 
 
+def _num_or_none(v):
+    if v is None or isinstance(v, bool) or v == '':
+        return None
+    try:
+        fv = float(v)
+        return fv if math.isfinite(fv) else None
+    except Exception:
+        return None
+
+
 def _norm_micro_bar(raw):
-    """统一兼容元组 (t, o, h, l, c, v, q, trades, tbq, delta) 与字典格式闭合子周期 K 线。"""
+    """统一兼容元组 (t, o, h, l, c, v, q, trades, tbq, delta) 与字典格式闭合子周期 K 线，保留缺失字段状态。"""
     if isinstance(raw, dict):
-        q = float(raw.get('q') or 0.0)
-        tbq = float(raw['tbq']) if raw.get('tbq') is not None else ((q + float(raw['delta'])) / 2.0 if raw.get('delta') is not None else q * 0.5)
-        delta = float(raw['delta']) if raw.get('delta') is not None else (2.0 * tbq - q)
+        q = _num_or_none(raw.get('q'))
+        tbq_raw = _num_or_none(raw.get('tbq'))
+        d_raw = _num_or_none(raw.get('delta'))
+        tr_raw = _num_or_none(raw.get('trades'))
+        has_q = q is not None and q >= 0.0
+        tbq = None
+        delta = None
+        has_flow = False
+        if has_q and tbq_raw is not None and 0.0 <= tbq_raw <= q * 1.000001 + 1e-6:
+            tbq = min(q, tbq_raw)
+            delta = d_raw if (d_raw is not None and abs(d_raw) <= q * 1.000001 + 1e-6) else (2.0 * tbq - q)
+            has_flow = True
+        elif has_q and d_raw is not None and abs(d_raw) <= q * 1.000001 + 1e-6:
+            delta = d_raw
+            tbq = (q + d_raw) / 2.0
+            has_flow = True
+        has_tr = tr_raw is not None and tr_raw >= 0.0 and ((not has_q) or q == 0.0 or tr_raw >= 1.0)
+        trades = int(math.floor(tr_raw)) if has_tr else None
         return (
             int(raw['t']), float(raw['o']), float(raw['h']), float(raw['l']), float(raw['c']),
-            float(raw.get('v') or 0.0), q, max(1, int(math.floor(float(raw.get('trades') or 1)))), tbq, delta,
+            float(_num_or_none(raw.get('v')) or 0.0), q if has_q else None, trades, tbq, delta, has_flow, has_tr,
         )
+    q = _num_or_none(raw[6])
+    tr_raw = _num_or_none(raw[7])
+    tbq_raw = _num_or_none(raw[8])
+    d_raw = _num_or_none(raw[9]) if len(raw) > 9 else None
+    has_q = q is not None and q >= 0.0
+    tbq = None
+    delta = None
+    has_flow = False
+    if has_q and tbq_raw is not None and 0.0 <= tbq_raw <= q * 1.000001 + 1e-6:
+        tbq = min(q, tbq_raw)
+        delta = d_raw if (d_raw is not None and abs(d_raw) <= q * 1.000001 + 1e-6) else (2.0 * tbq - q)
+        has_flow = True
+    elif has_q and d_raw is not None and abs(d_raw) <= q * 1.000001 + 1e-6:
+        delta = d_raw
+        tbq = (q + d_raw) / 2.0
+        has_flow = True
+    has_tr = tr_raw is not None and tr_raw >= 0.0 and ((not has_q) or q == 0.0 or tr_raw >= 1.0)
+    trades = int(math.floor(tr_raw)) if has_tr else None
     return (
         int(raw[0]), float(raw[1]), float(raw[2]), float(raw[3]), float(raw[4]),
-        float(raw[5]), float(raw[6]), max(1, int(raw[7])), float(raw[8]), float(raw[9]),
+        float(_num_or_none(raw[5]) or 0.0), q if has_q else None, trades, tbq, delta, has_flow, has_tr,
     )
 
 
 def analyze_micro_5m_window(closed_bars, is_long, interval_ms=FIVE_M_MS, base_count=24, focus_count=12):
-    """与前端 OrderFlowCore.analyzeWindow 逐项严格同构的细粒度已成交订单流评估纯函数（零前视、强制连续无断档）。"""
+    """与前端 OrderFlowCore.analyzeWindow 逐项严格同构的细粒度已成交订单流评估纯函数（零前视、强制连续无断档、严禁补0/补1）。"""
     sgn = 1.0 if is_long else -1.0
     total_need = base_count + focus_count
     if not closed_bars or len(closed_bars) < total_need:
@@ -344,17 +397,29 @@ def analyze_micro_5m_window(closed_bars, is_long, interval_ms=FIVE_M_MS, base_co
 
     clips = []
     base_q_sum = 0.0
+    focus_q_sum = 0.0
     base_clip_sum = 0.0
+    trades_complete = True
     for i, b in enumerate(sub):
-        q = max(0.0, b[6])
-        tr = max(1, b[7])
-        cl = q / tr
-        clips.append(cl)
+        if not b[10] or b[6] is None or b[9] is None:
+            return {'usable': False, 'reason': 'missing_executed_flow', 'missingAt': b[0]}
+        q = b[6]
         if i < base_count:
             base_q_sum += q
-            base_clip_sum += cl
-    base_q = (base_q_sum / base_count) if base_q_sum > 0 else 1.0
-    base_clip = (base_clip_sum / base_count) if base_clip_sum > 0 else 1.0
+        else:
+            focus_q_sum += q
+        if q > 0.0 and (not b[11] or b[7] is None or b[7] < 1):
+            trades_complete = False
+            clips.append(None)
+        else:
+            cl = (q / b[7]) if q > 0.0 else 0.0
+            clips.append(cl)
+            if i < base_count:
+                base_clip_sum += cl
+    if not (base_q_sum > 0.0 and focus_q_sum > 0.0):
+        return {'usable': False, 'reason': 'no_executed_volume', 'baseQuoteAvg': 0.0}
+    base_q = base_q_sum / base_count
+    base_clip = (base_clip_sum / base_count) if (trades_complete and base_clip_sum > 0.0) else None
 
     focus = sub[base_count:]
     fn = len(focus)
@@ -392,7 +457,7 @@ def analyze_micro_5m_window(closed_bars, is_long, interval_ms=FIVE_M_MS, base_co
 
     tail2_mean_q = sum(max(0.0, x[6]) for x in tail2) / max(1, len(tail2))
     tail2_vol_ratio = tail2_mean_q / base_q
-    tail3_clip = (sum(clips[-3:]) / 3.0) / base_clip
+    tail3_clip = ((sum((x or 0.0) for x in clips[-3:]) / 3.0) / base_clip) if (trades_complete and base_clip is not None and base_clip > 0.0) else None
 
     bleed_trap = (tail3_delta_pct <= -9.0 and (not mvwap_ok)) or (
         tail2_delta_pct <= -12.0 and tail2_vol_ratio >= 1.10 and sgn * (last_b[4] - last_b[1]) < 0
@@ -441,7 +506,7 @@ def analyze_micro_5m_window(closed_bars, is_long, interval_ms=FIVE_M_MS, base_co
 
     delta_inflection = (not trap) and (
         (h2_delta_pct > h1_delta_pct and tail3_delta_pct >= 1.5 and mvwap_relax_ok)
-        or (tail3_delta_pct >= 5.0 and tail3_clip >= 1.05)
+        or (trades_complete and tail3_clip is not None and tail3_delta_pct >= 5.0 and tail3_clip >= 1.05)
     )
     high_conviction = bool((not trap) and passive_absorption and delta_inflection)
     grade = 'trap' if trap else ('absorption_inflect' if high_conviction else ('absorbed' if passive_absorption else ('inflect' if delta_inflection else 'neutral')))
@@ -522,21 +587,36 @@ def split_contiguous_hourly_bars(bars):
 def summarize_bundle_provenance(bundles):
     sym_ranges = []
     total_gaps = 0
+    total_5m_bars = 0
     hasher = hashlib.sha256()
+    hasher.update(ABLATION_SPEC_VERSION.encode('utf8'))
     for b in bundles:
         sym = b.get('sym', '')
         px_d = b.get('px_d') or {}
         oi_d = b.get('oi_d') or {}
         bars_1h = b.get('bars_1h') or []
         oi_h = b.get('oi_h') or {}
+        bars_5m = b.get('bars_5m') or {}
         _, gaps = split_contiguous_hourly_bars(bars_1h)
         total_gaps += gaps
         d_keys = sorted(set(px_d.keys()) & set(oi_d.keys()))
         h_keys = sorted(int(r[0]) for r in bars_1h)
+        m5_keys = sorted(int(k) for k in bars_5m.keys())
+        total_5m_bars += len(m5_keys)
+        m5_canonical = []
+        for t5 in m5_keys:
+            mb = _norm_micro_bar(bars_5m[t5])
+            m5_canonical.append([
+                mb[0], round(mb[1], 8), round(mb[2], 8), round(mb[3], 8), round(mb[4], 8),
+                round(mb[5], 6), None if mb[6] is None else round(mb[6], 4),
+                mb[7], None if mb[8] is None else round(mb[8], 4), None if mb[9] is None else round(mb[9], 4),
+            ])
         canonical = json.dumps({
+            'spec': ABLATION_SPEC_VERSION,
             'sym': sym,
             'd': [[k, round(px_d[k], 8), round(oi_d[k], 4)] for k in d_keys],
             'h': [[int(r[0]), round(float(r[4]), 8), round(float(oi_h.get(int(r[0]) + HOUR_MS, 0.0)), 6)] for r in sorted(bars_1h, key=lambda x: int(x[0]))],
+            'm5': m5_canonical,
         }, separators=(',', ':')).encode('utf8')
         sym_sha = hashlib.sha256(canonical).hexdigest()[:16]
         hasher.update(canonical)
@@ -549,11 +629,16 @@ def summarize_bundle_provenance(bundles):
             'hourlyEnd': h_keys[-1] if h_keys else None,
             'hourlyCount': len(h_keys),
             'hourlyGaps': gaps,
+            'micro5mStart': m5_keys[0] if m5_keys else None,
+            'micro5mEnd': m5_keys[-1] if m5_keys else None,
+            'micro5mCount': len(m5_keys),
             'sha256Prefix': sym_sha,
         })
     return {
         'datasetSha256': hasher.hexdigest(),
+        'ablationSpecVersion': ABLATION_SPEC_VERSION,
         'totalHourlyGaps': total_gaps,
+        'totalMicro5mBars': total_5m_bars,
         'symbols': sym_ranges,
     }
 

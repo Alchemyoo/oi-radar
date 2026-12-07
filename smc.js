@@ -442,32 +442,46 @@ const SmcCore=(function(){
     };
   }
 
-  /* 评估从入场价到 TP1 路径上的筹码阻力墙峰值密度与低量真空通道均值密度 */
+  /* 评估从入场价到 TP1 路径上的筹码阻力墙峰值密度与低量真空通道均值密度（严格计算路径与历史区间交集，禁止越界钳制边缘箱） */
   function evalPathwayProfile(vp,entry,targetPx,atr,side){
     if(!vp||!(vp.tot>0)||!(vp.step>0)||!Array.isArray(vp.hist)||!vp.hist.length){
-      return {poc:vp?.poc??null,vah:vp?.vah??null,val:vp?.val??null,maxPathDensity:1,meanPathDensity:1,heavyWall:false,extremeWall:false,lvnCorridor:false,inValueSupport:true};
+      return {poc:vp?.poc??null,vah:vp?.vah??null,val:vp?.val??null,maxPathDensity:0,meanPathDensity:0,pathCoverage:0,outOfProfile:true,heavyWall:false,extremeWall:false,lvnCorridor:false,inValueSupport:true};
     }
     const nBins=vp.hist.length,meanBin=vp.tot/nBins;
+    const vpHi=typeof vp.hi==='number'&&Number.isFinite(vp.hi)?vp.hi:(vp.lo+nBins*vp.step);
     const pMin=Math.min(entry,targetPx),pMax=Math.max(entry,targetPx),span=pMax-pMin;
     const z0=pMin+span*0.15,z1=pMin+span*0.85;
-    const b0=Math.min(nBins-1,Math.max(0,Math.floor((z0-vp.lo)/vp.step)));
-    const b1=Math.min(nBins-1,Math.max(0,Math.floor((z1-vp.lo)/vp.step)));
+    const a=atr>0?atr:0;
+    const inValueSupport=side==='long'?(entry>=vp.val-a*0.25):(entry<=vp.vah+a*0.25);
+    const ov0=Math.max(z0,vp.lo),ov1=Math.min(z1,vpHi);
+    const pathSpan=Math.max(1e-9,z1-z0);
+    const overlapSpan=Math.max(0,ov1-ov0);
+    /* 路径完全落在历史 72 柱价格分布区间之外（突破真空区）：严禁把身后边缘分箱钳制投射为前方阻力墙 */
+    if(!(overlapSpan>0)){
+      return {
+        poc:vp.poc,vah:vp.vah,val:vp.val,pocShare:vp.pocShare,
+        maxPathDensity:0,meanPathDensity:0,pathCoverage:0,outOfProfile:true,
+        heavyWall:false,extremeWall:false,lvnCorridor:false,inValueSupport
+      };
+    }
+    const pathCoverage=Math.min(1,overlapSpan/pathSpan);
+    const b0=Math.min(nBins-1,Math.max(0,Math.floor((ov0-vp.lo)/vp.step)));
+    const b1=Math.min(nBins-1,Math.max(b0,Math.floor((Math.max(ov0,ov1-1e-12)-vp.lo)/vp.step)));
     let maxV=0,sumV=0,cnt=0;
     for(let bi=b0;bi<=b1;bi++){
       const v=vp.hist[bi];
       if(v>maxV)maxV=v;
       sumV+=v;cnt++;
     }
-    const maxPathDensity=cnt>0&&meanBin>0?(maxV/meanBin):1;
-    const meanPathDensity=cnt>0&&meanBin>0?((sumV/cnt)/meanBin):1;
-    const a=atr>0?atr:0;
-    const inValueSupport=side==='long'?(entry>=vp.val-a*0.25):(entry<=vp.vah+a*0.25);
+    const maxPathDensity=cnt>0&&meanBin>0?(maxV/meanBin):0;
+    const meanPathDensity=cnt>0&&meanBin>0?(((sumV/cnt)/meanBin)*pathCoverage):0;
     const heavyWall=maxPathDensity>2.10;
     const extremeWall=maxPathDensity>2.25&&meanPathDensity>1.35;
-    const lvnCorridor=!heavyWall&&meanPathDensity<=1.15;
+    const lvnCorridor=pathCoverage>=0.5&&!heavyWall&&meanPathDensity<=1.15;
     return {
       poc:vp.poc,vah:vp.vah,val:vp.val,pocShare:vp.pocShare,
-      maxPathDensity,meanPathDensity,heavyWall,extremeWall,lvnCorridor,inValueSupport
+      maxPathDensity,meanPathDensity,pathCoverage,outOfProfile:false,
+      heavyWall,extremeWall,lvnCorridor,inValueSupport
     };
   }
 

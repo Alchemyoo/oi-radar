@@ -107,7 +107,7 @@
     return `<div class="lsDivBox"><div class="row" style="justify-content:space-between;gap:6px"><span class="mut">主力/全网多空背离度（大户持仓比 ÷ 全网账户比）</span><b class="${cls}" style="font-size:14px">${ratio.toFixed(2)}x</b></div><div class="mut" style="font-size:11px;margin-top:2px"><span class="${cls}">${desc}</span>${takerNote}</div></div>`;
   }
 
-  window.lsRender = function () {
+  const lsRender = function () {
     const el = document.querySelector('#lsBody');
     if (!el) return;
     const stamp = document.querySelector('#lsStamp');
@@ -129,8 +129,24 @@
     const g = pickVal(live, 'global', last, 'ret');
     const ta = pickVal(live, 'topAccount', last, 'top');
     const tp = pickVal(live, 'topPosition', last, 'pos');
-    const refDate = new Date(last ? last.t : (g.t || Date.now()));
-    if (stamp) stamp.textContent = (g.live ? '实时值 · ' : '') + `最新 UTC ${('0' + (refDate.getUTCMonth() + 1)).slice(-2)}-${('0' + refDate.getUTCDate()).slice(-2)} ${('0' + refDate.getUTCHours()).slice(-2)}:${('0' + refDate.getUTCMinutes()).slice(-2)}`;
+    const fmtUtcShort = ts => {
+      if (!(ts > 0 && isFinite(ts))) return '';
+      const d = new Date(ts);
+      return `${('0' + (d.getUTCMonth() + 1)).slice(-2)}-${('0' + d.getUTCDate()).slice(-2)} ${('0' + d.getUTCHours()).slice(-2)}:${('0' + d.getUTCMinutes()).slice(-2)}`;
+    };
+    if (stamp) {
+      if (g.live && g.t > 0) {
+        const liveStr = fmtUtcShort(g.t);
+        const archStr = (last && last.t > 0) ? fmtUtcShort(last.t) : '';
+        stamp.textContent = archStr && archStr !== liveStr
+          ? `实时截至 UTC ${liveStr} · 归档走势截至 ${archStr}`
+          : `实时截至 UTC ${liveStr}`;
+      } else if (last && last.t > 0) {
+        stamp.textContent = `归档截至 UTC ${fmtUtcShort(last.t)}`;
+      } else {
+        stamp.textContent = 'Binance 归档/实时';
+      }
+    }
     const cut = (last ? last.t : Date.now()) - 72 * 3600000;
     const dsampled = key => {
       const s = series(rows, key), out = [];
@@ -161,10 +177,12 @@
       <div class="lsGrid">
         ${cell('大户账户多空比', ta.v, cg(ta, 'top'))}
         ${cell('大户持仓多空比', tp.v, cg(tp, 'pos'))}
-        ${cell('Taker 主动买卖比', takerCur, last ? chgMix(rows, 'taker', last.t, takerCur) : null)}
+        ${cell('Taker 主动买卖比', takerCur, last ? chgMix(rows, 'taker', last.t, takerCur) : null, (last && last.t > 0) ? `<span class="mut" style="font-size:10.5px;display:block;margin-top:2px">归档截至 UTC ${fmtUtcShort(last.t)}</span>` : '')}
       </div>
       <p class="mut" style="margin-top:8px">口径：Binance 单所；实时值经 vps-01 中继（5m 粒度、40s 缓存），背离度 = 大户持仓多空比 ÷ 全网账户多空比（客观集中度比值）。</p>`;
     el.innerHTML = html;
     if (g.live) scheduleRefresh(sym);
   };
+  if (typeof globalThis !== 'undefined') globalThis.lsRender = lsRender;
+  if (typeof window !== 'undefined') window.lsRender = lsRender;
 })();
