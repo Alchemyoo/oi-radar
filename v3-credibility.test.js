@@ -3,6 +3,7 @@
 const test=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const SmcCore=require('./smc.js');
 const OrderFlowCore=require('./orderflow.js');
+const MetaLabelCore=require('./meta-label.js');
 const MarketState=require('./market-state.js');
 const MarketStateUi=require('./market-state-ui.js');
 const {applyBars,nextStartTime}=require('./ledger-replay.js');
@@ -289,4 +290,175 @@ test('路线二二阶段决策门禁：5m 假承接硬拦截、1m 逆流市价�
   a.equal(pSuper.microFlow.highConviction,true);
   a.equal(pSuper.score,84,'5m 被动吸收+拐点与 1m 顺向双共振获 +9 分');
   a.equal(pSuper.tier,'S','满足高胜率历史回测与双周期微观吸收拐点的 A 级单自动晋升 S 级');
+});
+
+test('MetaLabelCore 零前视、缺值防伪与时效契约：未收盘/未来柱严格剥离、缺 tbq/5m 流绝不补零且禁硬否决、断档与陈旧标未验证',()=>{
+  const H=MetaLabelCore.HOUR_MS,N=90,NOW=N*H;
+  const mkRaw1h=(i,mult=1,tbqVal='auto')=>{
+    const t=i*H,endT=(i+1)*H-1;
+    const c=(120+i*0.18+Math.sin(i*0.33)*2.2)*mult;
+    const o=c-0.3*mult,h=c+1.1*mult,l=o-0.9*mult,q=350000*mult;
+    const tbq=tbqVal==='auto'?String(q*0.55):tbqVal;
+    return [t,String(o),String(h),String(l),String(c),String(q/c),endT,String(q),420,'0',tbq];
+  };
+  const cleanRaw=Array.from({length:N},(_,i)=>mkRaw1h(i,1,'auto'));
+  const dirtyRaw=[
+    ...cleanRaw,
+    mkRaw1h(N,0.25,'auto'),   /* 在途未收盘暴跌柱 (endT = (N+1)H-1 >= NOW) */
+    mkRaw1h(N+1,2.80,'auto')  /* 未来暴涨柱 */
+  ];
+  const parsedClean=MetaLabelCore.parseClosedBarsStrict(cleanRaw,H,NOW);
+  const parsedDirty=MetaLabelCore.parseClosedBarsStrict(dirtyRaw,H,NOW);
+  a.equal(parsedClean.length,N);
+  a.deepEqual(parsedDirty,parsedClean,'未收盘与未来 1h K 线必须 100% 剥离');
+
+  const flowOk={usable:true,tail3DeltaPct:12.5,trap:false,highConviction:true,passiveAbsorption:true,deltaInflection:true};
+  const evClean=MetaLabelCore.evaluateCandidate(parsedClean,'long',{intervalMs:H,flow5m:flowOk,microVerified:true,asOf:NOW,expectedClosedEnd:NOW-1});
+  const evDirty=MetaLabelCore.evaluateCandidate(parsedDirty,'long',{intervalMs:H,flow5m:flowOk,microVerified:true,asOf:NOW,expectedClosedEnd:NOW-1});
+  a.equal(evClean.usable,true);
+  a.equal(evClean.verified,true);
+  a.deepEqual(evDirty,evClean,'追加未收盘/未来极端 K 线后元标签概率与特征归因逐项恒等');
+
+  /* 1) 1h 时间断档必须返回 unverified，绝不跨缺口硬算概率 */
+  const gapped=parsedClean.filter((_,idx)=>idx!==60);
+  const evGap=MetaLabelCore.evaluateCandidate(gapped,'long',{intervalMs:H,flow5m:flowOk,microVerified:true});
+  a.equal(evGap.usable,false);
+  a.equal(evGap.grade,'unverified');
+  a.equal(evGap.qualityReason,'time_gap');
+  a.equal(evGap.hardVeto,false);
+
+  /* 2) 陈旧 1h 闭合窗口 (滞后 6 小时) 必须标 stale_ltf_window / unverified */
+  const evStale=MetaLabelCore.evaluateCandidate(parsedClean,'long',{intervalMs:H,flow5m:flowOk,microVerified:true,asOf:NOW+6*H});
+  a.equal(evStale.usable,false);
+  a.equal(evStale.grade,'unverified');
+  a.equal(evStale.qualityReason,'stale_ltf_window');
+
+  /* 3) 缺失主动买量 tbq (null/'')：严禁补 0 伪造 -100% 卖盘，必须标 partialFeatures 且禁用硬否决与升 S */
+  const rawMissingTbq=cleanRaw.map((r,idx)=>idx===N-1?[r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8],r[9],null]:r);
+  const barsMissingTbq=MetaLabelCore.parseClosedBarsStrict(rawMissingTbq,H,NOW);
+  a.equal(barsMissingTbq[N-1].tbq,null,'缺失 tbq 须严格保留 null');
+  a.equal(barsMissingTbq[N-1].delta,null,'缺失 tbq 时 delta 须保留 null 而非 -q');
+
+  /* 构造一棵极低概率测试模型 (rawMargin=-2.0 => P≈11.9% < 0.42) 验证缺流时绝不误触发硬否决 */
+  const ForceVetoModel={
+    ...MetaLabelCore.DEFAULT_MODEL,
+    lightgbm:{nTrees:1,maxDepth:1,numLeaves:2,learningRate:0.1,trees:[{l:-2.0,ev:-2.0}]}
+  };
+  const evPartialLow=MetaLabelCore.evaluateCandidate(barsMissingTbq,'long',{
+    intervalMs:H,flow5m:flowOk,microVerified:true,asOf:NOW,expectedClosedEnd:NOW-1,model:ForceVetoModel
+  });
+  a.equal(evPartialLow.usable,true);
+  a.equal(evPartialLow.verified,false);
+  a.equal(evPartialLow.partialFeatures,true);
+  a.equal(evPartialLow.features.values.ltf_cvd4_dir,null);
+  a.equal(evPartialLow.hardVeto,false,'缺失主动买量字段时即使树输出 <0.42 也严禁硬否决');
+  a.equal(evPartialLow.allowUpgradeS,false);
+  a.match(evPartialLow.badge,/缺流仅参考/);
+});
+
+test('路线三决策引擎三级过滤集成：低胜算硬拦截、边缘区 0.5R 半仓保护、高确信升 S、缺流与 15m 跨周期禁硬否决',async()=>{
+  const H=3600000,M15=900000,N=110,NOW=N*H;
+  const buildCleanKlines=(iv,total,missingLastTbq=false)=>{
+    const startT=NOW-total*iv;
+    return Array.from({length:total},(_,i)=>{
+      const t=startT+i*iv,endT=t+iv-1;
+      const c=150+i*0.2+Math.sin(i*0.3)*1.8;
+      const o=c-0.25,h=c+0.9,l=o-0.7,q=280000;
+      return [t,o,h,l,c,q/c,endT,q,260,0,missingLastTbq&&i===total-1?null:q*0.56];
+    });
+  };
+  const k1hFull=buildCleanKlines(H,N,false);
+  const k1hNoTbq=buildCleanKlines(H,N,true);
+  const k15mFull=buildCleanKlines(M15,120,false);
+
+  /* 用受控确定性单树模型分别按入场特征 dist_e20_atr / m5_flow_score 精确覆盖 4 个概率区间 (<0.42, 0.42..0.48, >=0.56) */
+  const CustomModel={
+    ...MetaLabelCore.DEFAULT_MODEL,
+    thresholds:{vetoBelow:0.42,halfRiskBelow:0.48,boostAbove:0.53,highConvictionAbove:0.56},
+    lightgbm:{
+      nTrees:1,maxDepth:2,numLeaves:3,learningRate:0.1,
+      trees:[{
+        f:11,t:-0.5,d:true,m:'NaN',ev:0.0,
+        L:{l:-0.85,ev:-0.85}, /* m5_flow_score <= -0.5 或 NaN -> P = sigmoid(-0.85) ≈ 29.9% (<0.42) */
+        R:{
+          f:11,t:0.2,d:true,m:'None',ev:0.1,
+          L:{l:-0.20,ev:-0.20}, /* -0.5 < m5_flow_score <= 0.2 -> P = sigmoid(-0.20) ≈ 45.0% (0.42..0.48 半仓) */
+          R:{l:0.55,ev:0.55}    /* m5_flow_score > 0.2 -> P = sigmoid(0.55) ≈ 63.4% (>=0.56 高确信) */
+        }
+      }]
+    }
+  };
+  const customMlCore=Object.assign({},MetaLabelCore,{
+    evaluateCandidate:(bars,side,opts)=>MetaLabelCore.evaluateCandidate(bars,side,{...opts,model:CustomModel})
+  });
+
+  const mockKlineMap={
+    'VETO1H|1h':k1hFull,
+    'HALF1H|1h':k1hFull,
+    'HIGH1H|1h':k1hFull,
+    'PARTIAL1H|1h':k1hNoTbq,
+    'CROSS15M|15m':k15mFull
+  };
+
+  const src=fs.readFileSync(__dirname+'/decision.js','utf8');
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+  const ctx=vm.createContext({
+    console,Date:MockDate,Map,Set,Promise,Math,Number,JSON,setTimeout,clearTimeout,setInterval,clearInterval,
+    encodeURIComponent,OrderFlowCore,SmcCore,MetaLabelCore:customMlCore,
+    localStorage:{getItem:()=>null,setItem:()=>{}},
+    $:()=>null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:v=>String(v),fN:v=>String(v),
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async(url)=>{
+      const m=/symbol=([^&]+)&interval=([^&]+)/.exec(url);
+      return m?mockKlineMap[m[1]+'|'+m[2]]||[]:[];
+    }
+  });
+  vm.runInContext(src,ctx);
+
+  const mkPlan=(sym,f5,microOk=true,score=77)=>({
+    sym,base:sym,name:sym,isStock:false,
+    side:'long',execMode:'market',tier:'A',tag:'顺势回踩确认',indepLeader:false,
+    score,estExpR:0.25,wf:{n:4,wr:75,avgR:0.30},
+    close:172,entry:172,sl:168,tp1:176,tp2:181,atr:1.5,
+    stopPct:4/172,tp1Pct:4/172,tp2Pct:9/172,costPct:0.08,netRR1:0.9,netRR2:2.1,
+    reasons:['主信号触发'],invalidNote:'原始铁律',
+    microFlow:{usable:microOk,verified:microOk,grade:'neutral',badge:'📊 微观中性',_flow5m:f5}
+  });
+
+  ctx.DECIDE.style='swing';
+  const swingOut=await ctx.refinePlansWithMetaLabel([
+    mkPlan('VETO1H',{usable:true,tail3DeltaPct:-20,trap:false}),                  /* m5_flow_score = -0.80 -> P≈29.9% -> 硬否决 */
+    mkPlan('HALF1H',{usable:true,tail3DeltaPct:0,trap:false}),                    /* m5_flow_score = 0.00  -> P≈45.0% -> 0.5R 半仓保护 */
+    mkPlan('HIGH1H',{usable:true,tail3DeltaPct:12,highConviction:true},true,77),  /* m5_flow_score = +1.28 -> P≈63.4% -> +5分且升 S */
+    mkPlan('PARTIAL1H',{usable:true,tail3DeltaPct:-20,trap:false})                /* 缺 1h tbq -> P≈29.9% 但缺流仅参考，绝不硬否决 */
+  ]);
+  a.equal(swingOut.vetoed,1,'仅全特征就绪且 P_lgb<0.42 的 VETO1H 被拦截');
+  a.equal(swingOut.plans.length,3);
+
+  const pHalf=swingOut.plans.find(p=>p.sym==='HALF1H');
+  a.equal(pHalf.indepLeader,true,'0.42..0.48 边缘通过单自动开启 indepLeader (0.5R 半仓保护)');
+  a.equal(pHalf.metaLabel.halfRiskRecommend,true);
+
+  const pHigh=swingOut.plans.find(p=>p.sym==='HIGH1H');
+  a.equal(pHigh.tier,'S','全特征高确信单 (>=0.56 且总分>=80、回测胜率>=62%) 自动晋升 S 级');
+  a.equal(pHigh.score,82);
+  a.ok(!('_flow5m' in pHigh.microFlow),'内部临时字段 _flow5m 已被清理');
+
+  const pPart=swingOut.plans.find(p=>p.sym==='PARTIAL1H');
+  a.equal(pPart.metaLabel.verified,false);
+  a.equal(pPart.metaLabel.partialFeatures,true);
+  a.match(pPart.metaLabel.badge,/缺流仅参考/);
+
+  /* 切换至 15m 日内模式 (isCrossTimeframe=true)：即使 P_lgb<0.42 也严禁跨周期硬否决 */
+  ctx.DECIDE.style='intraday';
+  const intraOut=await ctx.refinePlansWithMetaLabel([
+    mkPlan('CROSS15M',{usable:true,tail3DeltaPct:-20,trap:false})
+  ]);
+  a.equal(intraOut.vetoed,0,'15m 日内跨周期模式下严禁使用 1h 元标签阈值硬否决');
+  a.equal(intraOut.plans.length,1);
+  a.equal(intraOut.plans[0].metaLabel.grade,'cross_tf_ref');
+  a.match(intraOut.plans[0].metaLabel.badge,/15m跨周期参考/);
 });

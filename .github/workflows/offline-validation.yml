@@ -53,7 +53,7 @@ jobs:
         env:
           UNIVERSE: ${{ inputs.universe || '30' }}
         run: |
-          python3 offline-validator.py --universe "$UNIVERSE" --output validation.json
+          python3 offline-validator.py --universe "$UNIVERSE" --output validation.json --model-output meta-label-model.json
 
       - name: Rebuild deploy ZIP and verify full regression and schema tests
         run: |
@@ -68,7 +68,7 @@ jobs:
           git config user.email 'oi-radar-validator[bot]@users.noreply.github.com'
           git pull --rebase origin main
           python3 tools/build_deploy_zip.py
-          git add multi-oi-snapshot.json validation.json oi-radar-deploy.zip
+          git add multi-oi-snapshot.json validation.json meta-label-model.json oi-radar-deploy.zip
           if git diff --cached --quiet; then
             echo 'Snapshots unchanged; no commit needed.'
           else

@@ -15,12 +15,26 @@ API = 'https://www.binance.com'
 DAY_MS = 86400 * 1000
 HOUR_MS = 3600 * 1000
 FIVE_M_MS = 300 * 1000
-ABLATION_SPEC_VERSION = 'avwap-vp-intersect-v2+micro-5m-strict-v2'
+ABLATION_SPEC_VERSION = 'avwap-vp-intersect-v2+micro-5m-strict-v2+meta-lgb-lr-v1'
+META_FEATURE_SPEC = [
+    {'key': 'atr_pct', 'label': '1h ATR波动占比%', 'mono': -1},
+    {'key': 'atr_rank72', 'label': '72h波动分位秩', 'mono': -1},
+    {'key': 'vhf28', 'label': '28h趋势效率VHF', 'mono': 0},
+    {'key': 'adx14', 'label': 'Wilder ADX14', 'mono': 0},
+    {'key': 'rsi_dir', 'label': '顺向居中RSI14', 'mono': 0},
+    {'key': 'ema_spread_atr', 'label': '均线发散度/ATR', 'mono': 0},
+    {'key': 'dist_e20_atr', 'label': '距EMA20紧凑度/ATR', 'mono': -1},
+    {'key': 'avwap_dist_atr', 'label': '距锚定AVWAP/ATR', 'mono': 0},
+    {'key': 'vp_max_dens', 'label': '前方筹码墙峰值密度', 'mono': -1},
+    {'key': 'vp_va_pos', 'label': '相对72h POC价值区位置', 'mono': 0},
+    {'key': 'ltf_cvd4_dir', 'label': '近4柱顺向主动Delta%', 'mono': 1},
+    {'key': 'm5_flow_score', 'label': '5m被动吸收与拐点分', 'mono': 1},
+]
 UA = {'User-Agent': 'Mozilla/5.0 Chrome/126.0', 'Accept': 'application/json'}
 STABLE_SKIP = {'USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT', 'USDEUSDT', 'DAIUSDT', 'BUSDUSDT'}
 
 
-def http_json(url, timeout=20, retries=3):
+def http_json(url, timeout=25, retries=5):
     last = None
     for i in range(retries):
         try:
@@ -29,7 +43,7 @@ def http_json(url, timeout=20, retries=3):
                 return json.loads(r.read().decode('utf8'))
         except Exception as e:
             last = e
-            time.sleep(1.2 * (i + 1))
+            time.sleep(1.0 * (i + 1))
     raise last
 
 
@@ -49,14 +63,15 @@ def top_liquid_symbols(limit=28):
     return [x['symbol'] for x in rows[:limit]]
 
 
-def fetch_symbol_5m_map(sym, cur_hour0, days=15):
+def fetch_symbol_5m_map(sym, cur_hour0, days=30):
     """拉取单币近 N 天已完整收盘的 5m 细粒度已成交订单流 K 线（含 quoteVolume、trades、takerBuyQuoteVolume 与净主动 Delta）。"""
     if not (days and days > 0):
         return {}
-    start_ms = cur_hour0 - days * DAY_MS - 3 * HOUR_MS
+    start_ms = cur_hour0 - days * DAY_MS - 4 * HOUR_MS
     out = {}
     cursor = start_ms
-    for _ in range(4):
+    max_pages = max(4, int(math.ceil((days * 288 + 60) / 1500.0)) + 1)
+    for _ in range(max_pages):
         if cursor >= cur_hour0:
             break
         rows = http_json(f'{API}/fapi/v1/klines?symbol={sym}&interval=5m&startTime={cursor}&endTime={cur_hour0 - 1}&limit=1500', timeout=22)
@@ -77,8 +92,8 @@ def fetch_symbol_5m_map(sym, cur_hour0, days=15):
     return out
 
 
-def fetch_symbol_bundle(sym, daily_limit=30, hourly_limit=720, micro_days=15):
-    """拉取单币日线 K 线 + 日级 OI 历史 + 1h K 线 + 1h OI 历史 + 近端 5m 已成交订单流（均为已收盘对齐）。"""
+def fetch_symbol_bundle(sym, daily_limit=30, hourly_limit=720, micro_days=30):
+    """拉取单币日线 K 线 + 日级 OI 历史 + 1h K 线（含真实主动买额与笔数）+ 1h OI 历史 + 30天对齐 5m 已成交订单流。"""
     now_ms = int(time.time() * 1000)
     today0 = (now_ms // DAY_MS) * DAY_MS
     cur_hour0 = (now_ms // HOUR_MS) * HOUR_MS
@@ -96,9 +111,9 @@ def fetch_symbol_bundle(sym, daily_limit=30, hourly_limit=720, micro_days=15):
         if int(r['timestamp']) <= today0 and int(r['timestamp']) % DAY_MS == 0 and float(r.get('sumOpenInterestValue') or 0) > 0
     }
 
-    # 小时级对齐：仅保留已完整收盘的 1h 柱 (endT < cur_hour0)；OI 优先取币本位 sumOpenInterest 与线上 idPoll 口径一致
+    # 小时级对齐：仅保留已完整收盘的 1h 柱 (endT < cur_hour0)，同步保留成交额 q、成交笔数 trades 与主动买额 tbq
     bars_1h = [
-        (int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7]))
+        (int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7]), max(1, int(k[8])), float(k[10]))
         for k in kl_1h
         if int(k[0]) + HOUR_MS <= cur_hour0 and float(k[4]) > 0
     ]
@@ -214,6 +229,62 @@ def vec_wilder_atr(h, l, c, period=14):
     for i in range(1, n):
         tr = max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1]))
         out[i] = (out[i - 1] * (period - 1) + tr) / period
+    return out
+
+
+def vec_wilder_rsi(c, period=14):
+    """与前端 SmcCore.rsi 逐点严格同构的 Wilder RSI(14)。"""
+    n = c.size
+    out = np.full(n, 50.0, dtype=float)
+    if n <= period:
+        return out
+    ag = sum(max(0.0, float(c[i] - c[i - 1])) for i in range(1, period + 1)) / period
+    al = sum(max(0.0, -float(c[i] - c[i - 1])) for i in range(1, period + 1)) / period
+    out[period] = 100.0 if al == 0.0 else (100.0 - 100.0 / (1.0 + ag / al))
+    for i in range(period + 1, n):
+        d = float(c[i] - c[i - 1])
+        ag = (ag * (period - 1) + max(0.0, d)) / period
+        al = (al * (period - 1) + max(0.0, -d)) / period
+        out[i] = 100.0 if al == 0.0 else (100.0 - 100.0 / (1.0 + ag / al))
+    return out
+
+
+def vec_wilder_adx(h, l, c, period=14):
+    """与前端 SmcCore.adx 逐点严格同构的因果前缀不变 Wilder ADX(14)（i < 2*period - 1 恒为 NaN）。"""
+    n = c.size
+    out = np.full(n, np.nan, dtype=float)
+    if n < period * 2:
+        return out
+    tr_s = pdm_s = ndm_s = 0.0
+    dxs = []
+    for i in range(1, n):
+        up = float(h[i] - h[i - 1])
+        dn = float(l[i - 1] - l[i])
+        pdm = up if (up > dn and up > 0.0) else 0.0
+        ndm = dn if (dn > up and dn > 0.0) else 0.0
+        pc = float(c[i - 1])
+        tr = max(float(h[i] - l[i]), abs(float(h[i]) - pc), abs(float(l[i]) - pc))
+        if i <= period:
+            tr_s += tr
+            pdm_s += pdm
+            ndm_s += ndm
+            if i == period:
+                pdi = 100.0 * pdm_s / tr_s if tr_s > 0 else 0.0
+                ndi = 100.0 * ndm_s / tr_s if tr_s > 0 else 0.0
+                dxs.append((i, 100.0 * abs(pdi - ndi) / (pdi + ndi) if (pdi + ndi) > 0 else 0.0))
+        else:
+            tr_s = tr_s - tr_s / period + tr
+            pdm_s = pdm_s - pdm_s / period + pdm
+            ndm_s = ndm_s - ndm_s / period + ndm
+            pdi = 100.0 * pdm_s / tr_s if tr_s > 0 else 0.0
+            ndi = 100.0 * ndm_s / tr_s if tr_s > 0 else 0.0
+            dxs.append((i, 100.0 * abs(pdi - ndi) / (pdi + ndi) if (pdi + ndi) > 0 else 0.0))
+    if len(dxs) >= period:
+        cur = sum(dxs[k][1] for k in range(period)) / period
+        out[dxs[period - 1][0]] = cur
+        for k in range(period, len(dxs)):
+            cur = (cur * (period - 1) + dxs[k][1]) / period
+            out[dxs[k][0]] = cur
     return out
 
 
@@ -615,7 +686,15 @@ def summarize_bundle_provenance(bundles):
             'spec': ABLATION_SPEC_VERSION,
             'sym': sym,
             'd': [[k, round(px_d[k], 8), round(oi_d[k], 4)] for k in d_keys],
-            'h': [[int(r[0]), round(float(r[4]), 8), round(float(oi_h.get(int(r[0]) + HOUR_MS, 0.0)), 6)] for r in sorted(bars_1h, key=lambda x: int(x[0]))],
+            'h': [
+                [
+                    int(r[0]), round(float(r[4]), 8), round(float(oi_h.get(int(r[0]) + HOUR_MS, 0.0)), 6),
+                    round(float(r[6]), 4) if len(r) > 6 and r[6] is not None else None,
+                    int(r[7]) if len(r) > 7 and r[7] is not None else None,
+                    round(float(r[8]), 4) if len(r) > 8 and r[8] is not None else None,
+                ]
+                for r in sorted(bars_1h, key=lambda x: int(x[0]))
+            ],
             'm5': m5_canonical,
         }, separators=(',', ':')).encode('utf8')
         sym_sha = hashlib.sha256(canonical).hexdigest()[:16]
@@ -1064,7 +1143,7 @@ def compute_micro_orderflow_ablation(bundles, cost_pct=0.10):
                 })
 
     defs = [
-        ('p1_base', '0. 路线一合格基线（AVWAP + 72h 成交量分布通过 · 近15d对齐集）', lambda x: True, False),
+        ('p1_base', '0. 路线一合格基线（AVWAP + 72h 成交量分布通过 · 30d全量对齐集）', lambda x: True, False),
         ('no_micro_trap', '1. + 剔除 5m 三类微观假承接陷阱（尾盘失血 / 反向墙吸收 / CVD背离）', lambda x: not x['trap'], True),
         ('standard_valid', '2. └─ 保留分层 A：标准顺向有效层（无微观陷阱 · 正常入场）', lambda x: (not x['trap']) and (not x['high_conviction']), False),
         ('s_tier_absorb_inflect', '3. └─ 保留分层 B：S级极值被动吸收 + 微观 Delta 正拐点共振层（优先升档）', lambda x: x['high_conviction'], False),
@@ -1099,9 +1178,515 @@ def compute_micro_orderflow_ablation(bundles, cost_pct=0.10):
     return rows, base_n
 
 
+def extract_meta_features_at(h, l, c, v, q, tbq, e20, e50, atr, rsi, adx, bull_av, bear_av, idx, is_long, entry, tp1, mf5=None):
+    """与前端 MetaLabelCore.extractFeatures 逐项严格同构的 12 维零前视无量纲特征提取纯函数。
+    缺失的主动成交字段严格保持 np.nan，绝不补 0 伪造卖盘或微观中性。
+    """
+    if idx < 72 or not (atr[idx] > 0.0 and c[idx] > 0.0):
+        return None
+    sgn = 1.0 if is_long else -1.0
+    atr_i = float(atr[idx])
+    atr_pct = atr_i / float(c[idx]) * 100.0
+    win_c = c[idx - 71 : idx + 1]
+    win_atr_pct = np.where(win_c > 0, atr[idx - 71 : idx + 1] / win_c * 100.0, 0.0)
+    atr_rank72 = float(np.sum(win_atr_pct <= atr_pct) / 72.0)
+
+    c_win28 = c[idx - 27 : idx + 1]
+    vhf_num = float(np.max(c_win28) - np.min(c_win28))
+    vhf_den = float(np.sum(np.abs(np.diff(c[idx - 28 : idx + 1]))))
+    vhf28 = (vhf_num / vhf_den) if vhf_den > 0.0 else 0.0
+
+    adx_v = float(adx[idx]) if np.isfinite(adx[idx]) else np.nan
+    rsi_dir = sgn * (float(rsi[idx]) - 50.0)
+    ema_spread_atr = sgn * float(e20[idx] - e50[idx]) / atr_i
+    dist_e20_atr = sgn * (float(entry) - float(e20[idx])) / atr_i
+
+    av_ref = bull_av[idx] if is_long else bear_av[idx]
+    avwap_dist_atr = (sgn * (float(entry) - float(av_ref)) / atr_i) if np.isfinite(av_ref) else np.nan
+
+    vp = calc_vp_causal(h, l, c, v, idx, win=72, n_bins=24)
+    mx_d, _, _, _, _ = eval_pathway_profile(vp, float(entry), float(tp1), atr_i, is_long)
+    va_span = max(atr_i, float(vp['vah'] - vp['val']))
+    vp_va_pos = (sgn * (float(entry) - float(vp['poc'])) / va_span) if va_span > 0.0 else 0.0
+
+    cvd4_dir = np.nan
+    if q is not None and tbq is not None:
+        q4_sub = q[idx - 3 : idx + 1]
+        tbq4_sub = tbq[idx - 3 : idx + 1]
+        if (
+            q4_sub.size == 4
+            and np.all(np.isfinite(q4_sub))
+            and np.all(np.isfinite(tbq4_sub))
+            and np.all(q4_sub >= 0.0)
+            and np.all(tbq4_sub >= 0.0)
+            and np.all(tbq4_sub <= q4_sub * 1.000001 + 1e-6)
+        ):
+            q4_tot = float(np.sum(q4_sub))
+            if q4_tot > 0.0:
+                d4_tot = float(np.sum(2.0 * tbq4_sub - q4_sub))
+                cvd4_dir = sgn * d4_tot / q4_tot * 100.0
+
+    m5_flow_score = np.nan
+    if isinstance(mf5, dict) and mf5.get('usable') is True and mf5.get('tail3DeltaPct') is not None:
+        t3 = max(-25.0, min(25.0, float(mf5['tail3DeltaPct']))) / 25.0
+        bonus = -1.2 if mf5.get('trap') else (
+            0.8 if mf5.get('highConviction') else (
+                0.35 if (mf5.get('passiveAbsorption') or mf5.get('deltaInflection')) else 0.0
+            )
+        )
+        m5_flow_score = t3 + bonus
+
+    return [
+        atr_pct, atr_rank72, vhf28, adx_v, rsi_dir, ema_spread_atr,
+        dist_e20_atr, avwap_dist_atr, float(mx_d), vp_va_pos, cvd4_dir, m5_flow_score,
+    ]
+
+
+def compute_uniqueness_weights(t_open, t_close, r_arr):
+    """López de Prado Ch.4 并发唯一度 × 盈亏幅度加权（严格仅在当前训练折内部统计，零测试折信息泄漏）。"""
+    counts = {}
+    for o_ms, c_ms in zip(t_open, t_close):
+        for h_ts in range(int(o_ms), int(c_ms), HOUR_MS):
+            counts[h_ts] = counts.get(h_ts, 0) + 1
+    weights = np.ones(len(t_open), dtype=float)
+    for idx, (o_ms, c_ms, rv) in enumerate(zip(t_open, t_close, r_arr)):
+        hrs = range(int(o_ms), int(c_ms), HOUR_MS)
+        u_i = float(np.mean([1.0 / counts[h_ts] for h_ts in hrs])) if len(hrs) > 0 else 1.0
+        weights[idx] = u_i * (0.4 + abs(float(rv)))
+    mean_w = float(np.mean(weights)) if weights.size else 1.0
+    return (weights / mean_w) if mean_w > 0 else weights
+
+
+def _serialize_lgb_tree_node(nd):
+    """导出紧凑且具备精确路径特征归因守恒 (E[root] + sum(E[child]-E[parent]) === leaf_value) 的树节点 JSON。"""
+    if 'leaf_value' in nd:
+        lv = float(nd['leaf_value'])
+        lw = float(nd.get('leaf_weight') or nd.get('leaf_count') or 1.0)
+        return {'l': lv, 'w': lw, 'ev': lv}
+    lc = _serialize_lgb_tree_node(nd['left_child'])
+    rc = _serialize_lgb_tree_node(nd['right_child'])
+    w_tot = lc['w'] + rc['w']
+    ev = ((lc['w'] * lc['ev'] + rc['w'] * rc['ev']) / w_tot) if w_tot > 0.0 else (0.5 * (lc['ev'] + rc['ev']))
+    return {
+        'f': int(nd['split_feature']),
+        't': float(nd['threshold']),
+        'd': bool(nd.get('default_left', True)),
+        'm': str(nd.get('missing_type', 'None')),
+        'ev': ev,
+        'w': w_tot,
+        'L': lc,
+        'R': rc,
+    }
+
+
+def _strip_node_weights(nd):
+    if 'l' in nd:
+        return {'l': nd['l'], 'ev': nd['ev']}
+    return {
+        'f': nd['f'], 't': nd['t'], 'd': nd['d'], 'm': nd['m'], 'ev': nd['ev'],
+        'L': _strip_node_weights(nd['L']),
+        'R': _strip_node_weights(nd['R']),
+    }
+
+
+def eval_serialized_lgb(model_lgb, x_vec):
+    """与前端 MetaLabelCore.evalLgbModel 100% 同构的树模型推理与精确特征贡献分解器。"""
+    contribs = [0.0] * len(META_FEATURE_SPEC)
+    base_margin = 0.0
+    raw_margin = 0.0
+    for tree in model_lgb['trees']:
+        base_margin += float(tree['ev'])
+        nd = tree
+        while 'l' not in nd:
+            f_idx = nd['f']
+            val = x_vec[f_idx]
+            is_nan = (val is None) or (isinstance(val, float) and math.isnan(val))
+            mt = nd['m']
+            dl = nd['d']
+            thr = nd['t']
+            if is_nan:
+                if mt == 'NaN':
+                    go_left = dl
+                else:
+                    go_left = dl if mt == 'Zero' else (0.0 <= thr)
+            else:
+                v_num = float(val)
+                go_left = dl if (mt == 'Zero' and v_num == 0.0) else (v_num <= thr)
+            nxt = nd['L'] if go_left else nd['R']
+            contribs[f_idx] += float(nxt['ev']) - float(nd['ev'])
+            nd = nxt
+        raw_margin += float(nd['l'])
+    prob = 1.0 / (1.0 + math.exp(-max(-35.0, min(35.0, raw_margin))))
+    return prob, raw_margin, base_margin, contribs
+
+
+def eval_serialized_lr(model_lr, x_vec):
+    """与前端 MetaLabelCore.evalLrModel 100% 同构的标准化 L2 逻辑回归推理（缺失值取训练集精确中位数，标准化 z=0）。"""
+    contribs = [0.0] * len(META_FEATURE_SPEC)
+    logit = float(model_lr['intercept'])
+    for j, w_j in enumerate(model_lr['weights']):
+        val = x_vec[j]
+        if val is None or (isinstance(val, float) and math.isnan(val)):
+            imp_v = float(model_lr['medians'][j])
+        else:
+            imp_v = float(val)
+        sd_j = float(model_lr['stds'][j])
+        z_j = ((imp_v - float(model_lr['means'][j])) / sd_j) if sd_j > 1e-12 else 0.0
+        c_j = float(w_j) * z_j
+        contribs[j] = c_j
+        logit += c_j
+    prob = 1.0 / (1.0 + math.exp(-max(-35.0, min(35.0, logit))))
+    return prob, logit, float(model_lr['intercept']), contribs
+
+
+def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct=0.10):
+    """路线三：三重障碍元标签（Triple-Barrier Meta-Labeling）严格零前视 Purged OOF + 历史完结滚动前推实证，
+    同步训练并导出浅树单调约束 LightGBM 与 L2 逻辑回归对照模型产物。
+    """
+    import lightgbm as lgb
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
+    from sklearn.preprocessing import StandardScaler
+
+    cost_frac = cost_pct / 100.0
+    events = []
+    for b in bundles:
+        sym = b.get('sym', '')
+        bars_5m = b.get('bars_5m') or {}
+        raw_bars = b.get('bars_1h') or []
+        if len(raw_bars) < 80:
+            continue
+        segments, _ = split_contiguous_hourly_bars(raw_bars)
+        for bars in segments:
+            n = len(bars)
+            if n < 80:
+                continue
+            ts = np.array([x[0] for x in bars], dtype=np.int64)
+            o = np.array([x[1] for x in bars], dtype=float)
+            h = np.array([x[2] for x in bars], dtype=float)
+            l = np.array([x[3] for x in bars], dtype=float)
+            c = np.array([x[4] for x in bars], dtype=float)
+            v = np.array([x[5] for x in bars], dtype=float)
+            q = np.array([float(x[6]) if len(x) > 6 and x[6] is not None else np.nan for x in bars], dtype=float)
+            tbq = np.array([float(x[8]) if len(x) > 8 and x[8] is not None else np.nan for x in bars], dtype=float)
+
+            e20 = vec_ema(c, 20)
+            e50 = vec_ema(c, 50)
+            atr = vec_wilder_atr(h, l, c, 14)
+            rsi = vec_wilder_rsi(c, 14)
+            adx = vec_wilder_adx(h, l, c, 14)
+            bull_av, bear_av = calc_avwap_causal(h, l, c, v, s_len=6)
+
+            ab_cd_until = 0
+            for i in range(72, n - 48):
+                t_cur = int(ts[i])
+                if int(ts[i + 48]) - t_cur != 48 * HOUR_MS or t_cur - int(ts[i - 30]) != 30 * HOUR_MS:
+                    continue
+                if i < ab_cd_until or atr[i] <= 0:
+                    continue
+                rng = max(1e-9, h[i] - l[i])
+                bull_ab = e20[i] > e50[i] and min(l[i - 2 : i + 1]) <= e20[i] * 1.003 and c[i] > e20[i] and c[i] > o[i] and (c[i] - l[i]) / rng >= 0.6
+                bear_ab = e20[i] < e50[i] and max(h[i - 2 : i + 1]) >= e20[i] * 0.997 and c[i] < e20[i] and c[i] < o[i] and (h[i] - c[i]) / rng >= 0.6
+                if not (bull_ab or bear_ab):
+                    continue
+                is_long = bool(bull_ab)
+                en = float(c[i])
+                sd = max(float(atr[i]) * 1.8, en * 0.015)
+                if sd / en > 0.068:
+                    continue
+                ab_cd_until = i + 6
+
+                sl = en - sd if is_long else en + sd
+                tp1 = en + sd * 0.80 if is_long else en - sd * 0.80
+                tp2 = en + sd * 2.10 if is_long else en - sd * 2.10
+                ur = sd / en + cost_frac
+                be = en * (1.0 + cost_frac + (sd / en) * 0.05) if is_long else en * (1.0 - cost_frac - (sd / en) * 0.05)
+                hit1 = False
+                csl = sl
+                rem = 1.0
+                r_val = 0.0
+                closed = False
+                exit_j = i + 48
+                for j in range(i + 1, i + 49):
+                    if is_long:
+                        if l[j] <= csl:
+                            r_val += rem * (((csl - en) / en - cost_frac) / ur)
+                            closed = True
+                            exit_j = j
+                            break
+                        if not hit1 and h[j] >= tp1:
+                            r_val += 0.72 * (((tp1 - en) / en - cost_frac) / ur)
+                            rem = 0.28
+                            hit1 = True
+                            csl = be
+                            continue
+                        if hit1 and h[j] >= tp2:
+                            r_val += rem * (((tp2 - en) / en - cost_frac) / ur)
+                            closed = True
+                            exit_j = j
+                            break
+                    else:
+                        if h[j] >= csl:
+                            r_val += rem * (((en - csl) / en - cost_frac) / ur)
+                            closed = True
+                            exit_j = j
+                            break
+                        if not hit1 and l[j] <= tp1:
+                            r_val += 0.72 * (((en - tp1) / en - cost_frac) / ur)
+                            rem = 0.28
+                            hit1 = True
+                            csl = be
+                            continue
+                        if hit1 and l[j] <= tp2:
+                            r_val += rem * (((en - tp2) / en - cost_frac) / ur)
+                            closed = True
+                            exit_j = j
+                            break
+                if not closed:
+                    lc = c[i + 48]
+                    ret = ((lc - en) / en if is_long else (en - lc) / en) - cost_frac
+                    r_val += rem * (ret / ur)
+                    exit_j = i + 48
+
+                av_ref = bull_av[i] if is_long else bear_av[i]
+                av_ok = bool(np.isfinite(av_ref)) and ((en >= av_ref - atr[i] * 0.15) if is_long else (en <= av_ref + atr[i] * 0.15))
+                vp = calc_vp_causal(h, l, c, v, i, win=72, n_bins=24)
+                _, _, heavy_wall, _, in_va = eval_pathway_profile(vp, en, tp1, float(atr[i]), is_long)
+                p1_ok = av_ok and (not heavy_wall) and in_va
+
+                sub36 = [bars_5m.get(t_cur + m * FIVE_M_MS) for m in range(-24, 12)] if bars_5m else None
+                mf = analyze_micro_5m_window(sub36, is_long) if (sub36 and all(x is not None for x in sub36)) else {'usable': False}
+                m5_trap = bool(mf.get('usable') and mf.get('trap'))
+                feats = extract_meta_features_at(h, l, c, v, q, tbq, e20, e50, atr, rsi, adx, bull_av, bear_av, i, is_long, en, tp1, mf)
+                if feats is None:
+                    continue
+
+                events.append({
+                    'sym': sym,
+                    't_open': t_cur + HOUR_MS,
+                    't_close': int(ts[exit_j]) + HOUR_MS,
+                    'r': float(r_val),
+                    'y': 1 if r_val > 0.0 else 0,
+                    'p1_ok': p1_ok,
+                    'p2_ok': p1_ok and (not m5_trap),
+                    'has_5m': bool(mf.get('usable')),
+                    'x': feats,
+                })
+
+    events.sort(key=lambda e: (e['t_open'], e['sym']))
+    n = len(events)
+    if n < 120:
+        raise RuntimeError(f'元标签主信号样本不足 ({n} < 120)')
+
+    X = np.array([e['x'] for e in events], dtype=float)
+    y = np.array([e['y'] for e in events], dtype=int)
+    r = np.array([e['r'] for e in events], dtype=float)
+    t_open = np.array([e['t_open'] for e in events], dtype=np.int64)
+    t_close = np.array([e['t_close'] for e in events], dtype=np.int64)
+    mono = [int(f['mono']) for f in META_FEATURE_SPEC]
+
+    def fit_pair(tr_idx):
+        sw = compute_uniqueness_weights(t_open[tr_idx], t_close[tr_idx], r[tr_idx])
+        imp = SimpleImputer(strategy='median')
+        sc = StandardScaler()
+        X_tr_imp = imp.fit_transform(X[tr_idx])
+        X_tr_sc = sc.fit_transform(X_tr_imp)
+        lr = LogisticRegression(C=0.15, max_iter=500, random_state=42)
+        lr.fit(X_tr_sc, y[tr_idx], sample_weight=sw)
+
+        clf = lgb.LGBMClassifier(
+            n_estimators=45, max_depth=2, num_leaves=4, learning_rate=0.045,
+            min_child_samples=max(22, len(tr_idx) // 14),
+            monotone_constraints=mono,
+            subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
+            reg_alpha=1.5, reg_lambda=5.0, random_state=42, deterministic=True, verbose=-1,
+        )
+        clf.fit(X[tr_idx], y[tr_idx], sample_weight=sw)
+        return (imp, sc, lr), clf
+
+    # 1. Purged + Embargoed 5-Fold Temporal OOF (embargo = 6h, 零跨边界三重障碍重叠泄漏)
+    embargo_ms = 6 * HOUR_MS
+    bounds = np.linspace(0, n, 6, dtype=int)
+    oof_lr = np.full(n, np.nan)
+    oof_lgb = np.full(n, np.nan)
+    purged_per_fold = []
+    for k in range(5):
+        te = np.arange(bounds[k], bounds[k + 1])
+        t_s = int(np.min(t_open[te]))
+        t_max_c = int(np.max(t_close[te]))
+        tr = np.where((t_close <= t_s) | (t_open >= t_max_c + embargo_ms))[0]
+        purged_per_fold.append(int(n - len(te) - len(tr)))
+        (imp, sc, lr), clf = fit_pair(tr)
+        oof_lr[te] = lr.predict_proba(sc.transform(imp.transform(X[te])))[:, 1]
+        oof_lgb[te] = clf.predict_proba(X[te])[:, 1]
+
+    # 2. Strictly Past-Only Expanding Walk-Forward (严格满足 max(train.t_close) <= min(test.t_open))
+    wf_lr = np.full(n, np.nan)
+    wf_lgb = np.full(n, np.nan)
+    warmup = int(n * 0.35)
+    step = max(25, (n - warmup) // 8)
+    for s_idx in range(warmup, n, step):
+        e_idx = min(n, s_idx + step)
+        te = np.arange(s_idx, e_idx)
+        t_cut = int(np.min(t_open[te]))
+        tr = np.where(t_close <= t_cut)[0]
+        if len(tr) < 80 or len(np.unique(y[tr])) < 2:
+            continue
+        assert int(np.max(t_close[tr])) <= t_cut
+        (imp, sc, lr), clf = fit_pair(tr)
+        wf_lr[te] = lr.predict_proba(sc.transform(imp.transform(X[te])))[:, 1]
+        wf_lgb[te] = clf.predict_proba(X[te])[:, 1]
+
+    wf_valid = np.isfinite(wf_lr) & np.isfinite(wf_lgb)
+    diagnostics = {
+        'evalProtocol': 'purged_5fold_embargo6h_plus_strict_past_walkforward',
+        'embargoHours': 6,
+        'totalPrimarySignals': n,
+        'micro5mAlignedSignals': int(sum(1 for e in events if e['has_5m'])),
+        'purgedCountPerFold': purged_per_fold,
+        'oofMetrics': {
+            'logisticRegression': {
+                'rocAuc': round(float(roc_auc_score(y, oof_lr)), 4),
+                'brierScore': round(float(brier_score_loss(y, oof_lr)), 4),
+                'logLoss': round(float(log_loss(y, oof_lr)), 4),
+            },
+            'lightgbm': {
+                'rocAuc': round(float(roc_auc_score(y, oof_lgb)), 4),
+                'brierScore': round(float(brier_score_loss(y, oof_lgb)), 4),
+                'logLoss': round(float(log_loss(y, oof_lgb)), 4),
+            },
+        },
+        'walkForwardMetrics': {
+            'oosSignals': int(np.sum(wf_valid)),
+            'logisticRegression': {
+                'rocAuc': round(float(roc_auc_score(y[wf_valid], wf_lr[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
+                'brierScore': round(float(brier_score_loss(y[wf_valid], wf_lr[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
+            },
+            'lightgbm': {
+                'rocAuc': round(float(roc_auc_score(y[wf_valid], wf_lgb[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
+                'brierScore': round(float(brier_score_loss(y[wf_valid], wf_lgb[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
+            },
+        },
+    }
+
+    for idx_e, ev in enumerate(events):
+        ev['oof_lr'] = float(oof_lr[idx_e])
+        ev['oof_lgb'] = float(oof_lgb[idx_e])
+
+    row_defs = [
+        ('primary_base', '0. 主模型基线：顺势 EMA20 回踩（无元标签与二级过滤）', lambda e: True, False),
+        ('lr_oof_50', '1. 对照基线：L2 逻辑回归元标签（Purged OOF P_lr ≥ 0.50 · 线性超平面）', lambda e: e['oof_lr'] >= 0.50, False),
+        ('lgb_oof_50', '2. 单模型过滤：LightGBM 元标签（Purged OOF P_lgb ≥ 0.50 · 浅树单调约束）', lambda e: e['oof_lgb'] >= 0.50, False),
+        ('prod_p12_lgb42', '3. 路线一/二硬门禁 × LightGBM 尾部劣质单剔除（P_lgb ≥ 0.42 生产联立）', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.42, True),
+        ('prod_p12_lgb53', '4. └─ 其中：路线一/二通过 × LightGBM 高确信优选层（P_lgb ≥ 0.53）', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.53, False),
+    ]
+    ab_rows = []
+    for key_r, lbl_r, pred_r, active_r in row_defs:
+        kept = np.array([e['r'] for e in events if pred_r(e)], dtype=float)
+        rej = np.array([e['r'] for e in events if not pred_r(e)], dtype=float)
+        nk = int(kept.size)
+        nr = int(rej.size)
+        wins_k = kept[kept > 0]
+        loss_k = kept[kept <= 0]
+        pf_k = float(np.sum(wins_k) / abs(np.sum(loss_k))) if (nk > 0 and loss_k.size > 0 and np.sum(loss_k) < 0) else None
+        se_k = float(np.std(kept, ddof=1) / math.sqrt(nk)) if nk > 1 else None
+        mr_k = float(np.mean(kept)) if nk else None
+        ts_k = (mr_k / se_k) if (mr_k is not None and se_k and se_k > 1e-12) else None
+        ab_rows.append({
+            'key': key_r,
+            'label': lbl_r,
+            'n': nk,
+            'retainPct': round(nk / n * 100.0, 1),
+            'winRate': round(float(np.mean(kept > 0) * 100.0), 1) if nk else None,
+            'meanR': round(mr_k, 3) if mr_k is not None else None,
+            'totR': round(float(np.sum(kept)), 2) if nk else 0.0,
+            'pf': round(pf_k, 2) if pf_k is not None else None,
+            'tStat': round(ts_k, 2) if ts_k is not None else None,
+            'rejectedN': nr,
+            'rejectedMeanR': round(float(np.mean(rej)), 3) if nr else None,
+            'isProdActive': active_r,
+        })
+
+    # 3. 训练全量并发唯一度加权模型并导出纯静态前端零依赖 JSON 模型产物
+    (imp_all, sc_all, lr_all), clf_all = fit_pair(np.arange(n))
+    dump = clf_all.booster_.dump_model()
+    trees_clean = [_strip_node_weights(_serialize_lgb_tree_node(t['tree_structure'])) for t in dump['tree_info']]
+    gains = clf_all.booster_.feature_importance(importance_type='gain')
+    splits = clf_all.booster_.feature_importance(importance_type='split')
+    gain_tot = float(np.sum(gains)) or 1.0
+
+    feat_meta = []
+    for idx_f, f_def in enumerate(META_FEATURE_SPEC):
+        feat_meta.append({
+            'index': idx_f,
+            'key': f_def['key'],
+            'label': f_def['label'],
+            'monotone': f_def['mono'],
+            'gainPct': round(float(gains[idx_f]) / gain_tot * 100.0, 2),
+            'splitCount': int(splits[idx_f]),
+            'lrCoefStd': round(float(lr_all.coef_[0][idx_f]), 5),
+        })
+
+    core_body = {
+        'schemaVersion': 1,
+        'modelId': 'oi-radar-metalabel-lgb-lr-v1',
+        'datasetSha256': dataset_sha256,
+        'ablationSpecVersion': ABLATION_SPEC_VERSION,
+        'thresholds': {
+            'vetoBelow': 0.42,
+            'halfRiskBelow': 0.48,
+            'boostAbove': 0.53,
+            'highConvictionAbove': 0.56,
+        },
+        'features': feat_meta,
+        'lightgbm': {
+            'nTrees': len(trees_clean),
+            'maxDepth': 2,
+            'numLeaves': 4,
+            'learningRate': 0.045,
+            'trees': trees_clean,
+        },
+        'logisticRegression': {
+            'cParam': 0.15,
+            'medians': [float(v) for v in imp_all.statistics_],
+            'means': [float(v) for v in sc_all.mean_],
+            'stds': [float(v) for v in sc_all.scale_],
+            'weights': [float(v) for v in lr_all.coef_[0]],
+            'intercept': float(lr_all.intercept_[0]),
+        },
+    }
+    model_sha = hashlib.sha256(json.dumps(core_body, sort_keys=True, separators=(',', ':')).encode('utf8')).hexdigest()
+    model_artifact = {
+        **core_body,
+        'generatedAt': int(time.time() * 1000),
+        'modelSha256': model_sha,
+        'trainingSummary': {
+            'sampleCount': n,
+            'positiveRatePct': round(float(np.mean(y) * 100.0), 2),
+            'roundTripCostBps': round(cost_pct * 100.0, 1),
+            **diagnostics,
+        },
+        'scopeNotice': '本模型针对 1h 顺势回踩三重障碍（TP1=0.80R平72%推保本+48h时间止损，扣10bps成本）离线训练，仅作二级开仓概率过滤与仓位参考，不替代前向影子账本核验或承诺实盘胜率。',
+    }
+
+    # 自校验：确认导出 JSON 推理器与原生 LightGBM C++ / scikit-learn 预测误差 < 1e-12
+    sample_check = X[:: max(1, n // 25)]
+    p_lgb_native = clf_all.predict_proba(sample_check)[:, 1]
+    p_lr_native = lr_all.predict_proba(sc_all.transform(imp_all.transform(sample_check)))[:, 1]
+    for row_x, pn_g, pn_l in zip(sample_check, p_lgb_native, p_lr_native):
+        ps_g, _, _, _ = eval_serialized_lgb(model_artifact['lightgbm'], row_x)
+        ps_l, _, _, _ = eval_serialized_lr(model_artifact['logisticRegression'], row_x)
+        if abs(ps_g - float(pn_g)) > 1e-12 or abs(ps_l - float(pn_l)) > 1e-12:
+            raise RuntimeError(f'导出元标签模型序列化精度校验失败: lgb_diff={abs(ps_g-pn_g)} lr_diff={abs(ps_l-pn_l)}')
+
+    return ab_rows, diagnostics, model_artifact
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--output', default='validation.json')
+    ap.add_argument('--model-output', default='meta-label-model.json')
     ap.add_argument('--universe', type=int, default=25)
     ap.add_argument('--cost-bps', type=float, default=10.0)
     args = ap.parse_args()
@@ -1111,7 +1696,7 @@ def main():
     print(f'validating universe={len(syms)} symbols: {syms[:6]}...')
 
     bundles = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futs = {pool.submit(fetch_symbol_bundle, s): s for s in syms}
         for fut in concurrent.futures.as_completed(futs):
             s = futs[fut]
@@ -1127,26 +1712,29 @@ def main():
     score_res, hold_grid, ablation_rows, total_hourly_obs, total_grid_signals = compute_score_and_exit_validation(bundles, cost_pct=cost_pct, return_ablation=True)
     micro_rows, total_micro_base = compute_micro_orderflow_ablation(bundles, cost_pct=cost_pct)
     prov = summarize_bundle_provenance(bundles)
+    meta_rows, meta_diag, meta_model = compute_meta_labeling_validation_and_model(bundles, prov['datasetSha256'], cost_pct=cost_pct)
 
     payload = {
         'schemaVersion': 1,
         'version': 'offline-validation-v1',
         'generatedAt': int(time.time() * 1000),
-        'engine': f'numpy-{np.__version__}-vectorized',
+        'engine': f'numpy-{np.__version__}-vectorized+lightgbm-purged-oof',
         'scope': {
             'universeCount': len(bundles),
             'symbols': [b['sym'] for b in bundles],
             'dailyWindowDays': 30,
             'hourlyBarsPerSymbol': 720,
-            'microOrderflowWindowDays': 15,
+            'microOrderflowWindowDays': 30,
             'totalDailyObs': total_daily_obs,
             'totalHourlyObs': total_hourly_obs,
             'totalHourlyGaps': prov['totalHourlyGaps'],
             'totalExitSignals': total_grid_signals,
             'totalAblationBaseSignals': ablation_rows[0]['n'] if ablation_rows else 0,
             'totalMicroAblationBaseSignals': total_micro_base,
+            'totalMetaLabelBaseSignals': meta_diag['totalPrimarySignals'],
             'roundTripCostBps': args.cost_bps,
             'datasetSha256': prov['datasetSha256'],
+            'metaModelSha256': meta_model['modelSha256'],
         },
         'provenance': prov,
         'quadrantValidation': quad_res,
@@ -1171,16 +1759,31 @@ def main():
             'note': '在路线一合格集（AVWAP + 72h 成交量分布通过）上，严格对齐每笔触发时刻前已闭合的 36 根连续 5m 真实成交 K 线（零盘口挂单快照、零前视泄漏），检验剔除三类微观假承接陷阱与优选 S 级极值被动吸收+Delta正拐点的净期望提升。',
             'rows': micro_rows,
         },
+        'metaLabelAblation': {
+            'title': '路线三三重障碍元标签消融实证：浅树单调约束 LightGBM vs L2 逻辑回归基线对照（Purged OOF 严格样本外）',
+            'note': (
+                f"基于 López de Prado 三重障碍与并发唯一度样本加权，全部评估概率均出自严格剔除 48h 持仓重叠 + 6h 隔离期的 Purged 5-Fold 样本外预测 "
+                f"(OOF AUC: LightGBM {meta_diag['oofMetrics']['lightgbm']['rocAuc']:.4f} vs LR {meta_diag['oofMetrics']['logisticRegression']['rocAuc']:.4f}；"
+                f"OOF Brier: LightGBM {meta_diag['oofMetrics']['lightgbm']['brierScore']:.4f} vs LR {meta_diag['oofMetrics']['logisticRegression']['brierScore']:.4f}；"
+                f"仅历史完结滚动前推 WF Brier: LightGBM {meta_diag['walkForwardMetrics']['lightgbm']['brierScore']:.4f} vs LR {meta_diag['walkForwardMetrics']['logisticRegression']['brierScore']:.4f})。"
+            ),
+            'diagnostics': meta_diag,
+            'featureImportance': meta_model['features'],
+            'rows': meta_rows,
+        },
         'warnings': [
             '离线统计属于历史条件分布描述，含当前活跃标的幸存者偏差与跨币横截面相关性，t 统计量未做聚类稳健修正。',
             f'所有净均值与净胜率已统一扣除双边 {args.cost_bps:.0f} bps ({cost_pct:.2f}%) 手续费与滑点估算，不含极端行情穿仓滑点与资金费。',
             '样本量 n<30 的分组已标记 smallSample，仅供描述观察，不构成未来交易胜率承诺。',
+            '元标签模型仅对 1h 顺势回踩固定三重障碍历史分布建模；线上多战法与 15m 日内周期属于跨分布迁移参考，实盘有效性须以前向影子账本为准。',
         ],
     }
 
     out_path = Path(args.output)
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
-    print(f'wrote {out_path} dailyObs={total_daily_obs} hourlyObs={total_hourly_obs} exitSignals={total_grid_signals}')
+    model_path = Path(args.model_output)
+    model_path.write_text(json.dumps(meta_model, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+    print(f'wrote {out_path} & {model_path} dailyObs={total_daily_obs} hourlyObs={total_hourly_obs} exitSignals={total_grid_signals} metaSignals={meta_diag["totalPrimarySignals"]}')
 
 
 if __name__ == '__main__':

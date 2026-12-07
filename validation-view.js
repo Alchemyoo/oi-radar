@@ -313,7 +313,32 @@
         ).join('')+
         `</tbody></table></div>`;
     };
-    const abSection=renderAblationTbl('④',d.avwapVpAblation)+renderAblationTbl('⑤',d.microOrderflowAblation);
+    const renderMetaExtras=(blk)=>{
+      if(!blk)return '';
+      const dg=blk.diagnostics||{};
+      const oofG=dg.oofMetrics?.lightgbm,oofL=dg.oofMetrics?.logisticRegression;
+      const wfG=dg.walkForwardMetrics?.lightgbm,wfL=dg.walkForwardMetrics?.logisticRegression;
+      let extra='';
+      if(oofG&&oofL){
+        extra+=`<div class="chips" style="margin:4px 0 6px">`+
+          `<span class="chip">Purged OOF AUC <b class="up">LGB ${oofG.rocAuc.toFixed(4)}</b> vs <b>LR ${oofL.rocAuc.toFixed(4)}</b></span>`+
+          `<span class="chip">OOF Brier校准 <b class="up">LGB ${oofG.brierScore.toFixed(4)}</b> vs <b>LR ${oofL.brierScore.toFixed(4)}</b></span>`+
+          `<span class="chip">OOF LogLoss <b class="up">LGB ${oofG.logLoss.toFixed(4)}</b> vs <b>LR ${oofL.logLoss.toFixed(4)}</b></span>`+
+          (wfG?.brierScore!=null&&wfL?.brierScore!=null?`<span class="chip">滚动前推(${dg.walkForwardMetrics.oosSignals||0}笔) Brier <b class="up">LGB ${wfG.brierScore.toFixed(4)}</b> vs <b>LR ${wfL.brierScore.toFixed(4)}</b></span>`:'')+
+        `</div>`;
+      }
+      const feats=Array.isArray(blk.featureImportance)?blk.featureImportance.slice().sort((a,b)=>(b.gainPct||0)-(a.gainPct||0)).slice(0,6):[];
+      if(feats.length){
+        extra+=`<div class="chips" style="margin:4px 0 6px"><span class="mut" style="font-size:11px">LightGBM 增益 Top6 特征（括号为 LR 标准化权重）：</span>`+
+          feats.map(f=>`<span class="chip">${esc(f.label)} <b>${(f.gainPct||0).toFixed(1)}%</b> <small class="mut">(LR ${(f.lrCoefStd>=0?'+':'')+(f.lrCoefStd||0).toFixed(3)})</small></span>`).join('')+
+        `</div>`;
+      }
+      return extra;
+    };
+    const abSection=renderAblationTbl('④',d.avwapVpAblation)+
+      renderAblationTbl('⑤',d.microOrderflowAblation)+
+      renderAblationTbl('⑥',d.metaLabelAblation)+
+      renderMetaExtras(d.metaLabelAblation);
 
     const stamp=d.generatedAt?new Date(d.generatedAt).toISOString().slice(0,16).replace('T',' ')+' UTC':'';
     const sec2Title=d.scoreCalibration?.title||'独立 1h 历史多因子动量基准（共享线上权重函数 · 非日内 15/30/60m 实时采样校准）';
@@ -325,6 +350,7 @@
         (sc.totalHourlyGaps!=null?`<span class="chip">断档切段隔离 <b>${sc.totalHourlyGaps}</b></span>`:'')+
         `<span class="chip">双边成本扣减 <b>${sc.roundTripCostBps||10} bps</b></span>`+
         (sc.datasetSha256?`<span class="chip" title="输入数据集 SHA256: ${esc(sc.datasetSha256)}">摘要 <b>${esc(sc.datasetSha256.slice(0,10))}</b></span>`:'')+
+        (sc.metaModelSha256?`<span class="chip" title="元标签模型产物 SHA256: ${esc(sc.metaModelSha256)}">模型 <b>${esc(sc.metaModelSha256.slice(0,10))}</b></span>`:'')+
         (stamp?`<span class="chip">生成 <b>${stamp}</b></span>`:'')+
       `</div>`+
       `<div class="row" style="justify-content:space-between;margin:6px 0">`+
@@ -352,7 +378,7 @@
       card.id=cardId;
       card.className='card fold';
       if(defaultOpen)card.open=true;
-      card.innerHTML='<summary><b>📊 离线大样本向量化实证校准（validation.json）</b><span>扣费净期望 · AVWAP筹码 · 5m订单流消融</span></summary><div class="fold-body v4-val-body"></div>';
+      card.innerHTML='<summary><b>📊 离线大样本向量化实证校准（validation.json）</b><span>AVWAP筹码 · 5m订单流 · LightGBM vs LR 元标签</span></summary><div class="fold-body v4-val-body"></div>';
       parent.appendChild(card);
       card.ontoggle=()=>{if(card.open)paintValidationInto(card)};
     }

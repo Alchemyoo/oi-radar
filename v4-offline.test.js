@@ -2,6 +2,7 @@
 // V4 离线验证与多所永续 OI 聚合回归测试：快照 Schema 不变量、扣费数学一致性与前端渲染模块
 const test=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const ValidationView=require('./validation-view.js');
+const MetaLabelCore=require('./meta-label.js');
 
 test('validation.json：大样本实证数据结构完整、扣费净均值与小样本标记严格自洽',()=>{
   const v=JSON.parse(fs.readFileSync(path.join(__dirname,'validation.json'),'utf8'));
@@ -68,6 +69,32 @@ test('validation.json：大样本实证数据结构完整、扣费净均值与�
   a.ok(mfNoTrap.rejectedMeanR<mfBase.meanR,'被拦截的 5m 假承接陷阱子集净均 R 显著劣于基线');
   a.equal(mfStd.n+mfStier.n,mfNoTrap.n,'标准有效层 + S级吸收拐点层须精确划分保留全集');
   a.ok(mfStier.meanR>mfStd.meanR,'S级被动吸收+Delta拐点层净均 R 优于普通层');
+
+  /* 路线三消融实证表与模型指纹自洽：Purged OOF 时序隔离、保留+剔除守恒、LightGBM 优于逻辑回归基线 */
+  a.ok(v.metaLabelAblation&&Array.isArray(v.metaLabelAblation.rows));
+  const mlDiag=v.metaLabelAblation.diagnostics;
+  a.equal(mlDiag.embargoHours,6);
+  a.equal(mlDiag.purgedCountPerFold.length,5);
+  a.ok(mlDiag.purgedCountPerFold.every(c=>c>0),'每一折均须真实执行跨边界重叠标签清洗(Purge)');
+  a.ok(mlDiag.oofMetrics.lightgbm.rocAuc>mlDiag.oofMetrics.logisticRegression.rocAuc,'Purged OOF ROC-AUC LightGBM 优于逻辑回归');
+  a.ok(mlDiag.oofMetrics.lightgbm.brierScore<mlDiag.oofMetrics.logisticRegression.brierScore,'Purged OOF Brier LightGBM 优于逻辑回归');
+  const mlRows=v.metaLabelAblation.rows;
+  a.equal(mlRows.length,5);
+  const mlBase=mlRows[0],mlProd=mlRows.find(r=>r.isProdActive);
+  a.equal(mlBase.key,'primary_base');
+  a.ok(mlBase.n>=200);
+  a.ok(mlProd&&mlProd.key==='prod_p12_lgb42');
+  for(const r of mlRows.slice(1)){
+    a.equal(r.n+r.rejectedN,mlBase.n,`${r.key} 保留数+剔除数须严格等于主信号基线`);
+  }
+  a.ok(mlProd.meanR>mlBase.meanR,'生产联立 LightGBM 元标签过滤后单笔净期望提升');
+  a.ok(mlProd.rejectedMeanR<0,'被路线一/二+LightGBM 剔除的子集净期望为负');
+
+  const modelFile=JSON.parse(fs.readFileSync(path.join(__dirname,'meta-label-model.json'),'utf8'));
+  a.equal(modelFile.schemaVersion,1);
+  a.equal(modelFile.datasetSha256,v.scope.datasetSha256);
+  a.equal(modelFile.modelSha256,v.scope.metaModelSha256);
+  a.equal(MetaLabelCore.DEFAULT_MODEL.modelSha256,modelFile.modelSha256,'前端内嵌模型指纹须与离线产物 meta-label-model.json 100% 同步');
 });
 
 test('multi-oi-snapshot.json：多所持仓加总、占比归一与 8h 等效费率极差数学自洽',()=>{
@@ -115,6 +142,8 @@ test('ValidationView：币种映射（含 1000 前缀）、三向排序与离线
   a.ok(html.includes('★ 现行'));
   a.ok(html.includes('④ 结构回踩二级过滤消融实证'));
   a.ok(html.includes('⑤ 路线二细粒度已成交订单流消融实证'));
+  a.ok(html.includes('⑥ 路线三三重障碍元标签消融实证'));
+  a.ok(html.includes('Purged OOF AUC'));
 });
 
 test('路线一跨语言同构：Python offline-validator 与 JS SmcCore 的锚定 AVWAP 及 72 柱成交量分布逐点恒等',()=>{
@@ -240,4 +269,110 @@ test('离线验证工作流与服务端定时配置齐全',()=>{
   a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/multi-oi.service')));
   a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/multi-oi.timer')));
   a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/multi-oi.sh')));
+  a.match(wf,/meta-label-model\.json/);
+});
+
+test('路线三跨语言 1e-12 精度同构：Python offline-validator 与 JS MetaLabelCore 的 12 维特征、LightGBM 树路径贡献、NaN 分支及 LR 概率严格恒等',()=>{
+  const {execFileSync}=require('node:child_process');
+  const OrderFlowCore=require('./orderflow.js');
+  let py='python';
+  for(const cmd of ['python','python3']){
+    try{execFileSync(cmd,['--version'],{stdio:'ignore'});py=cmd;break}catch(e){}
+  }
+  const H=MetaLabelCore.HOUR_MS,M5=OrderFlowCore.FIVE_M_MS;
+  const bars1h=Array.from({length:110},(_,i)=>{
+    const c=180+i*0.28+Math.sin(i*0.39)*5.4+Math.cos(i*0.17)*2.1;
+    const o=c+(i%2?-0.65:0.55);
+    const h=Math.max(o,c)+1.6+(i%4)*0.35;
+    const l=Math.min(o,c)-1.5-(i%5)*0.30;
+    const v=220+(i%9)*35;
+    const q=v*c;
+    const tbq=q*(0.46+(i%7)*0.018);
+    return {t:i*H,endT:(i+1)*H-1,o,h,l,c,v,q,trades:300+i,tbq,delta:2*tbq-q};
+  });
+  const lastT=bars1h[109].t;
+  const bars5m=Array.from({length:36},(_,m)=>{
+    const t=lastT+(m-24)*M5;
+    const c=210+Math.sin(m*0.45)*1.4+(m>=30?0.6:0);
+    const o=c-(m>=30?0.25:-0.1);
+    const h=Math.max(o,c)+0.45,l=Math.min(o,c)-(m===22?1.25:0.40);
+    const q=180000+(m===22?160000:(m>=33?140000:0));
+    const delta=m===22?-48000:(m===23?39000:(m>=33?32000:4000));
+    const tbq=(q+delta)/2;
+    return {t,endT:t+M5-1,o,h,l,c,v:q/c,q,trades:110,tbq,delta};
+  });
+
+  const entryL=bars1h[109].c,tp1L=entryL+4.8;
+  const entryS=bars1h[109].c,tp1S=entryS-4.8;
+  const mfLong=OrderFlowCore.analyzeWindow(bars5m,'long',{intervalMs:M5,baseCount:24,focusCount:12});
+  const mfShort=OrderFlowCore.analyzeWindow(bars5m,'short',{intervalMs:M5,baseCount:24,focusCount:12});
+
+  const jsFeatL=MetaLabelCore.extractFeatures(bars1h,'long',{intervalMs:H,entry:entryL,tp1:tp1L,flow5m:mfLong});
+  const jsFeatS=MetaLabelCore.extractFeatures(bars1h,'short',{intervalMs:H,entry:entryS,tp1:tp1S,flow5m:mfShort});
+  const barsNoTbq=bars1h.map((b,idx)=>idx===108?{...b,tbq:null,delta:null}:b);
+  const jsFeatMissing=MetaLabelCore.extractFeatures(barsNoTbq,'long',{intervalMs:H,entry:entryL,tp1:tp1L,flow5m:{usable:false}});
+
+  a.equal(jsFeatL.usable,true);a.equal(jsFeatL.partialFeatures,false);
+  a.equal(jsFeatS.usable,true);a.equal(jsFeatS.partialFeatures,false);
+  a.equal(jsFeatMissing.usable,true);a.equal(jsFeatMissing.partialFeatures,true);
+  a.deepEqual(jsFeatMissing.missingKeys,['ltf_cvd4_dir','m5_flow_score']);
+
+  const pyCode=`
+import importlib.util, json, sys, numpy as np
+from pathlib import Path
+repo = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('ov', repo / 'offline-validator.py')
+ov = importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
+payload = json.load(sys.stdin)
+model = json.loads((repo / 'meta-label-model.json').read_text(encoding='utf8'))
+
+def run_extract(bs, m5, is_long, en, tp1):
+    h = np.array([b['h'] for b in bs], dtype=float)
+    l = np.array([b['l'] for b in bs], dtype=float)
+    c = np.array([b['c'] for b in bs], dtype=float)
+    v = np.array([b['v'] for b in bs], dtype=float)
+    q = np.array([np.nan if b.get('q') is None else float(b['q']) for b in bs], dtype=float)
+    tbq = np.array([np.nan if b.get('tbq') is None else float(b['tbq']) for b in bs], dtype=float)
+    e20, e50 = ov.vec_ema(c, 20), ov.vec_ema(c, 50)
+    atr = ov.vec_wilder_atr(h, l, c, 14)
+    rsi = ov.vec_wilder_rsi(c, 14)
+    adx = ov.vec_wilder_adx(h, l, c, 14)
+    b_av, s_av = ov.calc_avwap_causal(h, l, c, v, s_len=6)
+    mf = ov.analyze_micro_5m_window(m5, is_long) if m5 is not None else {'usable': False}
+    vec = ov.extract_meta_features_at(h, l, c, v, q, tbq, e20, e50, atr, rsi, adx, b_av, s_av, len(bs)-1, is_long, en, tp1, mf)
+    lgb_p, lgb_raw, lgb_base, lgb_c = ov.eval_serialized_lgb(model['lightgbm'], vec)
+    lr_p, lr_raw, lr_base, lr_c = ov.eval_serialized_lr(model['logisticRegression'], vec)
+    clean_vec = [None if (x is None or (isinstance(x, float) and np.isnan(x))) else float(x) for x in vec]
+    return {'vec': clean_vec, 'lgb': [lgb_p, lgb_raw, lgb_base, lgb_c], 'lr': [lr_p, lr_raw, lr_base, lr_c]}
+
+print(json.dumps({
+    'long': run_extract(payload['bars1h'], payload['bars5m'], True, payload['entryL'], payload['tp1L']),
+    'short': run_extract(payload['bars1h'], payload['bars5m'], False, payload['entryS'], payload['tp1S']),
+    'missing': run_extract(payload['barsNoTbq'], None, True, payload['entryL'], payload['tp1L']),
+}))
+`;
+  const pyOut=JSON.parse(execFileSync(py,['-B','-c',pyCode,__dirname],{
+    input:JSON.stringify({bars1h,bars5m,barsNoTbq,entryL,tp1L,entryS,tp1S}),
+    encoding:'utf8'
+  }));
+
+  for(const [tag,jsF,pyCase] of [['long',jsFeatL,pyOut.long],['short',jsFeatS,pyOut.short],['missing',jsFeatMissing,pyOut.missing]]){
+    for(let j=0;j<12;j++){
+      if(pyCase.vec[j]===null)a.equal(jsF.vector[j],null,`${tag}.feat[${j}] null`);
+      else a.ok(Math.abs(jsF.vector[j]-pyCase.vec[j])<1e-12,`${tag}.feat[${j}]: js=${jsF.vector[j]} py=${pyCase.vec[j]}`);
+    }
+    const jsLgb=MetaLabelCore.evalLgbModel(MetaLabelCore.DEFAULT_MODEL.lightgbm,jsF.vector);
+    const jsLr=MetaLabelCore.evalLrModel(MetaLabelCore.DEFAULT_MODEL.logisticRegression,jsF.vector);
+    a.ok(Math.abs(jsLgb.prob-pyCase.lgb[0])<1e-12,`${tag}.lgb.prob`);
+    a.ok(Math.abs(jsLgb.rawMargin-pyCase.lgb[1])<1e-12,`${tag}.lgb.rawMargin`);
+    a.ok(Math.abs(jsLgb.baseMargin-pyCase.lgb[2])<1e-12,`${tag}.lgb.baseMargin`);
+    const sumC=jsLgb.contribs.reduce((s,x)=>s+x,0);
+    a.ok(Math.abs((jsLgb.baseMargin+sumC)-jsLgb.rawMargin)<1e-12,`${tag}.lgb 树路径加性特征贡献严格守恒`);
+    a.ok(Math.abs(jsLr.prob-pyCase.lr[0])<1e-12,`${tag}.lr.prob`);
+    a.ok(Math.abs(jsLr.rawMargin-pyCase.lr[1])<1e-12,`${tag}.lr.rawMargin`);
+    for(let j=0;j<12;j++){
+      a.ok(Math.abs(jsLgb.contribs[j]-pyCase.lgb[3][j])<1e-12,`${tag}.lgb.contrib[${j}]`);
+      a.ok(Math.abs(jsLr.contribs[j]-pyCase.lr[3][j])<1e-12,`${tag}.lr.contrib[${j}]`);
+    }
+  }
 });

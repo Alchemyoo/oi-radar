@@ -59,6 +59,7 @@
     vetoedChop:0,
     microVetoed:0,
     microDelayed:0,
+    metaVetoed:0,
     stateBlocked:0,
     deduped:0,
     regime:{crypto:null,stock:null},
@@ -1988,7 +1989,8 @@
           clipRatio:usedF5?usedF5.clipRatio:null,
           microVwap:usedF5?usedF5.microVwap:null,
           passiveAbsorption:!!(usedF5&&usedF5.passiveAbsorption),
-          deltaInflection:!!(usedF5&&usedF5.deltaInflection)
+          deltaInflection:!!(usedF5&&usedF5.deltaInflection),
+          _flow5m:usedF5
         };
         if(effReason&&comb.grade!=='neutral'){
           np.reasons=[np.reasons[0],effReason,...np.reasons.slice(1)].filter(Boolean).slice(0,4);
@@ -2001,10 +2003,87 @@
     return {plans:slots.filter(Boolean),vetoed,delayed};
   }
 
+  /* 路线三：在路线一(AVWAP+VP)与路线二(5m+1m已成交订单流)之后，执行浅树单调约束 LightGBM 元标签二级开仓概率评估（同步计算 L2 逻辑回归基线对照）。
+     严格质量契约：任何主周期/微观订单流缺值或过期均不得触发硬否决或虚假升 S；仅全特征新鲜就绪且 P_lgb < 0.42 时剔除尾部劣质单，0.42..0.48 自动半仓保护。 */
+  async function refinePlansWithMetaLabel(plans){
+    const mlCore=typeof MetaLabelCore!=='undefined'?MetaLabelCore:(root&&root.MetaLabelCore?root.MetaLabelCore:null);
+    if(!mlCore||!Array.isArray(plans)||!plans.length)return {plans:plans||[],vetoed:0};
+    const isSwing=DECIDE.style==='swing';
+    const ltfIv=isSwing?'1h':'15m';
+    const ltfMs=isSwing?3600000:900000;
+    const ltfLim=isSwing?720:960;
+    const slots=new Array(plans.length).fill(null);
+    let vetoed=0;
+    const indices=plans.map((_,i)=>i);
+    await pool(indices,4,async idx=>{
+      const p=plans[idx];
+      if(!p)return;
+      try{
+        const nowMs=Date.now();
+        const rawLtf=await decisionGet(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(p.sym)}&interval=${ltfIv}&limit=${ltfLim}`,12000).catch(()=>null);
+        let closedLtf=mlCore.parseClosedBarsStrict(rawLtf,ltfMs,nowMs);
+        if(p.isStock)closedLtf=stripFlatBars(closedLtf,true);
+        const expEnd=p.isStock?undefined:(Math.floor(nowMs/ltfMs)*ltfMs-1);
+        const f5=(p.microFlow&&p.microFlow._flow5m)?p.microFlow._flow5m:null;
+        const microOk=!!(p.microFlow&&p.microFlow.usable&&p.microFlow.verified);
+        const mlRes=mlCore.evaluateCandidate(closedLtf,p.side,{
+          intervalMs:ltfMs,
+          entry:p.entry,
+          tp1:p.tp1,
+          flow5m:f5,
+          microVerified:microOk,
+          asOf:p.isStock?undefined:nowMs,
+          expectedClosedEnd:expEnd,
+          isCrossTimeframe:!isSwing,
+          context:'plan'
+        });
+        if(mlRes.usable&&mlRes.hardVeto){
+          vetoed++;return;
+        }
+        const np={...p,reasons:Array.isArray(p.reasons)?p.reasons.slice():[]};
+        if(np.microFlow&&'_flow5m' in np.microFlow){
+          np.microFlow={...np.microFlow};
+          delete np.microFlow._flow5m;
+        }
+        if(mlRes.usable){
+          const nextScore=Math.round(Math.max(66,Math.min(98,np.score+mlRes.scoreDelta)));
+          np.score=nextScore;
+          if(mlRes.halfRiskRecommend){
+            np.indepLeader=true;
+          }else if(mlRes.allowUpgradeS&&nextScore>=80&&np.wf&&np.wf.n>=2&&np.wf.wr>=62){
+            np.tier='S';
+          }
+          if(mlRes.reason&&(mlRes.hardVeto||mlRes.halfRiskRecommend||mlRes.allowUpgradeS||mlRes.partialFeatures)){
+            np.reasons=[...np.reasons.slice(0,3),mlRes.reason].slice(0,4);
+          }
+        }
+        np.metaLabel={
+          usable:!!mlRes.usable,
+          verified:!!mlRes.verified,
+          partialFeatures:!!mlRes.partialFeatures,
+          probLgb:mlRes.probLgb,
+          probLr:mlRes.probLr,
+          grade:mlRes.grade,
+          badge:mlRes.badge,
+          halfRiskRecommend:!!mlRes.halfRiskRecommend,
+          qualityReason:mlRes.qualityReason||null,
+          topDrivers:mlRes.topDrivers||[]
+        };
+        slots[idx]=np;
+      }catch(e){
+        const np={...p};
+        if(np.microFlow&&'_flow5m' in np.microFlow){np.microFlow={...np.microFlow};delete np.microFlow._flow5m}
+        np.metaLabel={usable:false,verified:false,partialFeatures:false,probLgb:null,probLr:null,grade:'unverified',badge:'⚠️ 元标签未验证',halfRiskRecommend:false,qualityReason:'eval_error',topDrivers:[]};
+        slots[idx]=np;
+      }
+    });
+    return {plans:slots.filter(Boolean),vetoed};
+  }
+
   async function decideScan(force){
     if(DECIDE.loading)return;
     if(DECIDE.plans.length&&!force&&Date.now()-DECIDE.updatedAt<45000){decideRender();return}
-    DECIDE.loading=true;DECIDE.err='';DECIDE.showAll=false;DECIDE.universeGaps=0;DECIDE.stateBlocked=0;DECIDE.microVetoed=0;DECIDE.microDelayed=0;scanRequests.clear();DECIDE.progress={done:0,total:1,phase:'全市场多源盘口与大盘护盾扫描'};
+    DECIDE.loading=true;DECIDE.err='';DECIDE.showAll=false;DECIDE.universeGaps=0;DECIDE.stateBlocked=0;DECIDE.microVetoed=0;DECIDE.microDelayed=0;DECIDE.metaVetoed=0;scanRequests.clear();DECIDE.progress={done:0,total:1,phase:'全市场多源盘口与大盘护盾扫描'};
     decideRender();
     try{
       await auditLedgerTrades(false);
@@ -2033,6 +2112,12 @@
         DECIDE.microVetoed=mfRes.vetoed;
         DECIDE.microDelayed=mfRes.delayed;
         rej+=mfRes.vetoed;
+      }
+      if(rawFound.length){
+        const mlRes=await refinePlansWithMetaLabel(rawFound);
+        rawFound=mlRes.plans;
+        DECIDE.metaVetoed=mlRes.vetoed;
+        rej+=mlRes.vetoed;
       }
       /* Attach passive state before ranking. The only rule change is the retrospective-derived
          4h+1h crypto gate: no new swing entry in 1h high-volatility / high-efficiency state. */
@@ -2323,7 +2408,7 @@
           `<input id="dcAcctUsd" type="number" min="100" step="500" value="${DECIDE.accountUsd}" style="width:76px;padding:5px 7px;font-size:13px" title="用于限制最大杠杆，防止窄止损算仓过大导致爆仓">`+
           `<span class="mut">U · 单笔定损</span>`+
           `<input id="dcRiskUsd" type="number" min="5" step="10" value="${DECIDE.riskUsd}" style="width:66px;padding:5px 7px;font-size:13px" title="建议设为账户本金的 1%~2%">`+
-          `<span class="mut">U · ${upStr}${DECIDE.rejected?` (拦截低质/高滑点 ${DECIDE.rejected} 个${DECIDE.vetoedChop?`，回测否决 ${DECIDE.vetoedChop} 个`:''}${DECIDE.microVetoed?`，5m假承接拦截 ${DECIDE.microVetoed} 个`:''})`:''}${DECIDE.microDelayed?` · 1m逆流转挂单 ${DECIDE.microDelayed} 个`:''}${DECIDE.stateBlocked?` · 高波/趋势门控 ${DECIDE.stateBlocked} 个`:''}</span>`+
+          `<span class="mut">U · ${upStr}${DECIDE.rejected?` (拦截低质/高滑点 ${DECIDE.rejected} 个${DECIDE.vetoedChop?`，回测否决 ${DECIDE.vetoedChop} 个`:''}${DECIDE.microVetoed?`，5m假承接拦截 ${DECIDE.microVetoed} 个`:''}${DECIDE.metaVetoed?`，LGB元标签拦截 ${DECIDE.metaVetoed} 个`:''})`:''}${DECIDE.microDelayed?` · 1m逆流转挂单 ${DECIDE.microDelayed} 个`:''}${DECIDE.stateBlocked?` · 高波/趋势门控 ${DECIDE.stateBlocked} 个`:''}</span>`+
         `</div>`+
       `</div>`+
       (DECIDE.loading?`<div class="pbar on" id="dcProgBar" style="margin-top:8px"><i></i></div><p class="mut" id="dcProgTxt" style="margin-top:4px"><span class="spin"></span> ${esc(DECIDE.progress.phase)}…</p>`:'')+
@@ -2369,6 +2454,7 @@
               `${mktTag}`+
               `<span class="dc-setup-tag">${esc(p.tag)}</span>`+
               (p.microFlow&&p.microFlow.badge?`<span class="dc-setup-tag" style="${p.microFlow.highConviction?'border-color:rgba(46,189,133,.5);color:var(--up)':(p.microFlow.delayedFromMarket?'border-color:rgba(240,185,11,.55);color:var(--acc)':'')}" title="路线二：5m+1m 已收盘细粒度真实成交订单流评估">${esc(p.microFlow.badge)}</span>`:'')+
+              (p.metaLabel&&p.metaLabel.badge?`<span class="dc-setup-tag" style="${p.metaLabel.grade==='high_conviction'?'border-color:rgba(46,189,133,.55);color:var(--up)':(p.metaLabel.halfRiskRecommend?'border-color:rgba(240,185,11,.55);color:var(--acc)':'')}" title="路线三：浅树单调约束 LightGBM 元标签开仓概率 vs L2 逻辑回归线性基线对照">${esc(p.metaLabel.badge)}</span>`:'')+
               `${slotBadge}`+
             `</div>`+
             `<div class="dc-score">`+
@@ -2533,5 +2619,6 @@
   root.decideInit=decideInit;
   root.decideScan=decideScan;
   root.refinePlansWithMicroOrderFlow=refinePlansWithMicroOrderFlow;
+  root.refinePlansWithMetaLabel=refinePlansWithMetaLabel;
   root.exportFullLedgerJson=exportFullLedgerJson;
 })(typeof globalThis!=='undefined'?globalThis:window);
