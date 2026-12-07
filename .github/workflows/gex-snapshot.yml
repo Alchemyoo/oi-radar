@@ -1,0 +1,45 @@
+name: Options GEX snapshot
+
+on:
+  schedule:
+    - cron: '18 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gex-snapshot-cache
+  cancel-in-progress: true
+
+jobs:
+  collect-gex:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Collect Deribit Crypto + Nasdaq/Yahoo US Options GEX snapshot
+        run: |
+          python3 -m py_compile gex-snapshot-collector.py
+          python3 gex-snapshot-collector.py --merge-existing --out gex-snapshot.json
+
+      - name: Commit refreshed GEX snapshot
+        run: |
+          git config user.name 'oi-radar-cache[bot]'
+          git config user.email 'oi-radar-cache[bot]@users.noreply.github.com'
+          git add gex-snapshot.json
+          if git diff --cached --quiet; then
+            echo 'No GEX changes to commit'
+          else
+            git stash push -m 'gex-snap' -- gex-snapshot.json
+            git pull --rebase origin main
+            git stash pop
+            python3 tools/build_deploy_zip.py
+            git add gex-snapshot.json oi-radar-deploy.zip
+            git commit -m 'chore: refresh options GEX snapshot'
+            git push
+          fi

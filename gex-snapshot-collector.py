@@ -391,12 +391,15 @@ def fetch_deribit_crypto():
                 mon = months.get(exp_raw[-5:-2].upper(), 1)
                 yr = 2000 + int(exp_raw[-2:])
                 dt = datetime.datetime(yr, mon, day, 8, 0, tzinfo=datetime.timezone.utc)
+                if dt.timestamp() * 1000.0 <= now_ms: continue
                 exp_str = dt.strftime("%Y-%m-%d")
                 t_yrs = max(0.25, (dt.timestamp() * 1000.0 - now_ms) / 86400000.0) / 365.0
                 if t_yrs > 0.35: continue
+                strike_val = float(str(k_str).replace("d", "."))
+                if strike_val <= 0: continue
                 contracts.append({
                     "exp": exp_str, "t_yrs": t_yrs,
-                    "strike": float(k_str), "is_call": (cp == "C"),
+                    "strike": strike_val, "is_call": (cp == "C"),
                     "oi": float(r["open_interest"]),
                     "iv": float(r.get("mark_iv") or 55.0) / 100.0
                 })
@@ -414,19 +417,33 @@ def main():
     ap.add_argument("--merge-existing", action="store_true", help="Preserve prior valid US/crypto symbols if live fetch returns empty/pre-market reset")
     args = ap.parse_args()
 
+    now_run_ms = int(time.time() * 1000)
+    today_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     items = {}
     if args.merge_existing and os.path.exists(args.out):
         try:
             old = json.loads(Path(args.out).read_text(encoding="utf-8"))
+            old_top_ts = old.get("updatedAt") if isinstance(old.get("updatedAt"), (int, float)) else 0
             for s in (old.get("symbols") or []):
-                if s and s.get("sym"):
-                    items[s["sym"]] = s
-            log(f"Loaded {len(items)} existing symbols from {args.out} for merge")
+                if not (s and s.get("sym")):
+                    continue
+                s_ts = s.get("updatedAt") if isinstance(s.get("updatedAt"), (int, float)) else old_top_ts
+                main_exp = s.get("mainExp")
+                # 严禁将主力交割日已过期或超过 72 小时的历史旧快照混入合并池，且严格保留原采集时间戳不洗白
+                if isinstance(main_exp, str) and len(main_exp) == 10 and main_exp < today_utc:
+                    continue
+                if not s_ts or (now_run_ms - int(s_ts)) > 72 * 3600 * 1000:
+                    continue
+                s_copy = dict(s)
+                s_copy["updatedAt"] = int(s_ts)
+                items[s["sym"]] = s_copy
+            log(f"Loaded {len(items)} unexpired symbols from {args.out} for merge")
         except Exception as e:
             log("Merge load skipped:", e)
 
     log("Fetching Deribit Crypto options...")
     for m in fetch_deribit_crypto():
+        m["updatedAt"] = int(time.time() * 1000)
         items[m["sym"]] = m
         log(f"  [Crypto] {m['sym']:8s} spot={m['spot']:<9g} netGex={m['netGex']:+7.2f}M PW={m['pw']} HVL={m['hvl']} CW={m['cw']}")
 
@@ -442,6 +459,7 @@ def main():
         with ThreadPoolExecutor(max_workers=8) as pool:
             for tk, m in pool.map(worker, args.tickers):
                 if m:
+                    m["updatedAt"] = int(time.time() * 1000)
                     items[m["sym"]] = m
                     log(f"  [US]     {m['sym']:8s} ({m['src']}) spot={m['spot']:<9g} netGex={m['netGex']:+7.2f}M PW={m['pw']} HVL={m['hvl']} CW={m['cw']}")
                 else:
@@ -456,6 +474,7 @@ def main():
                 with ThreadPoolExecutor(max_workers=6) as pool:
                     for m in pool.map(y_worker, missing):
                         if m:
+                            m["updatedAt"] = int(time.time() * 1000)
                             items[m["sym"]] = m
                             log(f"  [US-Y]   {m['sym']:8s} ({m['src']}) spot={m['spot']:<9g} netGex={m['netGex']:+7.2f}M PW={m['pw']} HVL={m['hvl']} CW={m['cw']}")
             except Exception as e:
@@ -464,14 +483,15 @@ def main():
                 if cj and os.path.exists(cj):
                     os.remove(cj)
 
+    final_now_ms = int(time.time() * 1000)
     payload = {
-        "updatedAt": int(time.time() * 1000),
+        "updatedAt": final_now_ms,
         "updatedIso": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "Deribit + Nasdaq/Yahoo Options (Black-Scholes GEX/HVL)",
         "count": len(items),
         "symbols": sorted(items.values(), key=lambda x: abs(x["netGex"]), reverse=True)
     }
-    Path(args.out).write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    Path(args.out).write_bytes((json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
     log(f"Wrote {len(items)} symbols to {args.out} ({os.path.getsize(args.out)} bytes)")
 
 if __name__ == "__main__":

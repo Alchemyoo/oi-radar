@@ -1,0 +1,9 @@
+[Unit]
+Description=Every-2h Options GEX snapshot (on the 12th minute)
+
+[Timer]
+OnCalendar=*-*-* 0/2:12:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

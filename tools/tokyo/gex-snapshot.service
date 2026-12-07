@@ -1,0 +1,8 @@
+[Unit]
+Description=Options GEX / HVL / Max Pain snapshot (tokyo, every 2h)
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/opt/alpha-card/oi-radar/tools/tokyo/gex-snapshot.sh
+TimeoutStartSec=900

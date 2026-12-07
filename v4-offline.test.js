@@ -269,6 +269,10 @@ test('离线验证工作流与服务端定时配置齐全',()=>{
   a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/multi-oi.service')));
   a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/multi-oi.timer')));
   a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/multi-oi.sh')));
+  a.ok(fs.existsSync(path.join(__dirname,'.github/workflows/gex-snapshot.yml')));
+  a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/gex-snapshot.service')));
+  a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/gex-snapshot.timer')));
+  a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/gex-snapshot.sh')));
   a.match(wf,/meta-label-model\.json/);
 });
 

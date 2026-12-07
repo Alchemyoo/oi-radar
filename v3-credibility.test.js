@@ -462,3 +462,58 @@ test('路线三决策引擎三级过滤集成：低胜算硬拦截、边缘区 0
   a.equal(intraOut.plans[0].metaLabel.grade,'cross_tf_ref');
   a.match(intraOut.plans[0].metaLabel.badge,/15m跨周期参考/);
 });
+
+test('GexState 单标的真实时间戳隔离与 Deribit 实时直连完整交割表（含 XRP 小数行权价 0d8）自愈测试',async()=>{
+  const NOW=Date.UTC(2026,11,7,13,30,0);
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  const mockSnap={
+    updatedAt:NOW-60000,
+    symbols:[
+      /* 模拟 --merge-existing 中某只旧归档美股保留了 20 小时前的真实采集时间，绝不能被顶层 updatedAt 洗白 */
+      {sym:'AAPLUSDT',src:'Yahoo期权',updatedAt:NOW-20*3600000,spot:345,netGex:-80,cw:350,pw:340,hvl:346,pcr:0.9,mainExp:'2026-12-11',strikes:[[340,100,200,-1],[350,300,80,2]],exps:[['2026-12-11',680,400,280,0.7,345,350,340]]},
+      {sym:'SPYUSDT',src:'Nasdaq期权',updatedAt:NOW-60000,spot:728,netGex:-1200,cw:750,pw:700,hvl:738,pcr:1.2,mainExp:'2026-12-11',strikes:[[700,200,900,-8],[750,850,150,7]],exps:[['2026-12-11',2100,1050,1050,1.0,725,750,700]]}
+    ]
+  };
+  const mockUsdcDeribit={
+    result:[
+      {instrument_name:'XRP_USDC-18DEC26-0d6-P',open_interest:1800,underlying_price:0.80,mark_iv:62},
+      {instrument_name:'XRP_USDC-18DEC26-0d75-P',open_interest:1400,underlying_price:0.80,mark_iv:58},
+      {instrument_name:'XRP_USDC-18DEC26-0d8-C',open_interest:1200,underlying_price:0.80,mark_iv:56},
+      {instrument_name:'XRP_USDC-18DEC26-0d9-C',open_interest:1600,underlying_price:0.80,mark_iv:60},
+      {instrument_name:'XRP_USDC-18DEC26-1d1-C',open_interest:2400,underlying_price:0.80,mark_iv:65}
+    ]
+  };
+
+  const hostDom={innerHTML:'',querySelectorAll:()=>[]};
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    API:'https://api.test',
+    $:sel=>sel==='#stockHost'?hostDom:null,
+    document:{hidden:false},
+    esc:s=>String(s??''),clsP:()=>'',fPrice:v=>String(v),fC:v=>String(v),toast:()=>{},
+    fetch:async()=>({ok:true,json:async()=>({generatedAt:NOW,coins:[]})}),
+    jget:async(url)=>{
+      if(url.startsWith('gex-snapshot.json'))return mockSnap;
+      if(url.includes('currency=USDC'))return mockUsdcDeribit;
+      if(url.includes('currency=BTC')||url.includes('currency=ETH'))return {result:[]};
+      return [];
+    }
+  });
+  vm.runInContext(fs.readFileSync(__dirname+'/stock.js','utf8'),ctx);
+
+  await ctx.GexState.loadQuiet(true);
+  a.equal(ctx.GexState.freshOf('AAPLUSDT',6*3600000,NOW),null,'旧合并标的必须保留自身 20h 前时间戳，严禁被顶层 updatedAt 洗白');
+  a.equal(ctx.GexState.freshOf('SPYUSDT',6*3600000,NOW).cw,750,'新鲜采集标的正常通过 6h 新鲜度门禁');
+
+  await ctx.GexState.refreshCryptoLive(true);
+  const xrp=ctx.GexState.freshOf('XRPUSDT',6*3600000,NOW);
+  a.ok(xrp,'XRP_USDC 小数行权价 (0d6 / 1d1) 必须正常解析生成实时期权墙');
+  a.equal(xrp.pw,0.6);
+  a.equal(xrp.cw,1.1);
+  a.equal(xrp.mainExp,'2026-12-18');
+  a.ok(Array.isArray(xrp.exps)&&xrp.exps.length===1&&xrp.maxPain!=null,'Deribit 实时直连必须补齐完整到期日明细表与 Max Pain');
+});

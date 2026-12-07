@@ -146,11 +146,11 @@
   const STOCK={
     rows:[],loading:false,err:null,q:'',sector:'all',preset:'all',
     sort:'vol',dir:-1,bench:'SPYUSDT',snapT:0,liveAt:0,timer:null,dynamicSet:new Set(),
-    gexSym:'NVDAUSDT',gexOpen:true
+    gexSym:'NVDAUSDT',gexOpen:true,userPickedGex:false
   };
 
   /* ---------- 全局期权 GEX / CallWall / PutWall / HVL 状态中心（股票+加密共用，支持 Deribit 浏览器直连刷新） ---------- */
-  const GEX={map:new Map(),list:[],updatedAt:0,fetchedAt:0,source:'',loading:null,liveBusy:false};
+  const GEX={map:new Map(),list:[],updatedAt:0,fetchedAt:0,lastAutoLiveAt:0,source:'',loading:null,liveBusy:false};
   const GEX_ALIAS={NVDLUSDT:'NVDAUSDT',TSLLUSDT:'TSLAUSDT',MUUUSDT:'MUUSDT',AMDLUSDT:'AMDUSDT',MSTUUSDT:'MSTRUSDT',MVLLUSDT:'MRVLUSDT'};
 
   async function gexLoadQuiet(force){
@@ -162,7 +162,12 @@
         if(d&&Array.isArray(d.symbols)){
           GEX.map.clear();
           const sourceTime=Number.isFinite(+d.updatedAt)&&+d.updatedAt>0?+d.updatedAt:0;
-          for(const s of d.symbols)if(s?.sym)GEX.map.set(s.sym,{...s,updatedAt:sourceTime});
+          for(const s of d.symbols){
+            if(s?.sym){
+              const symTime=(s.updatedAt!==undefined&&s.updatedAt!==null&&Number.isFinite(+s.updatedAt)&&+s.updatedAt>=0)?+s.updatedAt:sourceTime;
+              GEX.map.set(s.sym,{...s,updatedAt:symTime});
+            }
+          }
           GEX.list=[...GEX.map.values()];
           GEX.updatedAt=sourceTime;
           GEX.source=d.source||'';
@@ -239,13 +244,18 @@
           if(tYrs>0.35)continue;
           const expStr=new Date(expMs).toISOString().slice(0,10);
           const oi=+r.open_interest,iv=(+r.mark_iv||55)/100,isCall=(cp==='C');
-          const [gam]=_bsGammaDelta(spot,k,tYrs,iv,isCall);
+          const [gam,delta]=_bsGammaDelta(spot,k,tYrs,iv,isCall);
           const gex=oi*gam*spot*spot*0.01,sg=isCall?gex:-gex;
-          cs.push({exp:expStr,tYrs,k,isCall,oi,iv});
+          cs.push({exp:expStr,tYrs,k,isCall,oi,iv,delta});
           const cur=sMap.get(k)||[0,0,0,0,0];
           if(isCall){cur[0]+=oi;cur[2]+=sg;cur[3]+=gex}else{cur[1]+=oi;cur[2]+=sg;cur[4]+=gex}
           sMap.set(k,cur);
-          const em=eMap.get(expStr)||{c:0,p:0};if(isCall)em.c+=oi;else em.p+=oi;eMap.set(expStr,em);
+          let em=eMap.get(expStr);
+          if(!em){em={c:0,p:0,koi:new Map(),kcg:new Map(),kpg:new Map()};eMap.set(expStr,em)}
+          const kp=em.koi.get(k)||[0,0];
+          if(isCall){em.c+=oi;kp[0]+=oi;em.kcg.set(k,(em.kcg.get(k)||0)+gex)}
+          else{em.p+=oi;kp[1]+=oi;em.kpg.set(k,(em.kpg.get(k)||0)+gex)}
+          em.koi.set(k,kp);
         }
         if(!sMap.size)continue;
         const ks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.65);
@@ -254,18 +264,66 @@
         const cw=(cwKs.length?cwKs:ks).reduce((a,b)=>(sMap.get(b)[3]*1e-6+sMap.get(b)[0]*1e-3)>(sMap.get(a)[3]*1e-6+sMap.get(a)[0]*1e-3)?b:a);
         const pw=(pwKs.length?pwKs:ks).reduce((a,b)=>(sMap.get(b)[4]*1e-6+sMap.get(b)[1]*1e-3)>(sMap.get(a)[4]*1e-6+sMap.get(a)[1]*1e-3)?b:a);
         let netGex=0,totC=0,totP=0;for(const v of sMap.values()){totC+=v[0];totP+=v[1];netGex+=v[2]}
-        const act=cs.sort((a,b)=>b.oi-a.oi).slice(0,320);
+        const act=cs.slice().sort((a,b)=>b.oi-a.oi).slice(0,320);
         const gv=[];for(let gi=0;gi<31;gi++){const st=spot*0.65+(spot*0.70)*gi/30;let gs=0;for(const c of act){const [g]=_bsGammaDelta(st,c.k,c.tYrs,c.iv,c.isCall);gs+=(c.isCall?1:-1)*c.oi*g*st*st*0.01}gv.push([st,gs])}
         let hvl=null,bd=1e18;for(let gi=0;gi<gv.length-1;gi++){const [s1,g1]=gv[gi],[s2,g2]=gv[gi+1];if((g1<=0&&g2>=0)||(g1>=0&&g2<=0)){const dn=Math.abs(g1)+Math.abs(g2);const sx=dn>0?s1+(s2-s1)*Math.abs(g1)/dn:(s1+s2)/2;if(Math.abs(sx-spot)<bd){bd=Math.abs(sx-spot);hvl=sx}}}
+
+        const calcMp=(koiMap)=>{
+          const allK=[...koiMap.keys()].sort((a,b)=>a-b);
+          if(!allK.length)return null;
+          let bestK=allK[0],bestLoss=Infinity;
+          for(const ps of allK){
+            let loss=0;
+            for(const [kk,[co,po]] of koiMap.entries()){
+              if(ps>kk)loss+=(ps-kk)*co;
+              else if(ps<kk)loss+=(kk-ps)*po;
+            }
+            if(loss<bestLoss){bestLoss=loss;bestK=ps}
+          }
+          return bestK;
+        };
+        const sortedExps=[...eMap.keys()].sort();
+        const todayStr=new Date(nowMs).toISOString().slice(0,10);
+        const nearExp=sortedExps.find(e=>e>todayStr)||sortedExps[0]||null;
+        let c25=null,p25=null;
+        if(nearExp){
+          for(const c of cs){
+            if(c.exp!==nearExp||c.iv<=0.03)continue;
+            if(c.isCall&&c.delta>=0.15&&c.delta<=0.38){
+              const dist=Math.abs(c.delta-0.25);
+              if(!c25||dist<c25[0])c25=[dist,c.k,c.iv];
+            }else if(!c.isCall&&c.delta>=-0.38&&c.delta<=-0.15){
+              const dist=Math.abs(Math.abs(c.delta)-0.25);
+              if(!p25||dist<p25[0])p25=[dist,c.k,c.iv];
+            }
+          }
+        }
+        const rr25=(c25&&p25)?+((c25[2]-p25[2])*100).toFixed(1):null;
+        const expsOut=[];
+        for(const expS of sortedExps.slice(0,6)){
+          const em=eMap.get(expS),totE=em.c+em.p;
+          if(!(totE>0))continue;
+          const eKeys=[...em.koi.keys()];
+          const mpE=calcMp(em.koi);
+          const cwE=eKeys.reduce((a,b)=>((em.kcg.get(b)||0)*1e-6+em.koi.get(b)[0]*1e-3)>((em.kcg.get(a)||0)*1e-6+em.koi.get(a)[0]*1e-3)?b:a);
+          const pwE=eKeys.reduce((a,b)=>((em.kpg.get(b)||0)*1e-6+em.koi.get(b)[1]*1e-3)>((em.kpg.get(a)||0)*1e-6+em.koi.get(a)[1]*1e-3)?b:a);
+          expsOut.push([expS,+totE.toFixed(1),+em.c.toFixed(1),+em.p.toFixed(1),+(em.p/Math.max(1,em.c)).toFixed(2),mpE,cwE,pwE]);
+        }
+        const mainExpRow=expsOut.length?expsOut.reduce((a,b)=>b[1]>a[1]?b:a):null;
+
         /* 取离现价最近的 34 档再按价格排序；原先升序后直接 slice(0,34) 只剩现价下方行权价 */
         const sks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.55).sort((a,b)=>Math.abs(a-spot)-Math.abs(b-spot)).slice(0,34).sort((a,b)=>a-b);
         const nextObj={
           sym,updatedAt:nowMs,src:'Deribit实时',spot:+spot.toFixed(4),netGex:+(netGex/1e6).toFixed(2),
           cw,pw,hvl:hvl?+hvl.toFixed(4):null,pcr:+(totP/Math.max(1,totC)).toFixed(2),
-          strikes:sks.map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)])
+          rr25,buy25:p25?+p25[1].toFixed(4):null,sell25:c25?+c25[1].toFixed(4):null,
+          maxPain:mainExpRow?mainExpRow[5]:null,mainExp:mainExpRow?mainExpRow[0]:null,
+          strikes:sks.map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)]),
+          exps:expsOut
         };
         GEX.map.set(sym,nextObj);upd++;
       }
+      GEX.lastAutoLiveAt=nowMs;
       GEX.list=[...GEX.map.values()].sort((a,b)=>Math.abs(b.netGex)-Math.abs(a.netGex));
       if(upd>0){GEX.updatedAt=nowMs;if(!silent)toast(`已实时刷新 ${upd} 个加密期权 GEX / HVL 墙数据 (Deribit)`)}
     }catch(e){}
@@ -423,6 +481,12 @@
         (typeof reusePublic==='function'?reusePublic('premiumIndex',5000,()=>jget(API+'/fapi/v1/premiumIndex',25000)):jget(API+'/fapi/v1/premiumIndex',25000)).catch(()=>null),
         gexLoadQuiet(false)
       ]);
+      /* 浏览器实盘自愈：若静态 gex-snapshot.json 中加密期权已过 6h 时效，自动静默直连 Deribit 刷新 BTC/ETH/SOL/XRP 实时期权链 */
+      if(typeof window!=='undefined'&&typeof location!=='undefined'&&/^https?:$/i.test(location.protocol||'')
+        &&typeof API==='string'&&/^https:\/\/fapi\.binance\.com/i.test(API)
+        &&!gexFreshOf('BTCUSDT')&&!GEX.liveBusy&&(Date.now()-(GEX.lastAutoLiveAt||0)>300000)){
+        gexRefreshCryptoLive(true).catch(()=>{});
+      }
       const snapMap=new Map();
       if(snapRes&&Array.isArray(snapRes.coins)){
         STOCK.snapT=snapRes.generatedAt||0;
@@ -622,8 +686,17 @@
     let gexHtml='';
     if(GEX.list.length){
       const nowRender=Date.now();
-      const firstFresh=GEX.list.find(x=>gexFreshOf(x.sym,6*3600000,nowRender));
-      const curGx=gexOf(STOCK.gexSym)||firstFresh||GEX.list[0];
+      const isGexRowUsable=(row)=>{
+        if(!row||!gexFreshOf(row.sym,6*3600000,nowRender))return false;
+        const xe=(row.mainExp&&/^\d{4}-\d{2}-\d{2}$/.test(row.mainExp))?Date.parse(row.mainExp+'T21:00:00Z'):null;
+        return !(xe!=null&&nowRender>xe);
+      };
+      const firstFresh=GEX.list.find(x=>isGexRowUsable(x));
+      let curGx=gexOf(STOCK.gexSym);
+      if((!curGx||!isGexRowUsable(curGx))&&!STOCK.userPickedGex&&firstFresh){
+        curGx=firstFresh;
+      }
+      curGx=curGx||firstFresh||GEX.list[0];
       if(curGx)STOCK.gexSym=curGx.sym;
       const freshCur=curGx?gexFreshOf(curGx.sym,6*3600000,nowRender):null;
       const expEndMs=(curGx?.mainExp&&/^\d{4}-\d{2}-\d{2}$/.test(curGx.mainExp))?Date.parse(curGx.mainExp+'T21:00:00Z'):null;
@@ -710,10 +783,10 @@
 
     /* 绑定事件 */
     const gFold=$('#skGexFold');if(gFold)gFold.ontoggle=()=>{STOCK.gexOpen=gFold.open;if(gFold.open&&GEX.list.length)drawGexStrikeChart(gexOf(STOCK.gexSym)||GEX.list[0])};
-    const gSel=$('#skGexSel');if(gSel)gSel.onchange=()=>{STOCK.gexSym=gSel.value;stockRender()};
+    const gSel=$('#skGexSel');if(gSel)gSel.onchange=()=>{STOCK.gexSym=gSel.value;STOCK.userPickedGex=true;stockRender()};
     const gGo=$('#skGexGoBtn');if(gGo)gGo.onclick=()=>{if(typeof jumpSym==='function')jumpSym(STOCK.gexSym)};
     const gLive=$('#skGexLiveBtn');if(gLive)gLive.onclick=()=>gexRefreshCryptoLive();
-    host.querySelectorAll('[data-sk-gx]').forEach(b=>b.onclick=()=>{STOCK.gexSym=b.dataset.skGx;STOCK.gexOpen=true;stockRender()});
+    host.querySelectorAll('[data-sk-gx]').forEach(b=>b.onclick=()=>{STOCK.gexSym=b.dataset.skGx;STOCK.userPickedGex=true;STOCK.gexOpen=true;stockRender()});
     const sq=$('#skSearch');
     if(sq)sq.oninput=()=>{
       STOCK.q=sq.value;stockRender();
