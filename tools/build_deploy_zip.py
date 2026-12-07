@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""构建或校验与当前仓库源码逐字节一致的静态部署包 oi-radar-deploy.zip。"""
+"""构建或校验与当前仓库源码逐字节一致的纯静态部署包 oi-radar-deploy.zip。
+
+边界说明：
+- oi-radar-deploy.zip 仅收录纯静态站点运行文件、vendor 依赖、离线快照 JSON 与根目录采集脚本；
+- 仓库专用的开发/运维与质量门禁目录（tools/、.github/、*.test.js、requirements.txt）仅保留在 Git 仓库中，不打入线上静态部署包。
+"""
 import argparse
 from html.parser import HTMLParser
 from pathlib import Path
@@ -9,8 +14,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 
-TEXT_EXTS = {'.html', '.js', '.css', '.py', '.md', '.json', '.webmanifest', '.yml', '.yaml', '.service', '.timer', '.sh'}
-EXCLUDE_NAMES = {'oi-radar-deploy.zip', 'sw.js', '.cg-buildid', '.DS_Store'}
+TEXT_EXTS = {'.html', '.js', '.css', '.py', '.md', '.json', '.txt', '.svg', '.webmanifest', '.yml', '.yaml', '.service', '.timer', '.sh'}
+EXCLUDE_NAMES = {'oi-radar-deploy.zip', 'sw.js', '.cg-buildid', '.DS_Store', 'requirements.txt'}
 
 
 class RefParser(HTMLParser):
@@ -27,13 +32,15 @@ class RefParser(HTMLParser):
             self.refs.append(d['href'])
 
 
-def normalize_lf(root: Path):
-    """确保核心入口文件使用 LF 换行，兼容跨平台断言且不污染未改动文件工作区状态。"""
-    idx = root / 'index.html'
-    if idx.is_file():
-        raw = idx.read_bytes()
-        if b'\r\n' in raw:
-            idx.write_bytes(raw.replace(b'\r\n', b'\n'))
+def normalize_lf(root: Path, rel_files=None):
+    """确保所有纳入部署包的文本资源统一使用 LF 换行，杜绝 Windows CRLF 与 Git 索引 / Linux 校验不一致。"""
+    targets = rel_files if rel_files is not None else ['index.html', 'vendor/LIGHTWEIGHT-CHARTS-LICENSE.txt']
+    for rel in targets:
+        fp = root / rel
+        if fp.is_file() and fp.suffix.lower() in TEXT_EXTS:
+            raw = fp.read_bytes()
+            if b'\r\n' in raw:
+                fp.write_bytes(raw.replace(b'\r\n', b'\n'))
 
 
 def collect_deploy_files(root: Path):
@@ -70,8 +77,8 @@ def collect_deploy_files(root: Path):
 
 
 def build_zip(root: Path, out_zip: Path):
-    normalize_lf(root)
     files = collect_deploy_files(root)
+    normalize_lf(root, files)
     tmp_zip = out_zip.with_suffix('.zip.tmp')
     with zipfile.ZipFile(tmp_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for rel in files:
@@ -96,12 +103,18 @@ def verify_zip(root: Path, out_zip: Path):
         if missing:
             raise RuntimeError(f'部署包缺少依赖: {missing}')
         mismatched = []
+        crlf_files = []
         for n in sorted(names):
             fp = root / n
-            if not fp.exists() or fp.read_bytes() != zf.read(n):
+            zbytes = zf.read(n)
+            if not fp.exists() or fp.read_bytes() != zbytes:
                 mismatched.append(n)
+            if Path(n).suffix.lower() in TEXT_EXTS and b'\r\n' in zbytes:
+                crlf_files.append(n)
         if mismatched:
             raise RuntimeError(f'部署包与当前源码字节不一致: {mismatched}')
+        if crlf_files:
+            raise RuntimeError(f'部署包文本文件残留 CRLF 换行: {crlf_files}')
     return len(names)
 
 

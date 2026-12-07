@@ -421,10 +421,15 @@ def aggregate_snapshots(venue_results, limit=120):
     rows.sort(key=lambda r: -r['totalOiUsd'])
     grand_total = sum(venue_stats[v]['totalOiUsd'] for v in active_venues)
     bn_total = venue_stats['binance']['totalOiUsd']
+    now_ms = int(time.time() * 1000)
+    active_asofs = [int(venue_stats[v]['asOf']) for v in active_venues if venue_stats[v].get('asOf')]
+    source_as_of = min(active_asofs) if active_asofs else now_ms
     return {
         'schemaVersion': 1,
         'version': 'multi-oi-v1',
-        'generatedAt': int(time.time() * 1000),
+        'generatedAt': now_ms,
+        'sourceAsOf': source_as_of,
+        'maxFreshAgeMs': MAX_CAP_SNAPSHOT_AGE_MS,
         'activeVenues': active_venues,
         'venueStats': venue_stats,
         'totals': {
@@ -459,7 +464,7 @@ def main():
             try:
                 results[name] = fut.result()
             except Exception as e:
-                results[name] = {'status': f'error:{type(e).__name__}', 'coins': {}}
+                results[name] = {'status': f'error:{type(e).__name__}', 'asOf': int(time.time() * 1000), 'coins': {}}
             st = results[name]
             print(f"[{name}] status={st.get('status')} coins={len(st.get('coins') or {})}")
 

@@ -32,6 +32,7 @@
   const LEDGER_KEY='oif_live_ledger_v3';
   const LEDGER_ARCHIVE_KEY='oif_live_ledger_archive_v3';
   const MAX_TERMINAL_LEDGER=200;
+  const MAX_ARCHIVED_LEDGER=500;
   const MAX_QUOTE_AGE_MS=15000;
   const MAX_PLAN_TRACK_AGE_MS=30000;
 
@@ -94,6 +95,30 @@
       }
     }catch(e){}
   }
+  function loadArchivedLedger(){
+    try{
+      const arr=JSON.parse(localStorage.getItem(LEDGER_ARCHIVE_KEY)||'[]');
+      return Array.isArray(arr)?arr:[];
+    }catch(e){return []}
+  }
+  function allLedgerRecords(){
+    const arc=loadArchivedLedger();
+    if(!arc.length)return {records:DECIDE.ledger.slice(),archivedCnt:0};
+    const seen=new Set(),out=[];
+    let archivedCnt=0;
+    for(const t of DECIDE.ledger){
+      if(!t)continue;
+      if(t.id)seen.add(t.id);
+      out.push(t);
+    }
+    for(const t of arc){
+      if(!t||(t.id&&seen.has(t.id)))continue;
+      if(t.id)seen.add(t.id);
+      out.push(t);
+      archivedCnt++;
+    }
+    return {records:out,archivedCnt};
+  }
   function saveLedger(){
     try{
       /* 所有 open/pending 活跃记录必须 100% 无损持久化，仅对已终结历史记录做显式归档与容量约束，保证内存与持久化严格一致 */
@@ -108,13 +133,47 @@
         const keepSet=new Set([...active,...keptTerminal]);
         DECIDE.ledger=DECIDE.ledger.filter(t=>keepSet.has(t));
         try{
-          const oldArc=JSON.parse(localStorage.getItem(LEDGER_ARCHIVE_KEY)||'[]');
-          const merged=Array.isArray(oldArc)?[...overflow,...oldArc].slice(0,500):overflow.slice(0,500);
-          localStorage.setItem(LEDGER_ARCHIVE_KEY,JSON.stringify(merged));
+          const oldArc=loadArchivedLedger();
+          const seenArc=new Set(),deduped=[];
+          for(const item of [...overflow,...oldArc]){
+            if(!item)continue;
+            if(item.id){
+              if(seenArc.has(item.id))continue;
+              seenArc.add(item.id);
+            }
+            deduped.push(item);
+            if(deduped.length>=MAX_ARCHIVED_LEDGER)break;
+          }
+          localStorage.setItem(LEDGER_ARCHIVE_KEY,JSON.stringify(deduped));
         }catch(e2){}
       }
       localStorage.setItem(LEDGER_KEY,JSON.stringify(DECIDE.ledger));
     }catch(e){}
+  }
+  function exportFullLedgerJson(){
+    const payload={
+      exportedAt:new Date().toISOString(),
+      schemaVersion:'ledger-export-v1',
+      capacityPolicy:{active:'unbounded_lossless',mainTerminalMax:MAX_TERMINAL_LEDGER,archiveTerminalMax:MAX_ARCHIVED_LEDGER},
+      summary:ledgerSummary(),
+      activeAndMain:DECIDE.ledger.slice(),
+      archived:loadArchivedLedger()
+    };
+    try{
+      if(typeof Blob!=='undefined'&&typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'&&typeof document!=='undefined'&&typeof document.createElement==='function'){
+        const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json;charset=utf-8'});
+        const url=URL.createObjectURL(blob);
+        const aEl=document.createElement('a');
+        aEl.href=url;
+        aEl.download=`oi-radar-shadow-ledger-${new Date().toISOString().slice(0,10)}.json`;
+        if(document.body&&typeof document.body.appendChild==='function')document.body.appendChild(aEl);
+        if(typeof aEl.click==='function')aEl.click();
+        if(aEl.parentNode)aEl.parentNode.removeChild(aEl);
+        if(typeof URL.revokeObjectURL==='function')setTimeout(()=>URL.revokeObjectURL(url),1000);
+        toast('已导出完整影子账本（含本地归档记录）');
+      }
+    }catch(e){}
+    return payload;
   }
 
   function decimalsFor(ref){
@@ -173,13 +232,14 @@
     return act.length>=90?act:bars;
   }
 
-  /* ---------- 单币滚动回测验真器（保守口径：同K线同时触及止损与止盈一律按先止损计，TP1=70%平仓推保本） ---------- */
+  /* ---------- 单币滚动回测验真器（保守Bar级口径：同K线同时触及止损与止盈一律先判止损；挂单成交当根与LedgerReplay对齐仅可触发SL或TP1锁利推保本，BE/TP2自下一根完整闭线起生效） ---------- */
   function simOneTrade(bars,startIdx,side,execMode,entry,sl,tp1,tp2,costFrac,maxHold=48){
     const isLong=(side==='long');
     const stopPct=Math.abs(entry-sl)/entry;
     const unitRisk=stopPct+costFrac;
     if(!(unitRisk>0))return null;
     let fillIdx=startIdx;
+    let hit1=false,curSl=sl,rem=1.0,realized=0;
     if(execMode==='limit'){
       fillIdx=-1;
       const waitTarget=startIdx+8;
@@ -189,20 +249,31 @@
         if(isLong){
           if(b.l<=entry){
             if(b.l<=sl)return {r:-1,tp1:false,exitIdx:j,closed:true,unresolved:false,exitReason:'sl'};
-            fillIdx=j;break;
+            fillIdx=j;
+            if(b.h>=tp1){
+              realized+=TP1_WEIGHT*(((tp1-entry)/entry-costFrac)/unitRisk);
+              rem-=TP1_WEIGHT;hit1=true;
+              curSl=entry*(1+costFrac+stopPct*0.05);
+            }
+            break;
           }
           if(b.h>=tp1)return null;
         }else{
           if(b.h>=entry){
             if(b.h>=sl)return {r:-1,tp1:false,exitIdx:j,closed:true,unresolved:false,exitReason:'sl'};
-            fillIdx=j;break;
+            fillIdx=j;
+            if(b.l<=tp1){
+              realized+=TP1_WEIGHT*(((entry-tp1)/entry-costFrac)/unitRisk);
+              rem-=TP1_WEIGHT;hit1=true;
+              curSl=entry*(1-costFrac-stopPct*0.05);
+            }
+            break;
           }
           if(b.l<=tp1)return null;
         }
       }
       if(fillIdx<0)return null;
     }
-    let hit1=false,curSl=sl,rem=1.0,realized=0;
     const targetEnd=fillIdx+maxHold;
     const holdEnd=Math.min(bars.length-1,targetEnd);
     for(let j=fillIdx+1;j<=holdEnd;j++){
@@ -624,17 +695,24 @@
   }
 
   async function gatherUniverse(){
-    const [capRows,cgRes,whaleData,gexSnap,tickArr,premArr,bookArr]=await Promise.all([
+    const timed=p=>Promise.resolve(p).then(val=>({
+      val,
+      receivedAt:(val&&typeof val==='object'&&fin(val._receivedAt)&&val._receivedAt>0)?val._receivedAt:Date.now()
+    }));
+    const [capRows,cgRes,whaleData,gexSnap,tickTimed,premTimed,bookTimed]=await Promise.all([
       typeof capEnsureQuiet==='function'?capEnsureQuiet():Promise.resolve(null),
       (typeof CG!=='undefined'&&CG.rows&&CG.snapT>0&&Date.now()-CG.snapT<=7200000)?Promise.resolve({coins:CG.rows,generatedAt:CG.snapT}):jget('cg-snapshot.json',10000).catch(()=>null),
       typeof whaleEnsureQuiet==='function'?whaleEnsureQuiet():Promise.resolve(null),
       (typeof GexState!=='undefined'&&typeof GexState.loadQuiet==='function')?GexState.loadQuiet():Promise.resolve(null),
-      /* 复用 index.html 的 reusePublic('tickers') 缓存，避免与总览/股票页重复请求（权重 40） */
-      (typeof reusePublic==='function'?reusePublic('tickers',5000,()=>jget(API+'/fapi/v1/ticker/24hr',25000)):jget(API+'/fapi/v1/ticker/24hr',25000)),
-      (typeof reusePublic==='function'?reusePublic('premiumIndex',5000,()=>jget(API+'/fapi/v1/premiumIndex',25000)):jget(API+'/fapi/v1/premiumIndex',25000)).catch(()=>[]),
-      jget(API+'/fapi/v1/ticker/bookTicker',25000).catch(()=>[]),
+      /* 复用 index.html 的 reusePublic('tickers') 缓存并保留首次真实接收时间 _receivedAt，绝不用慢速并发请求完成后的组装时间冒充报价时间 */
+      timed(typeof reusePublic==='function'?reusePublic('tickers',5000,()=>jget(API+'/fapi/v1/ticker/24hr',25000)):jget(API+'/fapi/v1/ticker/24hr',25000)),
+      timed((typeof reusePublic==='function'?reusePublic('premiumIndex',5000,()=>jget(API+'/fapi/v1/premiumIndex',25000)):jget(API+'/fapi/v1/premiumIndex',25000)).catch(()=>[])),
+      timed(jget(API+'/fapi/v1/ticker/bookTicker',25000).catch(()=>[])),
       loadBenchmarks()
     ]);
+    const tickArr=tickTimed.val,tickReceivedAt=tickTimed.receivedAt;
+    const premArr=premTimed.val,premReceivedAt=premTimed.receivedAt;
+    const bookArr=bookTimed.val,bookReceivedAt=bookTimed.receivedAt;
     const cgTime=Number(cgRes?.generatedAt),sourceNow=Date.now();
     const cgFresh=Number.isFinite(cgTime)&&cgTime>0&&cgTime<=sourceNow+60000&&sourceNow-cgTime<=7200000;
     if(cgFresh&&Array.isArray(cgRes.coins)&&typeof CG!=='undefined'){CG.rows=cgRes.coins;CG.snapT=cgTime;if(cgRes.levels&&Object.keys(cgRes.levels).length)CG.levels=cgRes.levels}
@@ -649,9 +727,11 @@
     for(const p of (Array.isArray(premArr)?premArr:[])){
       if(!p.symbol)continue;
       const mk=+p.markPrice,ix=+p.indexPrice,nf=+p.nextFundingTime;
+      const pTime=(fin(+p.time)&&+p.time>0)?+p.time:null;
       prMap.set(p.symbol,{
         fr:fin(+p.lastFundingRate)?+p.lastFundingRate:null,
         mark:mk>0?mk:null,index:ix>0?ix:null,
+        sourceAt:pTime,
         basis:(mk>0&&ix>0)?(mk/ix-1)*100:null,
         minsToFunding:nf>nowMs?Math.round((nf-nowMs)/60000):null
       });
@@ -662,7 +742,8 @@
       const bid=+b.bidPrice,ask=+b.askPrice;
       if(bid>0&&ask>=bid){
         const mid=(bid+ask)/2;
-        bookMap.set(b.symbol,{bid,ask,spreadPct:(ask-bid)/mid*100});
+        const bTime=(fin(+b.time)&&+b.time>0)?+b.time:null;
+        bookMap.set(b.symbol,{bid,ask,spreadPct:(ask-bid)/mid*100,sourceAt:bTime});
       }
     }
     const tickMap=new Map();
@@ -670,9 +751,10 @@
     for(const t of (Array.isArray(tickArr)?tickArr:[])){
       if(t.symbol&&t.symbol.endsWith('USDT')){
         const px=+t.lastPrice,chg=+t.priceChangePercent,vol=+t.quoteVolume;
+        const tTime=(fin(+t.closeTime)&&+t.closeTime>0)?+t.closeTime:null;
         /* V2：同步刷新全局 S.tick，避免长会话挂机时总览与日内背景涨跌幅停留在首屏快照 */
         if(gTick&&px>0)gTick[t.symbol]={...(gTick[t.symbol]||{}),px,chg,vol};
-        if(!STABLE_SKIP.has(t.symbol))tickMap.set(t.symbol,{px,chg,vol});
+        if(!STABLE_SKIP.has(t.symbol))tickMap.set(t.symbol,{px,chg,vol,sourceAt:tTime});
       }
     }
 
@@ -753,6 +835,14 @@
       /* 仅当核心大盘币真有相对异动或超2亿成交时给予温和加分，防止横盘主流币把高换手异动币挤出池外 */
       if(isCore)preScore+=(Math.abs(excess24)>=2.0||tk.vol>=200e6)?6:2;
 
+      const useMark=!!(pr&&pr.mark>0);
+      const quoteSourceAt=useMark?(pr.sourceAt??null):(tk.sourceAt??null);
+      const quoteReceivedAt=useMark?premReceivedAt:tickReceivedAt;
+      const quoteSourceMissing=!(fin(quoteSourceAt)&&quoteSourceAt>0);
+      const quoteAt=(!quoteSourceMissing&&fin(quoteReceivedAt)&&quoteReceivedAt>0)?Math.min(quoteSourceAt,quoteReceivedAt):null;
+      const bookSourceAt=bk.sourceAt??null;
+      const bookAt=(fin(bookSourceAt)&&bookSourceAt>0&&fin(bookReceivedAt)&&bookReceivedAt>0)?Math.min(bookSourceAt,bookReceivedAt):bookReceivedAt;
+
       all.push({
         sym,base,isStock:isSk,
         stockSessCode:stockSess.code,
@@ -760,8 +850,10 @@
         sectorKey:skMeta?skMeta.s:'crypto',
         name:skMeta?skMeta.n:base,
         sectorName:skMeta?skMeta.sectorName:'加密永续',
-        px:pr?.mark||tk.px,lastPx:tk.px,quoteAt:nowMs,priceSource:pr?.mark>0?'markPrice':'ticker24h',
-        bid:bk.bid,ask:bk.ask,bookAt:nowMs,
+        px:useMark?pr.mark:tk.px,lastPx:tk.px,
+        quoteSourceAt,quoteReceivedAt,quoteSourceMissing,quoteAt,
+        priceSource:useMark?'markPrice':'ticker24h',
+        bid:bk.bid,ask:bk.ask,bookSourceAt,bookReceivedAt,bookAt,
         chg24:tk.chg,vol24:tk.vol,excess24,
         spreadPct,
         fr:pr?.fr??null,minsToFunding:pr?.minsToFunding??null,basis:pr?.basis??null,
@@ -828,9 +920,16 @@
     /* 隔夜/周末大幅跳空保护：美股永续最近一根收线开盘跳空 >1.5% 时暂停开仓，等结构企稳 */
     if(isSk&&closedLtf[lastIdx-1]?.c>0&&Math.abs(closedLtf[lastIdx].o-closedLtf[lastIdx-1].c)/closedLtf[lastIdx-1].c>0.015)return null;
 
-    /* 严格校验报价源时间戳与新鲜度：无新鲜 quoteAt 时绝不用旧 meta.px 覆盖更新的 liveBar.c，且二者任一追涨越界均拦截市价单 */
+    /* 三时钟严格隔离与新鲜度校验：分离 quoteSourceAt（交易所事件时间）、quoteReceivedAt（本地真实接收时间）与 planCreatedAt。
+       缺失上游源时间或超过 15s 新鲜度窗口时，严禁以组装时刻冒充 quoteAt，并强制禁用市价单（allowMarket=false） */
     const nowEval=Date.now();
-    const hasFreshQuote=!!(meta&&fin(meta.px)&&meta.px>0&&fin(meta.quoteAt)&&meta.quoteAt>0&&meta.quoteAt<=nowEval+5000&&nowEval-meta.quoteAt<=MAX_QUOTE_AGE_MS&&(!fin(liveBar?.t)||meta.quoteAt>=liveBar.t));
+    const effQuoteAt=fin(meta?.quoteSourceAt)?meta.quoteSourceAt:meta?.quoteAt;
+    const recvFresh=!fin(meta?.quoteReceivedAt)||(meta.quoteReceivedAt>0&&meta.quoteReceivedAt<=nowEval+5000&&nowEval-meta.quoteReceivedAt<=MAX_QUOTE_AGE_MS);
+    const hasFreshQuote=!!(
+      meta&&!meta.quoteSourceMissing&&fin(meta.px)&&meta.px>0&&
+      fin(effQuoteAt)&&effQuoteAt>0&&effQuoteAt<=nowEval+5000&&nowEval-effQuoteAt<=MAX_QUOTE_AGE_MS&&
+      recvFresh&&(!fin(liveBar?.t)||effQuoteAt>=liveBar.t)
+    );
     const klinePx=(liveBar&&fin(liveBar.c)&&liveBar.c>0)?liveBar.c:null;
     const livePx=hasFreshQuote?meta.px:(klinePx!=null?klinePx:(fin(meta?.px)&&meta.px>0?meta.px:null));
     if(!(livePx>0))return null;
@@ -892,7 +991,7 @@
       }catch(e){}
     }
     const skBlockedMkt=isSk&&(((meta.stockSessCode==='weekend'||meta.stockSessCode==='holiday')&&!isCryptoEq247)||usOpenWhip||meta.spreadPct>0.12);
-    const allowMarket=!skBlockedMkt&&meta.spreadPct<=0.15;
+    const allowMarket=hasFreshQuote&&!skBlockedMkt&&meta.spreadPct<=0.15;
 
     /* ATR 标准化防衰竭追涨杀跌闸门：以偏离 EMA20 的 ATR 倍数 + RSI + 12 根短窗斜率判定过热，彻底修复原先 bRet48<5.5 在日内主升日自锁全场的缺陷 */
     const ret12=lastIdx>=12?(livePx/closedLtf[lastIdx-12].c-1)*100:0;
@@ -1186,6 +1285,7 @@
     }
 
     if(!archetype)return null;
+    if(archetype.execMode==='market'&&!hasFreshQuote)return null;
 
     const entry=archetype.entry,sl=archetype.sl,execMode=archetype.execMode;
     const stopPct=Math.abs(entry-sl)/entry;
@@ -1358,12 +1458,19 @@
 
     const ltfStepMs=isSwing?3600000:900000;
     const signalAt=fin(lastB.endT)?lastB.endT+1:(fin(lastB.t)?lastB.t+ltfStepMs:nowEval);
+    const outQuoteSourceAt=hasFreshQuote?(fin(meta.quoteSourceAt)?meta.quoteSourceAt:effQuoteAt):null;
+    const outQuoteReceivedAt=fin(meta.quoteReceivedAt)?meta.quoteReceivedAt:(hasFreshQuote?effQuoteAt:null);
     return {
       sym:meta.sym,base:meta.base,name:meta.name,isStock:isSk,
       sectorKey:meta.sectorKey,sectorName:meta.sectorName,underlyingGroup:meta.underlyingGroup,
       tier,side,execMode,tag:archetype.tag,indepLeader,
       score,estExpR,wf:wfStats,
-      close:livePx,signalAt,quoteAt:hasFreshQuote?meta.quoteAt:null,planCreatedAt:nowEval,priceSource:hasFreshQuote?(meta.priceSource||'ticker'):'kline_close',
+      close:livePx,signalAt,
+      quoteSourceAt:outQuoteSourceAt,
+      quoteReceivedAt:outQuoteReceivedAt,
+      quoteAt:hasFreshQuote?effQuoteAt:null,
+      planCreatedAt:nowEval,
+      priceSource:hasFreshQuote?(meta.priceSource||'ticker'):'kline_close',
       vwap,atr,adx,cvd4Pct,spreadPct:meta.spreadPct,costPct:costFrac*100,
       entry,sl,stopPct,slReason:archetype.slReason,
       tp1,tp1Pct,tp1Src,netRR1,
@@ -1514,10 +1621,11 @@
   }
 
   function ledgerSummary(){
-    const finished=DECIDE.ledger.filter(t=>CLOSED_LEDGER_STATUSES.includes(t.status));
+    const {records:allRecs,archivedCnt}=allLedgerRecords();
+    const finished=allRecs.filter(t=>CLOSED_LEDGER_STATUSES.includes(t.status));
     const closed=finished.filter(isValidVerifiedClosedTrade);
     const legacyCnt=finished.length-closed.length;
-    const cancelled=DECIDE.ledger.filter(t=>t.status==='cancelled'&&t.replayVersion===1&&t.auditComplete===true&&!t.auditError);
+    const cancelled=allRecs.filter(t=>t.status==='cancelled'&&t.replayVersion===1&&t.auditComplete===true&&!t.auditError);
     const active=DECIDE.ledger.filter(t=>t.status==='open'||t.status==='pending');
     const wins=closed.filter(t=>t.realizedR>0);
     /* 按建仓时冻结的账户实际风险占比 ledgerRiskScale 折算 R 倍数，确保 1 账户 R === baseRiskUsd 恒成立 */
@@ -1533,7 +1641,7 @@
     const todayClosed=closed.filter(t=>(t.closedAt||t.openedAt)>=today0.getTime());
     const todayR=todayClosed.reduce((a,t)=>a+t.realizedR*ledgerRiskScale(t),0);
     return {
-      closedCnt:closed.length,verifiedCnt,legacyCnt,activeCnt:active.length,fillRate,
+      closedCnt:closed.length,verifiedCnt,legacyCnt,archivedCnt,activeCnt:active.length,fillRate,
       wr:closed.length?(wins.length/closed.length*100):null,
       totR,totUsd,pf,todayR,
       circuitTripped:todayR<=-DECIDE.dailyStopR
@@ -1543,13 +1651,21 @@
   function trackPlanInLedger(plan,isAutoShadow){
     if(!plan||!(plan.entry>0&&plan.sl>0))return false;
     const now=Date.now();
-    /* 市价单时效硬门禁：若计划报价已超过 30 秒，拒绝将过期扫描价伪造为当前时刻市价成交 */
+    /* 市价单三时钟二次硬门禁：入账前再次校验 quoteSourceAt / quoteReceivedAt / quoteAt / planCreatedAt，
+       严禁缺失上游时间戳、回退 kline_close 或超过 30 秒的陈旧报价伪造为当前时刻市价成交 */
     if(plan.execMode==='market'){
-      const quoteStale=fin(plan.quoteAt)&&now-plan.quoteAt>MAX_PLAN_TRACK_AGE_MS;
-      const planStale=fin(plan.planCreatedAt)&&now-plan.planCreatedAt>MAX_PLAN_TRACK_AGE_MS;
-      if(quoteStale||planStale){
+      const hasClockFields=('planCreatedAt' in plan)||('quoteSourceAt' in plan)||('quoteReceivedAt' in plan)||plan.priceSource==='kline_close';
+      const badSource=hasClockFields&&(
+        plan.priceSource==='kline_close'||
+        !(fin(plan.quoteAt)&&plan.quoteAt>0)||
+        ('quoteSourceAt' in plan&&!(fin(plan.quoteSourceAt)&&plan.quoteSourceAt>0))||
+        ('quoteReceivedAt' in plan&&!(fin(plan.quoteReceivedAt)&&plan.quoteReceivedAt>0))
+      );
+      const isBadClock=ts=>fin(ts)&&(ts>now+5000||now-ts>MAX_PLAN_TRACK_AGE_MS);
+      const anyStale=isBadClock(plan.quoteSourceAt)||isBadClock(plan.quoteReceivedAt)||isBadClock(plan.quoteAt)||isBadClock(plan.planCreatedAt);
+      if(badSource||anyStale){
         if(!isAutoShadow){
-          toast('该信号报价已超过 30 秒，正在重新扫描最新盘口后再确认入账');
+          toast('该信号实时报价已过期或缺少交易所源时间，正在重新扫描最新盘口后再确认入账');
           decideScan(true);
         }
         return false;
@@ -1580,7 +1696,10 @@
       effectiveAccountScale:sz.effectiveAccountScale,riskUsd:sz.effectiveRiskUsd,
       accountUsdAtOpen:sz.acct,capped:!!sz.capped,notional:sz.notional,
       signalAt:fin(plan.signalAt)?plan.signalAt:null,
+      quoteSourceAt:fin(plan.quoteSourceAt)?plan.quoteSourceAt:null,
+      quoteReceivedAt:fin(plan.quoteReceivedAt)?plan.quoteReceivedAt:null,
       quoteAt:fin(plan.quoteAt)?plan.quoteAt:null,
+      planCreatedAt:fin(plan.planCreatedAt)?plan.planCreatedAt:null,
       priceSource:plan.priceSource||'plan_ref',
       openedAt:now,filledAt:plan.execMode==='market'?now:null,
       status:plan.execMode==='market'?'open':'pending',
@@ -1763,7 +1882,7 @@
       `<summary class="dc-ledger-sum">`+
         `<span>📋 <b>影子信号账本 · 前向验证进度</b> <small class="mut">（本地OHLC模拟记录，非交易所成交）</small></span>`+
         `<span class="dc-ledger-kpis">`+
-          `<span>验证进度 <b>${Math.min(30,lgSum.verifiedCnt)}/30笔</b>${lgSum.legacyCnt?` · ${lgSum.legacyCnt}笔旧口径/未完成核验不计入统计`:''}</span>`+
+          `<span>验证进度 <b>${Math.min(30,lgSum.verifiedCnt)}/30笔</b>${lgSum.archivedCnt?` (含归档${lgSum.archivedCnt}笔)`:''}${lgSum.legacyCnt?` · ${lgSum.legacyCnt}笔旧口径/未完成核验不计入统计`:''}</span>`+
           `<span>进行中 <b>${lgSum.activeCnt}</b></span>`+
           (lgSum.fillRate!=null?`<span>挂单成交率 <b>${lgSum.fillRate.toFixed(0)}%</b></span>`:'')+
           `<span>胜率 <b>${wrTxt}</b></span>`+
@@ -1772,12 +1891,16 @@
           `<span>今日 <b class="${tdCls}">${lgSum.todayR>=0?'+':''}${lgSum.todayR.toFixed(2)}R</b> / 红线 -${DECIDE.dailyStopR}R</span>`+
         `</span>`+
       `</summary>`+
-      `<div style="margin-top:9px">`;
+      `<div style="margin-top:9px">`+
+      `<p class="mut" style="font-size:11px;margin:0 2px 6px">容量策略：活跃单 100% 无损保留；主表展示最近 ${MAX_TERMINAL_LEDGER} 笔完结单，超出自动转入本地归档库（上限 ${MAX_ARCHIVED_LEDGER} 笔，当前归档 ${lgSum.archivedCnt||0} 笔，汇总指标与净值曲线已含归档）。</p>`;
 
     if(!rows.length){
-      h+=`<p class="mut" style="padding:8px 2px">暂无影子记录。符合条件的信号会自动入账，也可手动加入盯盘。仅按完整、已收盘的5分钟K线顺序模拟；开仓所在K线的边界区间不结算，同根止盈止损按保守规则处理。</p>`;
+      h+=`<div class="row" style="justify-content:space-between;padding:6px 2px;gap:8px;align-items:center">`+
+        `<span class="mut">当前主表暂无活跃或近期记录。符合条件的信号会自动入账，仅按完整已收盘 5m K 线顺序核验。</span>`+
+        (lgSum.archivedCnt?`<button type="button" class="btn mini" id="dcExportLedger" title="导出完整账本与本地归档 JSON">📥 导出完整账本</button>`:'')+
+      `</div>`;
     }else{
-      const closedAsc=DECIDE.ledger.filter(isValidVerifiedClosedTrade).slice().sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt));
+      const closedAsc=allLedgerRecords().records.filter(isValidVerifiedClosedTrade).sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt));
       let eqSvg='';
       if(closedAsc.length>=1){
         const pts=[0];let acc=0;
@@ -1786,7 +1909,7 @@
         const W=220,H=34;
         const poly=pts.map((v,i)=>`${(i/(Math.max(1,pts.length-1))*W).toFixed(1)},${(H-4-((v-mn)/span)*(H-8)).toFixed(1)}`).join(' ');
         const y0=(H-4-((0-mn)/span)*(H-8)).toFixed(1);
-        eqSvg=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="background:#0d121c;border:1px solid var(--line);border-radius:6px;flex:none" title="已结实盘累计净R资金曲线">`+
+        eqSvg=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="background:#0d121c;border:1px solid var(--line);border-radius:6px;flex:none" title="已结实盘累计净R资金曲线（含归档库已核验记录）">`+
           `<line x1="0" y1="${y0}" x2="${W}" y2="${y0}" stroke="rgba(139,148,169,.28)" stroke-dasharray="3 3"/>`+
           `<polyline fill="none" stroke="${acc>=0?'var(--up)':'var(--down)'}" stroke-width="2" points="${poly}"/>`+
         `</svg>`;
@@ -1795,8 +1918,9 @@
         `<div class="row" style="gap:8px;align-items:center">${eqSvg}<span class="mut">达 TP1 按「平${Math.round(TP1_WEIGHT*100)}% + 余${Math.round(REM_WEIGHT*100)}%推保本」高胜率规则核算净 R</span></div>`+
         `<div class="row" style="gap:6px">`+
           `<button type="button" class="btn mini" id="dcAuditNow" ${DECIDE.auditing?'disabled':''}>↻ 立即核验K线盈亏</button>`+
+          `<button type="button" class="btn mini" id="dcExportLedger" title="导出活跃单 + 主表完结单 + 本地归档库完整 JSON">📥 导出完整账本</button>`+
           `<button type="button" class="btn mini" id="dcClearClosed">清理已结单</button>`+
-          `<button type="button" class="btn mini" id="dcResetAll" style="opacity:.85" title="清空历史旧版本遗留账本，按 v8 新规则重新累计战绩">🧹 重置账本</button>`+
+          `<button type="button" class="btn mini" id="dcResetAll" style="opacity:.85" title="清空主表与归档库旧账本，按当前规则重新累计战绩">🧹 重置账本</button>`+
         `</div>`+
       `</div>`+
       `<div class="tblwrap"><table class="tbl">`+
@@ -2010,7 +2134,7 @@
       `<div class="dc-rules-grid" style="margin-top:8px">`+
         `<div><b>1. 核对单笔风险预算</b><p>默认定损为账户本金的2%；半仓系数与杠杆上限只约束参考算仓，不能保证实际成交或亏损上限。</p></div>`+
         `<div><b>2. 同因子限制影子并发</b><p>自动影子记录同因子同方向仅保留1笔；手动记录与真实账户持仓须分别检查相关性。</p></div>`+
-        `<div><b>3. TP1分仓与余仓止损</b><p>模拟按TP1平72%、余28%调整止损核算。OHLC不能证明同根K线内成交顺序，也不等于交易所成交回报。</p></div>`+
+        `<div><b>3. TP1分仓与Bar级保守回放</b><p>历史滚动筛选（1h/15m OHLC）与影子账本复盘（5m OHLC）统一采用相同Bar级规则：同根先判SL；挂单成交当根仅可触发SL或TP1平72%推保本，BE/TP2须下一根完整闭线起生效。两者K线粒度不同，均不推断逐笔tick成交顺序。</p></div>`+
         `<div><b>4. 单日影子回撤提示</b><p>今日已结记录累计低于-2R时显示提示；本页不会向交易所发单、平仓或强制停止真实交易。</p></div>`+
       `</div>`+
     `</details>`;
@@ -2021,6 +2145,8 @@
     if(lgFold)lgFold.ontoggle=()=>{DECIDE.ledgerOpen=lgFold.open};
     const audBtn=$('#dcAuditNow');
     if(audBtn)audBtn.onclick=()=>auditLedgerTrades(true);
+    const expBtn=$('#dcExportLedger');
+    if(expBtn)expBtn.onclick=()=>exportFullLedgerJson();
     const clrBtn=$('#dcClearClosed');
     if(clrBtn)clrBtn.onclick=()=>{
       DECIDE.ledger=DECIDE.ledger.filter(t=>t.status==='open'||t.status==='pending');
@@ -2029,7 +2155,8 @@
     const rstBtn=$('#dcResetAll');
     if(rstBtn)rstBtn.onclick=()=>{
       DECIDE.ledger=[];
-      saveLedger();decideRender();toast('已重置旧账本，后续信号将按 v8 高胜率规则入账');
+      try{localStorage.setItem(LEDGER_ARCHIVE_KEY,'[]')}catch(e){}
+      saveLedger();decideRender();toast('已重置旧账本与本地归档，后续信号将按最新规则入账');
     };
     host.querySelectorAll('[data-lg-quar]').forEach(b=>b.onclick=()=>{
       const hit=DECIDE.ledger.find(t=>t.id===b.dataset.lgQuar);
@@ -2109,4 +2236,5 @@
   root.DECIDE=DECIDE;
   root.decideInit=decideInit;
   root.decideScan=decideScan;
+  root.exportFullLedgerJson=exportFullLedgerJson;
 })(typeof globalThis!=='undefined'?globalThis:window);

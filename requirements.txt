@@ -1,0 +1,4 @@
+# OI Radar offline validation & multi-venue collector dependencies (Python 3.10+)
+# Pinned versions for deterministic CI and offline statistical verification
+numpy==2.1.3
+ccxt==4.4.35

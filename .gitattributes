@@ -1,3 +1,18 @@
-index.html text eol=lf
+* text=auto eol=lf
+*.html text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.txt text eol=lf
+*.webmanifest text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+*.sh text eol=lf
+*.svg text eol=lf
 *.png binary
+*.ico binary
 *.zip binary

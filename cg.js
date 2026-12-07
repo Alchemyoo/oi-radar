@@ -277,14 +277,63 @@ function cgKlinesReady(){
   return CG.kline.key===((r.bs||r.s)+'|'+CG.tf)&&!!CG.kline.rows;
 }
 
-/* 读取当前币种关键价位：优先 Coinglass 快照，缺失/为空时自动回退浏览器实时盘口墙 + HL 巨鲸簇 + 期权 GEX 墙（覆盖全币种） */
+const CG_SNAP_LEVELS_TTL_MS=2*3600*1000;
+const CG_LIVE_LEVELS_TTL_MS=120000;
+
+function cgValidSourceTs(v,now){
+  return typeof v==='number'&&Number.isFinite(v)&&v>0&&v<=now+60000?v:null;
+}
+function cgRowMeta(x){
+  return (Array.isArray(x)&&x[7]&&typeof x[7]==='object')?x[7]:null;
+}
+function cgRowMetricUnit(x){
+  const m=cgRowMeta(x);
+  if(m&&m.metricUnit)return m.metricUnit;
+  const tp=Array.isArray(x)?x[0]:'';
+  if(tp==='gex_call_wall'||tp==='gex_put_wall'||tp==='gex_hvl')return 'model_level';
+  return (Array.isArray(x)&&typeof x[5]==='number'&&Number.isFinite(x[5])&&x[5]>0)?'usd_notional':'model_level';
+}
+function cgLevelSetAsOf(d,fallbackSnapT,now){
+  if(!d||typeof d!=='object')return null;
+  const candidates=[];
+  const explicitTs=cgValidSourceTs(d.sourceAsOf,now)??cgValidSourceTs(d.t,now);
+  if(explicitTs!=null)candidates.push(explicitTs);
+  else if(d.sourceAsOf==null&&d.t==null){
+    const fb=cgValidSourceTs(fallbackSnapT,now);
+    if(fb!=null)candidates.push(fb);
+  }
+  if(Array.isArray(d.rows)){
+    for(const r of d.rows){
+      const rt=cgValidSourceTs(cgRowMeta(r)?.sourceAsOf,now);
+      if(rt!=null)candidates.push(rt);
+    }
+  }
+  return candidates.length?Math.min.apply(null,candidates):null;
+}
+
+/* 读取当前币种有效关键价位：按真实有效源时间戳选最新值（实时重算新结果优先于旧快照，超过 2h 的旧快照显式隔离不冒充当前盘口） */
 function cgLevelsOf(sym){
-  const k=String(sym||'').toUpperCase();
-  const snap=(CG.levels||{})[k];
-  if(snap&&Array.isArray(snap.rows)&&snap.rows.length)return snap;
-  const live=(CG.liveLevels||{})[k];
-  if(live&&Array.isArray(live.rows)&&live.rows.length&&(Date.now()-(live.t||0)<120000))return live;
+  const k=String(sym||'').toUpperCase(),now=Date.now();
+  const snap=(CG.levels||{})[k]||null;
+  const live=(CG.liveLevels||{})[k]||null;
+  const hasSnapRows=!!(snap&&Array.isArray(snap.rows)&&snap.rows.length);
+  const hasLiveRows=!!(live&&Array.isArray(live.rows)&&live.rows.length);
+  const snapAsOf=hasSnapRows?cgLevelSetAsOf(snap,CG.snapT,now):null;
+  const snapFresh=hasSnapRows&&snapAsOf!=null&&(now-snapAsOf<=CG_SNAP_LEVELS_TTL_MS);
+  const liveAsOf=hasLiveRows?cgLevelSetAsOf(live,null,now):null;
+  const liveFresh=hasLiveRows&&liveAsOf!=null&&(now-liveAsOf<=CG_LIVE_LEVELS_TTL_MS);
+  if(liveFresh&&snapFresh)return liveAsOf>=snapAsOf?live:snap;
+  if(liveFresh)return live;
+  if(snapFresh)return snap;
   return null;
+}
+function cgStaleSnapInfo(sym){
+  const k=String(sym||'').toUpperCase(),now=Date.now();
+  const snap=(CG.levels||{})[k]||null;
+  if(!snap||!Array.isArray(snap.rows)||!snap.rows.length)return null;
+  const asOf=cgLevelSetAsOf(snap,CG.snapT,now);
+  if(asOf!=null&&now-asOf<=CG_SNAP_LEVELS_TTL_MS)return null;
+  return {asOf,ageMin:asOf!=null?Math.max(0,Math.round((now-asOf)/60000)):null};
 }
 
 function cgClusterBookWalls(levelsRaw,mid,isAsk,bandPct,minDistPct,minSepPct,topN){
@@ -328,9 +377,9 @@ function cgRefreshPanelDom(){
 
 function cgEnsureLiveLevels(sym,force){
   const k=String(sym||'').toUpperCase();
-  if(!k||typeof document==='undefined')return Promise.resolve(null);
+  if(!k)return Promise.resolve(null);
   if(!force&&cgLevelsOf(k))return Promise.resolve(cgLevelsOf(k));
-  if(CG.lvLoading[k])return CG.lvLoading[k];
+  if(!force&&CG.lvLoading[k])return CG.lvLoading[k];
   const isMajor=/^(BTC|ETH|SOL|BNB|XRP|DOGE)$/.test(k);
   const spotLim=isMajor?5000:1000;
   const cands=[k+'USDT'].concat(/^1000/.test(k)?[]:['1000'+k+'USDT']);
@@ -339,11 +388,14 @@ function cgEnsureLiveLevels(sym,force){
     for(const cs of cands){
       try{
         const d=await cgGet(baseUrl+'?symbol='+cs+'&limit='+lim,10000);
+        const recvAt=Date.now();
         if(d&&Array.isArray(d.bids)&&d.bids.length&&Array.isArray(d.asks)&&d.asks.length){
+          const rawTs=+(d.T||d.E);
+          const sourceAsOf=cgValidSourceTs(rawTs,recvAt)??recvAt;
           const scale=(/^1000/.test(cs)&&!/^1000/.test(k))?1000:1;
           const bids=scale===1?d.bids:d.bids.map(x=>[+x[0]/scale,+x[1]*scale]);
           const asks=scale===1?d.asks:d.asks.map(x=>[+x[0]/scale,+x[1]*scale]);
-          return {bids,asks,mid:(+bids[0][0]+ +asks[0][0])/2};
+          return {bids,asks,mid:(+bids[0][0]+ +asks[0][0])/2,sourceAsOf};
         }
       }catch(e){}
     }
@@ -357,74 +409,148 @@ function cgEnsureLiveLevels(sym,force){
       typeof whaleEnsureQuiet==='function'?whaleEnsureQuiet().catch(()=>null):Promise.resolve(null),
       (typeof GexState!=='undefined'&&typeof GexState.loadQuiet==='function')?GexState.loadQuiet(false).catch(()=>null):Promise.resolve(null)
     ]);
+    const now=Date.now();
     const refPx=spBook?.mid||fuBook?.mid||cgPxOf();
     const rows=[];
+    const sources={
+      binance_spot_depth:{status:spBook?'ok':'missing',sourceAsOf:spBook?.sourceAsOf||null},
+      binance_futures_depth:{status:fuBook?'ok':'missing',sourceAsOf:fuBook?.sourceAsOf||null},
+      hyperliquid_whale_liq:{status:'missing',sourceAsOf:null},
+      gex_options:{status:'missing',sourceAsOf:null}
+    };
     if(spBook&&refPx>0){
+      const spMeta={source:'binance_spot_depth',sourceAsOf:spBook.sourceAsOf,metricUnit:'usd_notional',gammaUsd1Pct:null};
       for(const [px,usd] of cgClusterBookWalls(spBook.asks,spBook.mid,true,0.0035,0.0025,0.004,2))
-        rows.push(['spot_sell_wall','spot','Binance 现货',px,+(px/refPx-1)*100,usd,'现货盘口大额卖墙']);
+        rows.push(['spot_sell_wall','spot','Binance 现货',px,+(px/refPx-1)*100,usd,'现货盘口大额卖墙',{...spMeta}]);
       for(const [px,usd] of cgClusterBookWalls(spBook.bids,spBook.mid,false,0.0035,0.0025,0.004,2))
-        rows.push(['spot_buy_wall','spot','Binance 现货',px,+(px/refPx-1)*100,usd,'现货盘口大额买墙']);
+        rows.push(['spot_buy_wall','spot','Binance 现货',px,+(px/refPx-1)*100,usd,'现货盘口大额买墙',{...spMeta}]);
     }
     if(fuBook&&refPx>0){
+      const fuMeta={source:'binance_futures_depth',sourceAsOf:fuBook.sourceAsOf,metricUnit:'usd_notional',gammaUsd1Pct:null};
       for(const [px,usd] of cgClusterBookWalls(fuBook.asks,fuBook.mid,true,0.0012,0.0008,0.0018,2))
-        rows.push(['futures_sell_wall','futures','Binance 永续',px,+(px/refPx-1)*100,usd,'永续近端卖单墙']);
+        rows.push(['futures_sell_wall','futures','Binance 永续',px,+(px/refPx-1)*100,usd,'永续近端卖单墙',{...fuMeta}]);
       for(const [px,usd] of cgClusterBookWalls(fuBook.bids,fuBook.mid,false,0.0012,0.0008,0.0018,2))
-        rows.push(['futures_buy_wall','futures','Binance 永续',px,+(px/refPx-1)*100,usd,'永续近端买单墙']);
+        rows.push(['futures_buy_wall','futures','Binance 永续',px,+(px/refPx-1)*100,usd,'永续近端买单墙',{...fuMeta}]);
     }
     if(typeof WHALE!=='undefined'&&WHALE.data&&Array.isArray(WHALE.data.coins)&&refPx>0){
-      const wc=WHALE.data.coins.find(x=>String(x.coin||'').toUpperCase().replace(/-USD$/,'')===k);
-      if(wc&&Array.isArray(wc.holders)){
-        for(const [sc,ltp,lbl] of [['S','liquidation_short','HL 巨鲸空单强平簇'],['L','liquidation_long','HL 巨鲸多单强平簇']]){
-          const sub=wc.holders.filter(h=>h.s===sc&&h.lq>0&&h.v>0&&Math.abs(h.lq-refPx)/refPx<=0.12&&(sc==='S'?h.lq>refPx:h.lq<refPx));
-          if(sub.length){
-            const step=refPx*0.006,bm=new Map();
-            for(const h of sub){const bi=Math.round(h.lq/step),b=bm.get(bi)||[0,0];b[0]+=h.v;b[1]+=h.lq*h.v;bm.set(bi,b)}
-            const best=[...bm.values()].sort((a,b)=>b[0]-a[0])[0];
-            const lpx=best[1]/best[0];
-            rows.push([ltp,'futures','Hyperliquid',lpx,+(lpx/refPx-1)*100,Math.round(best[0]),lbl]);
+      const whTs=cgValidSourceTs(+(WHALE.data.updatedAt||WHALE.data.generatedAt),now);
+      if(whTs!=null&&(now-whTs<=CG_SNAP_LEVELS_TTL_MS)){
+        const wc=WHALE.data.coins.find(x=>String(x.coin||'').toUpperCase().replace(/-USD$/,'')===k);
+        if(wc&&Array.isArray(wc.holders)){
+          let whEmitted=false;
+          for(const [sc,ltp,lbl] of [['S','liquidation_short','HL 巨鲸空单强平簇'],['L','liquidation_long','HL 巨鲸多单强平簇']]){
+            const sub=wc.holders.filter(h=>h.s===sc&&h.lq>0&&h.v>0&&Math.abs(h.lq-refPx)/refPx<=0.12&&(sc==='S'?h.lq>refPx:h.lq<refPx));
+            if(sub.length){
+              const step=refPx*0.006,bm=new Map();
+              for(const h of sub){const bi=Math.round(h.lq/step),b=bm.get(bi)||[0,0];b[0]+=h.v;b[1]+=h.lq*h.v;bm.set(bi,b)}
+              const best=[...bm.values()].sort((a,b)=>b[0]-a[0])[0];
+              const lpx=best[1]/best[0];
+              rows.push([ltp,'futures','Hyperliquid',lpx,+(lpx/refPx-1)*100,Math.round(best[0]),lbl,{source:'hyperliquid_whale_liq',sourceAsOf:whTs,metricUnit:'usd_notional',gammaUsd1Pct:null}]);
+              whEmitted=true;
+            }
           }
+          sources.hyperliquid_whale_liq={status:whEmitted?'ok':'no_near_cluster',sourceAsOf:whTs};
+        }else{
+          sources.hyperliquid_whale_liq={status:'symbol_absent',sourceAsOf:whTs};
         }
+      }else{
+        const rawWhTs=+(WHALE.data.updatedAt||WHALE.data.generatedAt);
+        sources.hyperliquid_whale_liq={status:'stale_archived',sourceAsOf:Number.isFinite(rawWhTs)&&rawWhTs>0?rawWhTs:null};
       }
     }
+    /* 严格通过 GexState.freshOf 门禁读取期权关键位，严禁回退过期 GexState.raw.map，且绝不将 Gamma 暴露伪造为订单金额 */
     if(typeof GexState!=='undefined'&&refPx>0){
-      const gx=(typeof GexState.freshOf==='function'&&GexState.freshOf(k+'USDT'))||GexState.raw?.map?.get?.(k+'USDT')||null;
+      const gx=(typeof GexState.freshOf==='function')?GexState.freshOf(k+'USDT',CG_SNAP_LEVELS_TTL_MS,now):null;
       if(gx){
-        const estUsd=Math.max(500000,Math.round(Math.abs(gx.netGex||1)*1e6));
-        [['cw','期权 CallWall 压力墙'],['pw','期权 PutWall 支撑墙'],['hvl','期权 HVL 零Gamma线']].forEach(([gk,lbl])=>{
+        const gxTs=cgValidSourceTs(+gx.updatedAt,now)??now;
+        const hasGamma=typeof gx.netGex==='number'&&Number.isFinite(gx.netGex);
+        const gammaUsd=hasGamma?Math.round(gx.netGex*1e6):null;
+        let gxEmitted=false;
+        [
+          ['cw','gex_call_wall','期权 CallWall 压力墙',true],
+          ['pw','gex_put_wall','期权 PutWall 支撑墙',true],
+          ['hvl','gex_hvl','期权 HVL 零Gamma线',false]
+        ].forEach(([gk,gtp,lbl,useG])=>{
           const p=+gx[gk];
-          if(p>0&&Math.abs(p-refPx)/refPx<=0.15)rows.push(['option_max_pain','options','Deribit 期权',p,+(p/refPx-1)*100,estUsd,lbl]);
+          if(p>0&&Math.abs(p-refPx)/refPx<=0.15){
+            const gv=useG?gammaUsd:null;
+            rows.push([gtp,'options','Deribit 期权',p,+(p/refPx-1)*100,null,lbl,{
+              source:'gex_options',sourceAsOf:gxTs,
+              metricUnit:gv!=null?'usd_gamma_1pct':'model_level',
+              gammaUsd1Pct:gv
+            }]);
+            gxEmitted=true;
+          }
         });
+        sources.gex_options={status:gxEmitted?'ok':'out_of_band',sourceAsOf:gxTs};
+      }else{
+        const rawGx=GexState.raw?.map?.get?.(k+'USDT')||null;
+        const rawGt=+(rawGx&&rawGx.updatedAt);
+        sources.gex_options={status:rawGx?'stale_archived':'missing',sourceAsOf:Number.isFinite(rawGt)&&rawGt>0?rawGt:null};
       }
     }
-    const built={t:Date.now(),px:refPx,st:'live-multi',rows,empty:!rows.length};
+    const rowTsList=rows.map(r=>cgValidSourceTs(cgRowMeta(r)?.sourceAsOf,now)).filter(v=>v!=null);
+    const effAsOf=rowTsList.length?Math.min.apply(null,rowTsList):now;
+    const built={t:now,sourceAsOf:effAsOf,px:refPx,st:'live-multi',sources,rows,empty:!rows.length};
     CG.liveLevels[k]=built;
     return built;
-  }).catch(()=>({t:Date.now(),rows:[],empty:true})).finally(()=>{
+  }).catch(()=>({t:Date.now(),sourceAsOf:Date.now(),rows:[],empty:true})).finally(()=>{
     delete CG.lvLoading[k];
-    const curR=cgCur();
-    if((CG.sym||curR&&cgKey(curR))===k)cgRefreshPanelDom();
+    if(typeof document!=='undefined'){
+      const curR=cgCur();
+      if((CG.sym||curR&&cgKey(curR))===k)cgRefreshPanelDom();
+    }
   });
   CG.lvLoading[k]=job;
   return job;
 }
 
+function cgFormatSourceDisclosure(d){
+  const srcs=d&&d.sources;
+  if(!srcs||typeof srcs!=='object')return '';
+  const now=Date.now();
+  const labels=[
+    ['coinglass_key_levels','Coinglass'],
+    ['binance_spot_depth','现货盘口'],
+    ['binance_futures_depth','永续盘口'],
+    ['hyperliquid_whale_liq','HL巨鲸'],
+    ['gex_options','期权GEX']
+  ];
+  const parts=[];
+  for(const [k,name] of labels){
+    const s=srcs[k];if(!s)continue;
+    const age=cgValidSourceTs(s.sourceAsOf,now)!=null?Math.max(0,Math.round((now-s.sourceAsOf)/60000))+'m前':(s.sourceAsOf?Math.round((now-s.sourceAsOf)/3600000)+'h前':'无');
+    if(s.status==='ok')parts.push(name+'(有效·'+age+')');
+    else if(s.status==='stale_archived')parts.push(name+'(超2h归档停用·'+age+')');
+    else if(s.status==='no_near_cluster'||s.status==='out_of_band')parts.push(name+'(±12%无近端簇)');
+    else if(s.status==='symbol_absent'||s.status==='missing')parts.push(name+'(缺失)');
+  }
+  return parts.length?'逐源状态：'+parts.join(' · '):'';
+}
+
 /* 关键价位：上阻 / 现价锚点 / 下撑，带强度条与本地预警铃 */
 function cgLevelsPanel(r){
-  const sym=cgKey(r);
+  const sym=cgKey(r),now=Date.now();
   const d=cgLevelsOf(sym);
+  const staleSnap=cgStaleSnapInfo(sym);
   if(!d||!d.rows||!d.rows.length){
-    const tried=CG.liveLevels[sym]&&CG.liveLevels[sym].empty&&(Date.now()-(CG.liveLevels[sym].t||0)<60000);
+    const tried=CG.liveLevels[sym]&&CG.liveLevels[sym].empty&&(now-(CG.liveLevels[sym].t||0)<60000);
     if(!tried&&typeof document!=='undefined'&&!CG.lvLoading[sym])setTimeout(()=>cgEnsureLiveLevels(sym,false),0);
+    const staleHint=staleSnap?'<span class="warn">（原快照关键位已滞后 '+(staleSnap.ageMin!=null?staleSnap.ageMin+' 分钟':'超时')+'，已隔离停用）</span>':'';
     if(CG.lvLoading[sym]||!tried)
-      return '<p class="muted hint" style="margin:8px 2px"><span class="spin"></span> 正在聚合 '+cgEsc(sym)+' 实时盘口大单墙、巨鲸强平簇与期权关键位…</p>';
-    return '<p class="muted hint" style="margin:8px 2px">该币暂无盘口与衍生品关键价位数据 · <button type="button" class="btn mini" id="cgLvRefresh">重试</button></p>';
+      return '<p class="muted hint" style="margin:8px 2px"><span class="spin"></span> 正在聚合 '+cgEsc(sym)+' 实时盘口大单墙、巨鲸强平簇与期权关键位…'+staleHint+'</p>';
+    return '<p class="muted hint" style="margin:8px 2px">该币暂无有效关键价位数据'+staleHint+' · <button type="button" class="btn mini" id="cgLvRefresh">重试</button></p>';
   }
-  const rows=d.rows.slice().sort((a,b)=>(b[3]||0)-(a[3]||0));
-  const amts=rows.map(x=>Math.abs(x[5]||0)).filter(v=>v>0);
-  const maxAmt=amts.length?Math.max.apply(null,amts):1;
+  const rows=d.rows.filter(x=>{
+    const rt=cgRowMeta(x)?.sourceAsOf;
+    return rt==null||(cgValidSourceTs(rt,now)!=null&&now-rt<=CG_SNAP_LEVELS_TTL_MS);
+  }).sort((a,b)=>(b[3]||0)-(a[3]||0));
+  const notionalAmts=rows.filter(x=>cgRowMetricUnit(x)==='usd_notional'&&typeof x[5]==='number'&&isFinite(x[5])&&x[5]>0).map(x=>Math.abs(x[5]));
+  const maxAmt=notionalAmts.length?Math.max.apply(null,notionalAmts):0;
   const livePx=cgLivePxOf(sym);
   const px=cgPxOf();
-  const cur=livePx!=null?livePx:(d.px&&(d.t||0)>(CG.snapT||0)?d.px:(px!=null?px:(d.px||(rows.find(x=>x[0]==='current_price')||[])[3]||r.px)));
+  const dAsOf=cgLevelSetAsOf(d,CG.snapT,now)||0;
+  const cur=livePx!=null?livePx:(d.px&&dAsOf>(CG.snapT||0)?d.px:(px!=null?px:(d.px||(rows.find(x=>x[0]==='current_price')||[])[3]||r.px)));
   const up=[],dn=[];
   rows.forEach(x=>{
     if(x[0]==='current_price')return;
@@ -451,13 +577,21 @@ function cgLevelsPanel(r){
   }
   const rowHtml=x=>{
     const k=CG_LV_KIND[x[0]]||{c:'muted',tag:x[1]==='spot'?'现货':(x[1]==='futures'?'合约':'')};
-    const pct=Math.max(3,Math.round(Math.abs(x[5]||0)/maxAmt*100));
+    const mUnit=cgRowMetricUnit(x),meta=cgRowMeta(x);
+    const isNotional=mUnit==='usd_notional'&&typeof x[5]==='number'&&isFinite(x[5])&&x[5]>0;
+    const pct=(isNotional&&maxAmt>0)?Math.max(3,Math.round(Math.abs(x[5])/maxAmt*100)):0;
+    let metricTxt='';
+    if(isNotional)metricTxt=cgAmt(x[5]);
+    else if(mUnit==='usd_gamma_1pct'&&meta&&typeof meta.gammaUsd1Pct==='number'&&isFinite(meta.gammaUsd1Pct))
+      metricTxt='净Gamma '+cgSigned(meta.gammaUsd1Pct)+'/1%波动';
+    else metricTxt='模型点位 · 无挂单金额';
+    const rAge=meta&&cgValidSourceTs(meta.sourceAsOf,now)!=null?Math.max(0,Math.round((now-meta.sourceAsOf)/60000))+'m前':'';
     const dist=distFromCur(x[3]);
     const on=cgHasAlert(sym,x[3]);
     return '<div class="cg-lvrow '+k.c+'" data-price="'+x[3]+'">'+
-      '<i class="cg-lvi" style="width:'+pct+'%"></i>'+
+      (pct>0?'<i class="cg-lvi" style="width:'+pct+'%"></i>':'')+
       '<div class="cg-lvb"><b>'+cgEsc(x[6]||'')+'</b>'+(k.tag?'<em>'+cgEsc(k.tag)+'</em>':'')+
-        '<span>'+cgEsc([x[2],cgAmt(x[5])].filter(Boolean).join(' · '))+'</span></div>'+
+        '<span>'+cgEsc([x[2],metricTxt,rAge].filter(Boolean).join(' · '))+'</span></div>'+
       '<div class="cg-lvr"><b class="'+k.c+'" data-copy="'+x[3]+'" title="点击复制裸数值">'+cgPx(x[3])+'</b>'+
         '<span class="'+(dist>=0?'down':'up')+'">'+(dist!=null?cgPct(dist,2):'')+'</span></div>'+
       '<button class="cg-bell'+(on?' on':'')+'" data-bell="'+x[3]+'" title="'+(on?'已设预警':'设置价格预警')+'">'+(on?'◉':'○')+'</button>'+
@@ -471,8 +605,9 @@ function cgLevelsPanel(r){
   if(dnList.length)h+='<div class="cg-lvsec">'+cap('up','下方支撑',dnList.length,dn.length)+dnList.map(rowHtml).join('')+'</div>';
   h+='</div>';
   if(total>4)h+='<button class="btn mini cg-more" id="cgLvMore">'+(CG.lvOpen?'收起（仅看最近 4 档）':'展开全部 '+total+' 档')+'</button>';
-  const srcTxt=d.st==='live-multi'||d.st==='public-depth-whale-gex'?'公开多源聚合（Binance 盘口墙 + HL 巨鲸强平簇 + Deribit 期权墙 · Coinglass 加密接口降级兜底）':'Coinglass 关键位快照';
-  h+='<p class="muted hint" style="margin:6px 2px 0">数据源：'+srcTxt+' <button type="button" class="btn mini" id="cgLvRefresh" style="padding:1px 6px;font-size:10.5px;margin-left:4px">↻ 实时重算</button><br>距离%按当前现价实时派生；铃档=本地预警；价位可点击复制裸数值。</p>';
+  const srcTxt=d.st==='live-multi'||d.st==='public-depth-whale-gex'?'公开多源聚合（盘口名义挂单额与期权 Gamma 分轴呈现）':'Coinglass 关键位快照';
+  const disc=cgFormatSourceDisclosure(d);
+  h+='<p class="muted hint" style="margin:6px 2px 0">数据源：'+srcTxt+' <button type="button" class="btn mini" id="cgLvRefresh" style="padding:1px 6px;font-size:10.5px;margin-left:4px">↻ 实时重算</button>'+(disc?'<br>'+cgEsc(disc):'')+'<br>距离%按当前现价实时派生；强度条仅对齐盘口/强平美元名义额；铃档=本地预警。</p>';
   return h;
 }
 
@@ -602,7 +737,10 @@ const CG_LV_KIND={
   futures_buy_wall:{c:'up',tag:'合约'},
   liquidation_short:{c:'down',tag:'清算'},
   liquidation_long:{c:'up',tag:'清算'},
-  option_max_pain:{c:'lv-opt',tag:'期权'},
+  gex_call_wall:{c:'lv-opt',tag:'Call墙'},
+  gex_put_wall:{c:'lv-opt',tag:'Put墙'},
+  gex_hvl:{c:'lv-opt',tag:'零Gamma'},
+  option_max_pain:{c:'lv-opt',tag:'最大痛点'},
   current_price:{c:'lv-cur',tag:''},
 };
 
@@ -659,8 +797,9 @@ function cgChartDraw(){
   if(typeof TacChart!=='undefined'){
     const st0=CG.kline||{},rows0=st0.rows||[],last0=rows0.length?rows0[rows0.length-1].c:0;
     const lvObj=cgLevelsOf(CG.sym);
+    const isOptLv=tp=>tp==='option_max_pain'||tp==='gex_call_wall'||tp==='gex_put_wall'||tp==='gex_hvl';
     const levels=CG.layers.lv?((lvObj&&lvObj.rows)||[]).filter(x=>x[3]!=null&&x[0]!=='current_price')
-      .map(x=>({price:+x[3],title:cgPx(+x[3]),color:x[0]==='option_max_pain'?'#a78bfa':(+x[3]>=last0?'#f6465d':'#2ebd85')})):[];
+      .map(x=>({price:+x[3],title:cgPx(+x[3]),color:isOptLv(x[0])?'#a78bfa':(+x[3]>=last0?'#f6465d':'#2ebd85')})):[];
     if(TacChart.renderCg({rows:rows0,ma:!!CG.layers.ma,levels,key:st0.key||'',fmtPx:cgPx},cgChartDraw)){
       if(msg)msg.style.display='none';
       const shown=levels.filter(l=>last0&&Math.abs(l.price-last0)/last0<=0.12).length;
@@ -736,7 +875,7 @@ function cgChartDraw(){
   /* 关键价位线 */
   lvShow.forEach(x=>{
     const p=x[3],yy=y(p),isUp=p>=last;
-    const col=x[0]==='option_max_pain'?'#a78bfa':(isUp?'#f6465d':'#2ebd85');
+    const col=(x[0]==='option_max_pain'||x[0]==='gex_call_wall'||x[0]==='gex_put_wall'||x[0]==='gex_hvl')?'#a78bfa':(isUp?'#f6465d':'#2ebd85');
     g.save();g.setLineDash([4,3]);g.strokeStyle=col;g.globalAlpha=.85;g.lineWidth=1;
     g.beginPath();g.moveTo(padL,yy);g.lineTo(padL+plotW,yy);g.stroke();g.restore();
     if(canLabel(yy)){g.fillStyle=col;g.textAlign='left';g.fillText(cgPx(p),padL+plotW+6,yy);usedY.push(yy)}

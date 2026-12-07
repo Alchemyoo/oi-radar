@@ -48,6 +48,8 @@ jobs:
           if git diff --cached --quiet; then
             echo 'Cache unchanged; no commit needed.'
           else
+            python3 tools/build_deploy_zip.py
+            git add oi-radar-live.json oi-radar-deploy.zip
             git commit -m "chore: refresh OI radar cache"
             git push
           fi

@@ -95,6 +95,16 @@
     return d.coins.find(c=>c.sym===raw||c.base===base)||null;
   }
 
+  function moiFreshness(d,nowMs){
+    const now=fin(nowMs)?nowMs:Date.now();
+    const rawTs=Number(d?.sourceAsOf||d?.generatedAt);
+    const ageMs=(fin(rawTs)&&rawTs>0)?(now-rawTs):Infinity;
+    const stale=!(ageMs>=-60000&&ageMs<=MOI_SOURCE_MAX_AGE_MS);
+    const ageMin=Number.isFinite(ageMs)?Math.max(0,Math.round(ageMs/60000)):null;
+    const ageText=ageMin==null?'时间未知':(ageMin>=120?(ageMin/60).toFixed(1)+'h 前':ageMin+'m 前');
+    return {sourceAsOf:fin(rawTs)&&rawTs>0?rawTs:null,ageMs,stale,ageMin,ageText};
+  }
+
   function stackedBarHtml(venues){
     const segs=[];
     for(const k of VENUE_ORDER){
@@ -127,9 +137,7 @@
       ensureMultiOi(false).then(d=>{const curS=resolveStateS();if(d&&(!curS?.dt||curS.dt.sym===sym))renderDetailMultiOi(sym)});
       return;
     }
-    const genAt=Number(ST.moi.generatedAt),ageMs=genAt>0?Date.now()-genAt:Infinity;
-    const stale=!(ageMs>=-60000&&ageMs<=MOI_SOURCE_MAX_AGE_MS);
-    const ageMin=Number.isFinite(ageMs)?Math.max(0,Math.round(ageMs/60000)):null;
+    const {stale,ageText}=moiFreshness(ST.moi);
     const row=coinOfMultiOi(sym,ST.moi);
     if(!row){box.style.display='none';return}
     box.style.display='';
@@ -141,12 +149,13 @@
         return '';
       }
       const frTxt=v.fr8h!=null?` · 8h费率 ${(v.fr8h*100).toFixed(4)}%${v.intervalHours&&v.intervalHours!==8?`[${v.intervalHours}h折算]`:''}`:'';
-      return `<span class="v4-vpill"><i style="background:${m.col}"></i><b>${m.short}</b> ${fmtUsd(v.oi)} <em>(${v.share.toFixed(0)}%${frTxt})</em></span>`;
+      const vAge=fin(v.asOf)&&v.asOf>0?` title="${m.name} 采样时间: ${new Date(v.asOf).toISOString().slice(0,16).replace('T',' ')} UTC"`:'';
+      return `<span class="v4-vpill"${vAge}><i style="background:${m.col}"></i><b>${m.short}</b> ${fmtUsd(v.oi)} <em>(${v.share.toFixed(0)}%${frTxt})</em></span>`;
     }).filter(Boolean).join('');
     box.innerHTML=
       `<div class="row" style="justify-content:space-between;gap:6px;margin-bottom:4px">`+
-        `<span style="font-size:11.5px">🌐 <b>${esc(row.base)} 已达 ${row.venueCount} 所聚合永续 OI：${fmtUsd(row.totalOiUsd)}</b> <span class="mut">（币安占 ${row.binanceSharePct.toFixed(1)}% · ${ageMin!=null?`快照 ${ageMin}m 前`:'时间未知'}${stale?' · ⚠️已超2h时效':''}）</span></span>`+
-        `<span class="mut" style="font-size:11px">${row.frSpreadBps!=null?`跨所 8h 等效费率极差 <b class="${row.frSpreadBps>=5?'up':''}">${row.frSpreadBps.toFixed(2)} bps</b>`:''}</span>`+
+        `<span style="font-size:11.5px">🌐 <b>${esc(row.base)} ${stale?'历史归档多所 OI':'已达 '+row.venueCount+' 所聚合永续 OI'}：${fmtUsd(row.totalOiUsd)}</b> <span class="mut">（币安占 ${row.binanceSharePct.toFixed(1)}% · 快照 ${ageText}${stale?' · ⚠️已超2h实时有效窗，仅作归档参考':''}）</span></span>`+
+        `<span class="mut" style="font-size:11px">${row.frSpreadBps!=null?`跨所 8h 等效费率极差 <b class="${!stale&&row.frSpreadBps>=5?'up':''}">${row.frSpreadBps.toFixed(2)} bps</b>${stale?' <small>[归档]</small>':''}`:''}</span>`+
       `</div>`+
       stackedBarHtml(row.venues)+
       `<div class="v4-vpills">${pills}</div>`;
@@ -187,30 +196,36 @@
       return;
     }
     const d=ST.moi,vs=d.venueStats||{};
-    const ageMin=d.generatedAt?Math.max(0,Math.round((Date.now()-d.generatedAt)/60000)):null;
+    const {stale,ageText}=moiFreshness(d);
     const venueSummary=VENUE_ORDER.map(k=>{
       const s=vs[k]||{status:'missing',totalOiUsd:0},m=VENUE_META[k];
       const pct=d.totals?.totalOiUsd>0?(s.totalOiUsd/d.totals.totalOiUsd*100):0;
-      return `<span class="chip"><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${m.col};margin-right:4px"></i>${m.name} <b>${s.status==='ok'?fmtUsd(s.totalOiUsd):esc(s.status)}</b>${s.status==='ok'?` (${pct.toFixed(1)}%)`:''}</span>`;
+      const vAsOf=fin(s.asOf)&&s.asOf>0?` title="${m.name} 采样时间: ${new Date(s.asOf).toISOString().slice(0,16).replace('T',' ')} UTC"`:'';
+      return `<span class="chip"${vAsOf}><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${m.col};margin-right:4px"></i>${m.name} <b>${s.status==='ok'?fmtUsd(s.totalOiUsd):esc(s.status)}</b>${s.status==='ok'?` (${pct.toFixed(1)}%)`:''}</span>`;
     }).join('');
     const list=sortMultiCoins(d.coins,ST.moiSort,ST.moiQ).slice(0,25);
     const rowsHtml=list.map((r,i)=>{
       const bn=r.venues.binance?.oi||0,bb=r.venues.bybit?.oi||0,hl=r.venues.hyperliquid?.oi||0,okx=r.venues.okx?.oi||0,bg=r.venues.bitget?.oi||0;
       return `<tr>`+
         `<td>${i+1}</td>`+
-        `<td><a href="javascript:void(0)" data-moi-sym="${esc(r.sym)}"><b>${esc(r.base)}</b></a></td>`+
+        `<td><a href="javascript:void(0)" data-moi-sym="${esc(r.sym)}"><b>${esc(r.base)}</b></a>${stale?' <small class="mut">[归档]</small>':''}</td>`+
         `<td><b>${fmtUsd(r.totalOiUsd)}</b><div style="width:92px;margin-top:3px">${stackedBarHtml(r.venues)}</div></td>`+
-        `<td class="${r.binanceSharePct<35?'up':''}">${r.binanceSharePct.toFixed(1)}%</td>`+
+        `<td class="${!stale&&r.binanceSharePct<35?'up':''}">${r.binanceSharePct.toFixed(1)}%</td>`+
         `<td>${bn?fmtUsd(bn):'—'}</td>`+
         `<td>${bb?fmtUsd(bb):'—'}</td>`+
         `<td>${hl?fmtUsd(hl):'—'}</td>`+
         `<td>${fmtUsd(okx+bg)}</td>`+
-        `<td class="${(r.frSpreadBps||0)>=5?'up':''}">${r.frSpreadBps!=null?r.frSpreadBps.toFixed(2)+' bps':'—'}</td>`+
+        `<td class="${!stale&&(r.frSpreadBps||0)>=5?'up':''}">${r.frSpreadBps!=null?r.frSpreadBps.toFixed(2)+' bps':'—'}</td>`+
       `</tr>`;
     }).join('')||`<tr><td colspan="9" style="text-align:center;color:var(--dim);padding:14px">无匹配合约</td></tr>`;
 
+    const staleBanner=stale
+      ?`<div class="banner on warn" style="margin:2px 0 8px">⚠️ <b>历史归档快照（${ageText}，已超 2h 实时有效窗）</b>：当前多交易所静态快照已超实时时效阈值，已自动降级为历史归档展示（取消实时高亮），不代表当前实时跨所资金共振。</div>`
+      :'';
+
     host.innerHTML=
-      `<div class="chips" style="margin:2px 0 8px"><span class="chip">全网总 OI <b>${fmtUsd(d.totals?.totalOiUsd)}</b></span>${venueSummary}<span class="chip">${ageMin!=null?`快照 ${ageMin}m 前`:''}</span></div>`+
+      staleBanner+
+      `<div class="chips" style="margin:2px 0 8px"><span class="chip">${stale?'归档总 OI':'全网总 OI'} <b>${fmtUsd(d.totals?.totalOiUsd)}</b></span>${venueSummary}<span class="chip">快照 ${ageText}${stale?' · ⚠️历史归档':''}</span></div>`+
       `<div class="row" style="justify-content:space-between;gap:6px;margin-bottom:8px">`+
         `<div class="seg">`+
           `<button type="button" data-moi-s="total" class="${ST.moiSort==='total'?'on':''}">全网总 OI</button>`+
@@ -348,8 +363,8 @@
   }
 
   return Object.freeze({
-    ensureMultiOi,ensureValidation,coinOfMultiOi,sortMultiCoins,
+    ensureMultiOi,ensureValidation,coinOfMultiOi,sortMultiCoins,moiFreshness,
     buildValidationHtml,renderDetailMultiOi,renderOpMultiOi,mountValidationCard,onNavigate,
-    VENUE_META,VENUE_ORDER,_state:ST
+    VENUE_META,VENUE_ORDER,MOI_SOURCE_MAX_AGE_MS,_state:ST
   });
 });

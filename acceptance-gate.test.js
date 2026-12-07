@@ -557,13 +557,339 @@ test('F：右侧反转主升捕获、主流流动性保底入池与日内趋势�
   });
   h.s.benchData.crypto={usable:true,bull:true,bear:false,ret48:8.2,shockDump:false,shockPump:false};
   const nowPx=closed15.at(-1).c;
+  const nowMsF=Date.now();
   const btcMeta={
     sym:'BTCUSDT',base:'BTC',name:'BTC',isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:'BTCUSDT',
-    px:nowPx,quoteAt:Date.now(),priceSource:'markPrice',chg24:7.5,excess24:0,vol24:16e9,spreadPct:0.01,fr:0.00005
+    px:nowPx,quoteSourceAt:nowMsF,quoteReceivedAt:nowMsF,quoteAt:nowMsF,priceSource:'markPrice',chg24:7.5,excess24:0,vol24:16e9,spreadPct:0.01,fr:0.00005
   };
   const wfPass={n:12,wr:66.7,tp1Rate:75,avgR:0.22,shrunkR:0.18,limPass:true,limAvgR:0.15,limFillRate:0.85,pass:true};
   const plan=h.t.detectDirectionalSetup('long',btcMeta,closed15,closed1h,closed4hBearLag,{t:220*M15,c:nowPx},SmcCore.analyze(closed1h,{sLen:8}),SmcCore.analyze(closed15,{sLen:10}),wfPass,0.0009);
   a.ok(plan,'日内基准 12h 涨幅 >5.5% 的健康趋势日中，BTC (excess24=0) 顺势回踩不得被误杀');
   a.equal(plan.side,'long');
   a.equal(plan.indepLeader,true,'滞后 4h 尚未完成多头排列时，自动开启 0.5R 半仓风险护盾');
+});
+
+test('G / P1-A & P1-B：关键价位过期源硬隔离、Gamma 单位去伪名义额与新鲜度原子覆盖',async()=>{
+  const py=findPython();
+  /* 1. Python 采集器：过期 >2h 的 GEX 与巨鲸缓存严禁产出价位；新鲜 GEX 严禁伪造 $500k/$1M 名义额或把 netGex 复制给 HVL */
+  const pyCheck=`
+import importlib.util, io, json, sys, tempfile, urllib.request
+from pathlib import Path
+root = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('cg_col', root / 'cg-snapshot-collector.py')
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+
+now_ms = int(m.time.time() * 1000)
+class FakeResp:
+    def __init__(self, obj): self._raw = json.dumps(obj).encode('utf8')
+    def read(self): return self._raw
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+def fake_urlopen(req, timeout=15):
+    u = req.full_url if hasattr(req, 'full_url') else str(req)
+    if '/api/v3/depth' in u:
+        return FakeResp({'bids': [['49200', '40'], ['48800', '90']], 'asks': [['50800', '35'], ['51200', '95']]})
+    if '/fapi/v1/depth' in u:
+        return FakeResp({'T': now_ms - 400, 'bids': [['49600', '30'], ['49100', '80']], 'asks': [['50400', '25'], ['50900', '85']]})
+    raise RuntimeError('unexpected ' + u)
+
+urllib.request.urlopen = fake_urlopen
+with tempfile.TemporaryDirectory() as td:
+    tmp = Path(td)
+    m.ROOT = tmp
+    (tmp / 'hl-whale-cache.json').write_text(json.dumps({'updatedAt': now_ms - 5 * 3600 * 1000, 'coins': [{'coin': 'BTC', 'holders': [{'s': 'L', 'lq': 48500, 'v': 5000000}]}]}), encoding='utf8')
+    (tmp / 'gex-snapshot.json').write_text(json.dumps({'updatedAt': now_ms - 80 * 3600 * 1000, 'symbols': [{'sym': 'BTCUSDT', 'updatedAt': now_ms - 80 * 3600 * 1000, 'cw': 52000, 'pw': 47500, 'hvl': 49900, 'netGex': 9.05}]}), encoding='utf8')
+    res_stale = m.fetch_public_levels('BTC')
+    assert res_stale['sources']['gex_options']['status'] == 'stale_archived'
+    assert res_stale['sources']['hyperliquid_whale_liq']['status'] == 'stale_archived'
+    assert all(not r[0].startswith(('gex_', 'option_', 'liquidation_')) for r in res_stale['rows'])
+    assert all(r[7]['metricUnit'] == 'usd_notional' and r[7]['gammaUsd1Pct'] is None and r[7]['sourceAsOf'] > 0 for r in res_stale['rows'])
+
+    (tmp / 'gex-snapshot.json').write_text(json.dumps({'updatedAt': now_ms - 60000, 'symbols': [{'sym': 'BTCUSDT', 'updatedAt': now_ms - 60000, 'cw': 52000, 'pw': 47500, 'hvl': 49900, 'netGex': None}]}), encoding='utf8')
+    res_fresh = m.fetch_public_levels('BTC')
+    g_rows = [r for r in res_fresh['rows'] if r[7]['source'] == 'gex_options']
+    assert {r[0] for r in g_rows} == {'gex_call_wall', 'gex_put_wall', 'gex_hvl'}
+    assert all(r[5] is None and r[7]['gammaUsd1Pct'] is None for r in g_rows), f'unexpected g_rows={g_rows}'
+
+snap = json.loads((root / 'cg-snapshot.json').read_text(encoding='utf8'))
+for sym, lv in (snap.get('levels') or {}).items():
+    st_gex = ((lv.get('sources') or {}).get('gex_options') or {}).get('status')
+    for r in (lv.get('rows') or []):
+        assert len(r) >= 8 and isinstance(r[7], dict)
+        assert 'source' in r[7] and 'sourceAsOf' in r[7] and 'metricUnit' in r[7]
+        if st_gex != 'ok':
+            assert r[7].get('source') != 'gex_options' and r[0] != 'option_max_pain', f'{sym} leaked stale gex row {r}'
+print('OK')
+`;
+  const pyOut=execFileSync(py,['-B','-c',pyCheck,ROOT],{encoding:'utf8'}).trim();
+  a.equal(pyOut,'OK');
+
+  /* 2. 前端 cg.js：禁止回退 GexState.raw.map 过期缓存；新 live 数据原子覆盖旧非空 snap；>2h 旧 snap 自动隔离 */
+  let nowCg=1800000000000;
+  class CgClock extends Date{static now(){return nowCg}}
+  const cgCtx=vm.createContext({
+    Date:CgClock,console,Math,Number,Object,Array,String,Map,Set,Promise,setTimeout,clearTimeout,
+    AbortController,
+    localStorage:{getItem:()=>null,setItem:()=>{}},
+    fN:(v,d=2)=>Number(v).toFixed(d),fC:v=>String(v),
+    $:()=>null,$$:()=>[],
+    GexState:{
+      freshOf:()=>null,
+      raw:{map:new Map([['BTCUSDT',{sym:'BTCUSDT',updatedAt:nowCg-80*3600*1000,cw:99999,pw:11111,hvl:50000,netGex:9.05}]])}
+    },
+    fetch:async u=>{
+      if(u.includes('/fapi/v1/depth'))return {ok:true,json:async()=>({T:nowCg-100,bids:[['108','10'],['105','50000']],asks:[['108.2','10'],['112','50000']]})};
+      if(u.includes('/api/v3/depth'))return {ok:true,json:async()=>({bids:[['108','10'],['105','20000']],asks:[['108.2','10'],['112','20000']]})};
+      return {ok:true,json:async()=>({})};
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(ROOT,'cg.js'),'utf8'),cgCtx);
+  const CG=vm.runInContext('CG',cgCtx);
+  CG.sym='BTC';
+  CG.unit='usd';
+  CG.snapT=nowCg-1800000;
+  const btcRow={s:'BTC',px:108.1,oi:1e9,mc:2e10};
+  CG.rows=[btcRow];
+  /* 预置 30 分钟前的旧非空 snap（买墙=90） */
+  CG.levels={BTC:{
+    px:100,t:nowCg-1800000,sourceAsOf:nowCg-1800000,st:'public-depth-whale-gex',
+    rows:[['spot_buy_wall','spot','Binance 现货',90,-10,2e6,'现货盘口大额买墙',{source:'binance_spot_depth',sourceAsOf:nowCg-1800000,metricUnit:'usd_notional',gammaUsd1Pct:null}]]
+  }};
+  a.equal(cgCtx.cgLevelsOf('BTC').rows[0][3],90,'未实时重算前且 snap 在 2h 内时可读 snap');
+
+  /* 点击「↻ 实时重算」后，最新 live（买墙=105）必须覆盖旧非空 snap（买墙=90），且绝不混入 GexState.raw.map 过期 99999 墙 */
+  await cgCtx.cgEnsureLiveLevels('BTC',true);
+  const chosen=cgCtx.cgLevelsOf('BTC');
+  a.equal(chosen.st,'live-multi','更新的 live 关键价位必须优先于旧 snap');
+  a.ok(chosen.rows.some(r=>r[3]===105),'实时重算买墙 105 必须覆盖旧快照买墙 90');
+  a.ok(chosen.rows.every(r=>r[3]!==90),'不得残留旧 snap 买墙 90');
+  a.ok(chosen.rows.every(r=>!String(r[0]).startsWith('gex_')&&r[3]!==99999),'严禁从过期 GexState.raw.map 回退混入期权墙');
+  a.equal(chosen.sources.gex_options.status,'stale_archived');
+
+  /* 若注入新鲜 GEX，Gamma 行与 HVL 行不得占用订单名义额宽度条 */
+  cgCtx.GexState.freshOf=()=>({cw:115,pw:101,hvl:108.5,netGex:9.05,updatedAt:nowCg-5000});
+  CG.lvOpen=true;
+  await cgCtx.cgEnsureLiveLevels('BTC',true);
+  const panelHtml=cgCtx.cgLevelsPanel(btcRow);
+  a.match(panelHtml,/净Gamma[\s\S]*\/1%波动/);
+  a.doesNotMatch(panelHtml,/最大痛点/);
+  const hvlRow=cgCtx.cgLevelsOf('BTC').rows.find(r=>r[0]==='gex_hvl');
+  a.equal(hvlRow[5],null);
+  a.equal(hvlRow[7].gammaUsd1Pct,null,'HVL 转折位不得复制总净 Gamma 冒充单行墙体强度');
+  /* 验证期权行 DOM 不含 cg-lvi 强度宽度条 */
+  const gexRowMatch=panelHtml.match(/<div class="cg-lvrow[^"]*" data-price="115">([\s\S]*?)<\/button><\/div>/);
+  a.ok(gexRowMatch);
+  a.doesNotMatch(gexRowMatch[1],/cg-lvi/,'Gamma 关键位严禁与订单名义挂单额共用长度强度条');
+
+  /* 当 snap 超过 2h 且 live 清空时，cgLevelsOf 必须返回 null 并隔离披露 */
+  CG.liveLevels={};
+  CG.levels.BTC.t=nowCg-7200001;
+  CG.levels.BTC.sourceAsOf=nowCg-7200001;
+  CG.levels.BTC.rows[0][7].sourceAsOf=nowCg-7200001;
+  a.equal(cgCtx.cgLevelsOf('BTC'),null,'超 2h 陈旧静态关键价位不得继续作为有效点位返回');
+  a.ok(cgCtx.cgStaleSnapInfo('BTC'),'过期静态快照应单独进入隔离态供界面提示');
+});
+
+test('H / P1-C：三时钟严格隔离（25秒慢速并发延迟反例、缺失上游源时间反例、缓存接收时间保留与入账复核）',async()=>{
+  /* 1. 验证 index.html reusePublic 命中缓存时保留首次真实接收时间 _receivedAt，而非缓存读取时间 */
+  let idxNow=1800000000000;
+  class IdxClock extends Date{static now(){return idxNow}}
+  const idxSrc=fs.readFileSync(path.join(ROOT,'index.html'),'utf8');
+  const mReuse=idxSrc.match(/const PUBLIC_CACHE_MAX=400;[\s\S]*?function reusePublic\([\s\S]*?\n\}/);
+  a.ok(mReuse,'必须能提取 index.html 中的 reusePublic 实现');
+  const rCtx=vm.createContext({Date:IdxClock,Promise,Map,Object});
+  vm.runInContext(mReuse[0]+'\nthis.reusePublic=reusePublic;',rCtx);
+  const v1=await rCtx.reusePublic('tickers',5000,async()=>([{symbol:'BTCUSDT'}]),false);
+  a.equal(v1._receivedAt,1800000000000);
+  idxNow=1800000004000;
+  const v2=await rCtx.reusePublic('tickers',5000,async()=>([{symbol:'BTCUSDT'}]),false);
+  a.equal(v2._receivedAt,1800000000000,'命中 5s 缓存时必须保留首次接收时刻，不得刷新为读取时刻');
+
+  /* 2. 独立审计反例：markPrice 在 T=0 返回 (p.time=T)，同批慢请求拖延 25s 后才完成组装 -> hasFreshQuote=false，禁止生成市价单 */
+  let simNow=1800000000000;
+  class SimClock extends Date{static now(){return simNow}}
+  const H=3600000,M15=900000;
+  const closed15=Array.from({length:220},(_,i)=>{
+    const wave=Math.sin(i*0.45)*95,base=42000+i*15+wave;
+    const isLast=(i===219),isPrev=(i===218);
+    const c=isPrev?(42000+i*15-110):(isLast?(42000+i*15+40):base);
+    const o=isLast?c-90:(isPrev?c+40:c-15);
+    const hi=Math.max(o,c)+35,lo=isPrev?c-60:(isLast?o-40:Math.min(o,c)-45);
+    return {t:1799000000000+i*M15,endT:1799000000000+(i+1)*M15-1,o,h:hi,l:lo,c,v:100,q:5000000,tbq:3400000,delta:isPrev?-400000:1800000};
+  });
+  const closed1h=Array.from({length:90},(_,i)=>{
+    const c=41500+i*58;
+    return {t:1799000000000+i*H,endT:1799000000000+(i+1)*H-1,o:c-25,h:c+35,l:c-40,c,v:400,q:20000000,tbq:13000000,delta:6000000};
+  });
+  const nowPx=closed15.at(-1).c;
+
+  const hDelay=makeDecisionHost({
+    Date:SimClock,
+    capEnsureQuiet:async()=>[],
+    whaleEnsureQuiet:async()=>{
+      /* 先让快速行情请求在 T=1800000000000 完成接收与打戳，随后慢请求耗时 25s 完成 */
+      await Promise.resolve();await Promise.resolve();await Promise.resolve();
+      simNow=1800000025000;
+      return null;
+    },
+    jget:async u=>{
+      if(u.includes('/ticker/24hr'))return [{symbol:'BTCUSDT',lastPrice:String(nowPx),priceChangePercent:'7.5',quoteVolume:'16000000000',closeTime:1800000000000}];
+      if(u.includes('/premiumIndex'))return [{symbol:'BTCUSDT',markPrice:String(nowPx),indexPrice:String(nowPx),lastFundingRate:'0.00005',time:1800000000000}];
+      if(u.includes('/bookTicker'))return [{symbol:'BTCUSDT',bidPrice:String(nowPx*0.9999),askPrice:String(nowPx*1.0001),time:1800000000000}];
+      return [];
+    }
+  });
+  hDelay.c.__setBench=()=>({usable:true,bull:true,bear:false,ret48:4.0,shockDump:false,shockPump:false});
+  vm.runInContext('loadBenchmarks=async()=>{DECIDE.benchData={crypto:__setBench(),stock:{usable:true}}}',hDelay.c);
+
+  const uniDelayed=await hDelay.t.gatherUniverse();
+  a.equal(simNow,1800000025000);
+  const btcDelayed=uniDelayed.find(x=>x.sym==='BTCUSDT');
+  a.equal(btcDelayed.quoteSourceAt,1800000000000,'必须保留上游真实报价时间，绝不被 25s 后的组装时刻覆盖');
+  a.equal(btcDelayed.quoteReceivedAt,1800000000000,'必须在自身 Promise 完成瞬间记录接收时刻');
+  a.equal(btcDelayed.quoteAt,1800000000000);
+
+  hDelay.s.style='intraday';
+  const wfNoLim={n:12,wr:66.7,tp1Rate:75,avgR:0.22,shrunkR:0.18,limPass:false,limAvgR:-0.20,limFillRate:0.5,pass:true};
+  const planDelayed=hDelay.t.detectDirectionalSetup('long',btcDelayed,closed15,closed1h,null,{t:closed15.at(-1).endT+1,c:nowPx},SmcCore.analyze(closed1h,{sLen:8}),SmcCore.analyze(closed15,{sLen:10}),wfNoLim,0.0009);
+  a.equal(planDelayed,null,'报价已滞后 25s (>15s) 时严禁放行市价计划');
+
+  /* 3. 缺失上游事件时间（无 time / closeTime）时，quoteSourceMissing=true，严禁生成市价单，也严禁入账 market */
+  simNow=1800000030000;
+  const hMissing=makeDecisionHost({
+    Date:SimClock,
+    capEnsureQuiet:async()=>[],whaleEnsureQuiet:async()=>null,
+    jget:async u=>{
+      if(u.includes('/ticker/24hr'))return [{symbol:'BTCUSDT',lastPrice:String(nowPx),priceChangePercent:'7.5',quoteVolume:'16000000000'}];
+      if(u.includes('/premiumIndex'))return [{symbol:'BTCUSDT',markPrice:String(nowPx),indexPrice:String(nowPx),lastFundingRate:'0.00005'}];
+      if(u.includes('/bookTicker'))return [{symbol:'BTCUSDT',bidPrice:String(nowPx*0.9999),askPrice:String(nowPx*1.0001)}];
+      return [];
+    }
+  });
+  vm.runInContext('loadBenchmarks=async()=>{DECIDE.benchData={crypto:{usable:true,bull:true,bear:false},stock:{usable:true}}}',hMissing.c);
+  const uniNoTs=await hMissing.t.gatherUniverse();
+  const btcNoTs=uniNoTs[0];
+  a.equal(btcNoTs.quoteSourceMissing,true);
+  a.equal(btcNoTs.quoteSourceAt,null);
+  a.equal(btcNoTs.quoteAt,null,'缺失上游报价时间时严禁以本地 Date.now() 冒充 quoteAt');
+  hMissing.s.style='intraday';
+  const planNoTs=hMissing.t.detectDirectionalSetup('long',btcNoTs,closed15,closed1h,null,{t:closed15.at(-1).endT+1,c:nowPx},SmcCore.analyze(closed1h,{sLen:8}),SmcCore.analyze(closed15,{sLen:10}),wfNoLim,0.0009);
+  a.equal(planNoTs,null,'缺失上游源时间时严禁生成市价单');
+
+  /* 入账二次门禁：kline_close 或缺失 quoteSourceAt 的引擎市价单、或任一时钟超 30s 的市价单一律拒绝 */
+  a.equal(hMissing.t.trackPlanInLedger(mkPlan({priceSource:'kline_close',planCreatedAt:simNow}),false),false);
+  a.equal(hMissing.t.trackPlanInLedger(mkPlan({quoteSourceAt:null,quoteReceivedAt:simNow,quoteAt:null,planCreatedAt:simNow}),false),false);
+  a.equal(hMissing.t.trackPlanInLedger(mkPlan({quoteSourceAt:simNow-35000,quoteReceivedAt:simNow-2000,quoteAt:simNow-35000,planCreatedAt:simNow-2000}),false),false);
+  a.equal(hMissing.t.trackPlanInLedger(mkPlan({quoteSourceAt:simNow-2000,quoteReceivedAt:simNow-1500,quoteAt:simNow-2000,planCreatedAt:simNow-1000}),false),true);
+  a.equal(hMissing.s.ledger[0].quoteSourceAt,simNow-2000);
+  a.equal(hMissing.s.ledger[0].quoteReceivedAt,simNow-1500);
+});
+
+test('I / P2-1..P2-5：LF许可证零CRLF、隐藏页重连取消、挂单同棒TP1一致性、归档账本汇总与多所OI过期横幅',()=>{
+  /* P2-1：vendor/LIGHTWEIGHT-CHARTS-LICENSE.txt 工作区与部署 ZIP 均零 CRLF */
+  const licBytes=fs.readFileSync(path.join(ROOT,'vendor/LIGHTWEIGHT-CHARTS-LICENSE.txt'));
+  a.equal(licBytes.includes(Buffer.from('\r\n')),false,'许可证文件必须保持纯 LF 换行');
+
+  /* P2-2：LiveLiq 断线排队重连后页面切至后台 (document.hidden=true)，定时器触发绝不新建第 2 个 WebSocket */
+  let now=1800000000000;
+  const all=[],timers=[];
+  const listeners={};
+  const fakeDoc={
+    hidden:false,
+    addEventListener:(ev,fn)=>{listeners[ev]=fn}
+  };
+  const origSetTimeout=global.setTimeout,origClearTimeout=global.clearTimeout;
+  const activeTimers=new Set();
+  let nextTid=1;
+  global.setTimeout=(fn,ms)=>{const id=nextTid++;activeTimers.add(id);timers.push({id,fn,ms});return id};
+  global.clearTimeout=id=>{activeTimers.delete(id)};
+  try{
+    class WS{constructor(){all.push(this)}close(){}open(){this.onopen?.()}closed(){this.onclose?.()}}
+    const liq=LiveLiq.create({now:()=>now,WebSocket:WS,document:fakeDoc});
+    liq.start(true);
+    a.equal(all.length,1);
+    all[0].open();
+    all[0].closed(); /* 此时 hidden=false，排队了一个重连 retryTimer */
+    a.ok(timers.length>=1);
+    fakeDoc.hidden=true;
+    listeners.visibilitychange?.();
+    for(const t of timers.slice()){
+      if(activeTimers.has(t.id))t.fn();
+    }
+    /* 即使外部强行调用已被取消前的回调，connect() 入口的 isDocHidden() 也必须二次拦截 */
+    timers.forEach(t=>t.fn());
+    a.equal(all.length,1,'页面处于 hidden 状态期间绝不允许重连创建第 2 个 WebSocket');
+    fakeDoc.hidden=false;
+    listeners.visibilitychange?.();
+    a.equal(all.length,2,'页面恢复可见后正常恢复单连接');
+  }finally{
+    global.setTimeout=origSetTimeout;
+    global.clearTimeout=origClearTimeout;
+  }
+
+  /* P2-3：挂单成交当根同时触及 TP1（未触及 SL），下一根回撤触及保本价 BE -> simOneTrade 与 LedgerReplay 100% 同构 */
+  const IV=300000,h=makeDecisionHost();
+  const bars=[
+    {t:0,endT:IV-1,o:102,h:103,l:101,c:102},
+    {t:IV,endT:2*IV-1,o:102,h:105,l:99,c:104.5},      /* 挂单 100 成交且未破 SL=95，同棒上冲 105 >= TP1(104) */
+    {t:2*IV,endT:3*IV-1,o:104,h:104.2,l:100.1,c:100.2} /* 下一棒回落触及保本价 BE=100.35 */
+  ];
+  const sim=h.t.simOneTrade(bars,0,'long','limit',100,95,104,110,0.001,48);
+  const rep=Replay.applyBars({
+    id:'lim_parity',sym:'BTCUSDT',side:'long',execMode:'limit',status:'pending',
+    entry:100,sl:95,tp1:104,tp2:110,costPct:0.10,openedAt:1,replayVersion:1
+  },bars.slice(1),{now:3*IV,intervalMs:IV,tp1Weight:0.72});
+  a.equal(sim.tp1,true);
+  a.equal(sim.exitReason,'be_win');
+  a.equal(rep.trade.status,'be_win');
+  a.equal(Number(sim.r.toFixed(2)),rep.trade.realizedR,'simOneTrade 与 LedgerReplay 在挂单同棒达 TP1 后的净 R 必须严格相等');
+
+  /* P2-4：超过 200 笔完结记录自动转入 oif_live_ledger_archive_v3 后，ledgerSummary 与一键导出仍完整计入全部 215 笔 */
+  const hArc=makeDecisionHost();
+  const baseT=Date.now()-3600000;
+  for(let i=0;i<215;i++){
+    hArc.s.ledger.push({
+      id:'closed_'+i,sym:'BTCUSDT',base:'BTC',side:'long',status:'tp2_win',
+      replayVersion:1,auditComplete:true,realizedR:1.0,riskUsd:100,baseRiskUsd:100,effectiveAccountScale:1,
+      openedAt:baseT+i*1000,closedAt:baseT+i*1000+500
+    });
+  }
+  hArc.t.saveLedger();
+  a.equal(hArc.s.ledger.length,200,'主表仅保留最近 200 笔完结单防止渲染膨胀');
+  const sumArc=hArc.t.ledgerSummary();
+  a.equal(sumArc.archivedCnt,15);
+  a.equal(sumArc.verifiedCnt,215,'汇总统计必须无损纳入归档库中的 15 笔已核验记录');
+  a.equal(sumArc.totR,215);
+  const exported=hArc.c.exportFullLedgerJson();
+  a.equal(exported.activeAndMain.length,200);
+  a.equal(exported.archived.length,15);
+
+  /* P2-5：机会页五所 OI 快照超过 2h 时必须展示历史归档横幅并取消实时高亮 */
+  const ValidationView=require('./validation-view.js');
+  const staleMoi={
+    generatedAt:Date.now()-80*3600*1000,
+    sourceAsOf:Date.now()-80*3600*1000,
+    totals:{totalOiUsd:1e10},
+    venueStats:{binance:{status:'ok',totalOiUsd:4e9,asOf:Date.now()-80*3600*1000},hyperliquid:{status:'ok',totalOiUsd:6e9,asOf:Date.now()-80*3600*1000}},
+    coins:[{base:'HYPE',sym:'HYPEUSDT',totalOiUsd:1e9,binanceSharePct:20,frSpreadBps:12.5,venues:{binance:{oi:2e8,share:20},hyperliquid:{oi:8e8,share:80}}}]
+  };
+  ValidationView._state.moi=staleMoi;
+  ValidationView._state.moiLoadedAt=Date.now();
+  const hostMoi={innerHTML:'',querySelectorAll:()=>[],querySelector:()=>null};
+  const foldMoi={id:'opMultiOiFold',open:true};
+  const opRes={insertAdjacentElement:()=>{}};
+  const prevDoc=global.document;
+  global.document={
+    getElementById:id=>id==='opResFold'?opRes:(id==='opMultiOiFold'?foldMoi:(id==='opMultiOiHost'?hostMoi:null)),
+    createElement:()=>foldMoi
+  };
+  try{
+    ValidationView.renderOpMultiOi();
+    a.match(hostMoi.innerHTML,/历史归档快照/);
+    a.match(hostMoi.innerHTML,/已超 2h 实时有效窗/);
+    a.doesNotMatch(hostMoi.innerHTML,/<td class="up">/,'过期多所快照严禁继续渲染实时异动绿色高亮');
+  }finally{
+    global.document=prevDoc;
+  }
 });

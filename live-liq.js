@@ -36,6 +36,8 @@
     opts=opts||{};
     const nowFn=opts.now||(()=>Date.now());
     const WS=opts.WebSocket||(typeof WebSocket!=='undefined'?WebSocket:null);
+    const doc=opts.document||(typeof document!=='undefined'?document:null);
+    const isDocHidden=()=>!opts.noVisibilityHook&&!!(doc&&doc.hidden);
     const url=opts.url||WS_URL;
     const maxEvents=opts.maxEvents||MAX_EVENTS;
     const retentionMs=opts.retentionMs||RETENTION_MS;
@@ -122,7 +124,10 @@
     }
 
     function connect(){
-      if(!on||!WS)return;
+      if(!on||!WS||isDocHidden()){
+        if(retryTimer){clearTimeout(retryTimer);retryTimer=null}
+        return;
+      }
       if(sock){
         const old=sock;sock=null;
         if(connected){connected=false;closeActiveSpan(nowFn())}
@@ -150,7 +155,7 @@
           connected=false;
           closeActiveSpan(nowFn());
           notify(true);
-          if(on&&retry<6&&!(typeof document!=='undefined'&&document.hidden)){
+          if(on&&retry<6&&!isDocHidden()){
             retry++;
             clearTimeout(retryTimer);
             retryTimer=setTimeout(connect,Math.min(15000,1000*Math.pow(1.8,retry-1)));
@@ -292,16 +297,20 @@
     function subscribe(fn){if(typeof fn==='function')subs.add(fn);return ()=>subs.delete(fn)}
     function state(nowArg){return summary(900000,'',nowArg)}
 
-    if(typeof document!=='undefined'&&typeof document.addEventListener==='function'&&!opts.noVisibilityHook){
-      document.addEventListener('visibilitychange',()=>{
-        if(document.hidden){
+    if(doc&&typeof doc.addEventListener==='function'&&!opts.noVisibilityHook){
+      doc.addEventListener('visibilitychange',()=>{
+        if(doc.hidden){
+          if(retryTimer){clearTimeout(retryTimer);retryTimer=null}
           if(sock){
             const old=sock;sock=null;connected=false;
             closeActiveSpan(nowFn());
             try{old.close()}catch(e){}
             notify(true);
           }
-        }else if(on&&!sock){retry=0;connect()}
+        }else if(on&&!sock){
+          if(retryTimer){clearTimeout(retryTimer);retryTimer=null}
+          retry=0;connect();
+        }
       });
     }
 

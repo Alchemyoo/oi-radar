@@ -62,11 +62,16 @@ server {
 }
 ```
 
+### 2.4 静态部署包 `oi-radar-deploy.zip` 与完整 Git 仓库边界说明
+
+- **`oi-radar-deploy.zip`（纯静态上线与采集运行包）**：仅包含线上浏览器静态运行资源（`index.html`、`*.js`、`*.css`、`manifest.webmanifest`、图标、`vendor/` 第三方库及许可证、`DEPLOY.md`）、预置 JSON 快照与根目录采集脚本，可直接上传至 Cloudflare Pages / Netlify / Nginx 静态目录即刻运行，不包含测试与 CI 工程文件。
+- **完整 Git 仓库（工程开发、CI 门禁与运维交接）**：除上述全部线上运行文件外，额外包含 `.github/workflows/`（自动化质量门禁与定时采集工作流）、`tools/`（`build_deploy_zip.py` 逐字节打包校验器、`tokyo/` 海外服务器 `systemd` 模板、`gen_smc_golden.py`）、`requirements.txt`（锁定的 Python 科学计算与交易所依赖版本）以及 `*.test.js` 全量回归测试套件。
+
 ---
 
 ## 3. 可选：定时快照更新任务（Python 3.10+）
 
-项目根目录已内置一份完整的快照 JSON 文件，直接静态部署即可正常浏览全部页面。若希望持续定时更新辅助板块快照（巨鲸持仓、CoinGlass 清算、Alpha 列表、全市场市值快照、OI 缓存），可按需配置以下脚本：
+项目根目录已内置一份完整的快照 JSON 文件，直接静态部署即可正常浏览全部页面（当静态快照超过 2 小时新鲜度窗口时，前端会自动将其降级标注为「历史归档快照」而绝不伪造实时状态）。若希望持续定时更新辅助板块快照，可按需配置以下脚本：
 
 | 脚本文件 | 产出 JSON | 用途说明 |
 | :--- | :--- | :--- |
@@ -74,9 +79,11 @@ server {
 | `cap-snapshot-collector.py` | `cap-snapshot.json` | CoinGecko 市值与 FDV 快照（已自动剔除 `TRADIFI_PERPETUAL` 股票合约防同名碰撞） |
 | `hl-whale-collector.py` | `hl-whale-cache.json` | Hyperliquid 头部巨鲸多空持仓快照 |
 | `alpha-card-collector.py` | `alpha-card-cache.json` | 币安 Alpha 代币列表与价格快照 |
-| `cg-snapshot-collector.py` | `cg-snapshot.json` | 清算关键价位与多交易所聚合指标快照 |
+| `cg-snapshot-collector.py` | `cg-snapshot.json` | 清算关键价位与多交易所聚合指标快照（逐行标注来源与新鲜度，严禁回退过期期权/巨鲸缓存） |
+| `multi-oi-collector.py` | `multi-oi-snapshot.json` | 五所永续合约 OI 与 8h 等效资金费率极差快照（支持零依赖直连或 `--use-ccxt`） |
+| `offline-validator.py` | `validation.json` | NumPy 向量化历史四象限、评分校准与出场参数网格实证矩阵 |
 
-- **GitHub Actions 方式**：仓库已包含 `.github/workflows/oi-radar-cache.yml` 与 `.github/workflows/hl-whale-cache.yml`，可在 Actions 页面手动触发或按需开启 `schedule` cron。
+- **GitHub Actions 方式**：仓库已包含 `.github/workflows/oi-radar-cache.yml`、`.github/workflows/hl-whale-cache.yml`、`.github/workflows/offline-validation.yml` 与 `.github/workflows/ci-quality-gate.yml`，可在 Actions 页面手动触发或按需开启 `schedule` cron。
 - **海外 Linux 服务器 `systemd` 方式**：参考 `tools/tokyo/` 目录下的 `.service`、`.timer` 与 `.sh` 模板（部署在可正常访问币安 API 的海外节点，如东京/新加坡区域）。
 
 ---
@@ -84,9 +91,13 @@ server {
 ## 4. 本地预览与自动化测试
 
 ```bash
+# 安装锁定的离线验证与多所采集 Python 依赖（可选）
+python3 -m pip install -r requirements.txt
+
 # 本地启动静态预览服务器
 python3 -m http.server 8767
 
-# 运行回归测试套件（需 Node.js 18+）
+# 运行全量回归测试套件与部署包逐字节校验（需 Node.js 18+ 与 Python 3.10+）
 node --test *.test.js
+python3 tools/build_deploy_zip.py --verify-only
 ```

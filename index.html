@@ -440,16 +440,16 @@ input[type=number]{text-align:right}
 <script src="whale.js?v=20261206-acc1"></script>
 <script src="stock.js?v=20261206-acc1"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
-<script src="live-liq.js?v=20261206-acc1"></script>
-<script src="cg.js?v=20261115-cg30"></script>
+<script src="live-liq.js?v=20261207-acc3"></script>
+<script src="cg.js?v=20261115-cg31"></script>
 <script src="smc.js?v=20261206-acc1"></script>
 <script src="tac-chart.js?v=20261206-acc1"></script>
 <script src="market-state.js?v=20261206-state1"></script>
 <script src="market-state-ui.js?v=20261206-acc1"></script>
 <script src="ledger-replay.js?v=20261206-v3cred"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
-<script src="decision.js?v=20261206-acc2"></script>
-<script src="validation-view.js?v=20261206-acc1"></script>
+<script src="decision.js?v=20261207-acc3"></script>
+<script src="validation-view.js?v=20261207-acc3"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -489,12 +489,16 @@ function reusePublic(key,ttl,loader,force=false){
   const old=publicCache.get(key),now=Date.now();
   if(old?.pending)return old.pending;
   if(!force&&old&&old.expires>now){
-    publicCache.delete(key);publicCache.set(key,old); /* LRU 触活 */
+    publicCache.delete(key);publicCache.set(key,old); /* LRU 触活，保留首次真实接收时间 _receivedAt */
     return Promise.resolve(old.value);
   }
-  const entry={expires:0,value:null,pending:null};
+  const entry={expires:0,receivedAt:0,value:null,pending:null};
   const pending=Promise.resolve().then(loader).then(value=>{
-    entry.value=value;entry.expires=Date.now()+ttl;entry.pending=null;
+    const recvAt=Date.now();
+    if(value&&typeof value==='object'&&typeof value._receivedAt!=='number'){
+      try{Object.defineProperty(value,'_receivedAt',{value:recvAt,configurable:true})}catch(e){}
+    }
+    entry.receivedAt=recvAt;entry.value=value;entry.expires=recvAt+ttl;entry.pending=null;
     while(publicCache.size>PUBLIC_CACHE_MAX){
       let evicted=false;
       for(const [k,v] of publicCache.entries()){if(k!==key&&!v.pending){publicCache.delete(k);evicted=true;break}}

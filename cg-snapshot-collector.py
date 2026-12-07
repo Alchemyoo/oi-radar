@@ -309,22 +309,39 @@ def _cluster_book_walls(levels_raw, mid, is_ask, band_pct, min_dist_pct, min_sep
     return picked
 
 
+MAX_LEVEL_SOURCE_AGE_MS = 2 * 3600 * 1000
+
+
 def fetch_public_levels(sym):
-    """当 Coinglass 加密接口轮换 v=55/66/77 常量时，从公开权威盘口/期权/巨鲸源构建同构关键价位。"""
+    """当 Coinglass 加密接口轮换 v=55/66/77 常量时，从公开权威盘口/期权/巨鲸源构建同构关键价位：
+    - 严格保留每行真实源时间戳 sourceAsOf、数据源标识 source 与量纲 metricUnit；
+    - 超过 2 小时时效的 GEX / HL 巨鲸快照一律归档隔离，绝不回退混入当前关键价位；
+    - 期权 Gamma 暴露 ($/1% 价格变动) 独立存列，绝不伪造为挂单名义金额，绝不设保底值。
+    """
     import urllib.request
     def ujson(u, timeout=12):
         req = urllib.request.Request(u, headers={'User-Agent': UA, 'Accept': 'application/json'})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode('utf8'))
 
+    now_ms = int(time.time() * 1000)
+    is_major = sym in ('BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE')
+    spot_lim = 5000 if is_major else 1000
     rows = []
     ref_px = None
     cands = [f'{sym}USDT'] + ([f'1000{sym}USDT'] if not sym.startswith('1000') else [])
+    sources = {
+        'binance_spot_depth': {'status': 'missing', 'sourceAsOf': None},
+        'binance_futures_depth': {'status': 'missing', 'sourceAsOf': None},
+        'hyperliquid_whale_liq': {'status': 'missing', 'sourceAsOf': None},
+        'gex_options': {'status': 'missing', 'sourceAsOf': None},
+    }
 
-    # 1. Binance 现货 5000 档深度大单墙
+    # 1. Binance 现货高深度大单墙
     for cs in cands:
         try:
-            sp = ujson(f'https://data-api.binance.vision/api/v3/depth?symbol={cs}&limit=5000', timeout=15)
+            sp = ujson(f'https://data-api.binance.vision/api/v3/depth?symbol={cs}&limit={spot_lim}', timeout=15)
+            sp_ts = int(time.time() * 1000)
             bids, asks = sp.get('bids') or [], sp.get('asks') or []
             if bids and asks:
                 mid = (float(bids[0][0]) + float(asks[0][0])) / 2.0
@@ -334,10 +351,12 @@ def fetch_public_levels(sym):
                     ref_px = mid
                     bids = [[float(p) / 1000.0, float(q) * 1000.0] for p, q in bids]
                     asks = [[float(p) / 1000.0, float(q) * 1000.0] for p, q in asks]
+                meta_sp = {'source': 'binance_spot_depth', 'sourceAsOf': sp_ts, 'metricUnit': 'usd_notional', 'gammaUsd1Pct': None}
                 for px, usd in _cluster_book_walls(asks, mid, True, 0.0035, 0.0025, 0.004, 2):
-                    rows.append(['spot_sell_wall', 'spot', 'Binance 现货', px, rnd((px / mid - 1) * 100, 3), usd, '现货盘口大额卖墙'])
+                    rows.append(['spot_sell_wall', 'spot', 'Binance 现货', px, rnd((px / mid - 1) * 100, 3), usd, '现货盘口大额卖墙', dict(meta_sp)])
                 for px, usd in _cluster_book_walls(bids, mid, False, 0.0035, 0.0025, 0.004, 2):
-                    rows.append(['spot_buy_wall', 'spot', 'Binance 现货', px, rnd((px / mid - 1) * 100, 3), usd, '现货盘口大额买墙'])
+                    rows.append(['spot_buy_wall', 'spot', 'Binance 现货', px, rnd((px / mid - 1) * 100, 3), usd, '现货盘口大额买墙', dict(meta_sp)])
+                sources['binance_spot_depth'] = {'status': 'ok', 'sourceAsOf': sp_ts}
                 break
         except Exception:
             pass
@@ -346,6 +365,9 @@ def fetch_public_levels(sym):
     for cs in cands:
         try:
             fu = ujson(f'https://www.binance.com/fapi/v1/depth?symbol={cs}&limit=1000', timeout=12)
+            fu_recv = int(time.time() * 1000)
+            raw_ft = fu.get('T') or fu.get('E')
+            fu_ts = int(raw_ft) if isinstance(raw_ft, (int, float)) and 0 < raw_ft <= fu_recv + 60_000 else fu_recv
             bids, asks = fu.get('bids') or [], fu.get('asks') or []
             if bids and asks:
                 mid = (float(bids[0][0]) + float(asks[0][0])) / 2.0
@@ -355,72 +377,125 @@ def fetch_public_levels(sym):
                     asks = [[float(p) / 1000.0, float(q) * 1000.0] for p, q in asks]
                 if not ref_px:
                     ref_px = mid
+                meta_fu = {'source': 'binance_futures_depth', 'sourceAsOf': fu_ts, 'metricUnit': 'usd_notional', 'gammaUsd1Pct': None}
                 for px, usd in _cluster_book_walls(asks, mid, True, 0.0012, 0.0008, 0.0018, 1):
-                    rows.append(['futures_sell_wall', 'futures', 'Binance 永续', px, rnd((px / ref_px - 1) * 100, 3), usd, '永续近端卖单墙'])
+                    rows.append(['futures_sell_wall', 'futures', 'Binance 永续', px, rnd((px / ref_px - 1) * 100, 3), usd, '永续近端卖单墙', dict(meta_fu)])
                 for px, usd in _cluster_book_walls(bids, mid, False, 0.0012, 0.0008, 0.0018, 1):
-                    rows.append(['futures_buy_wall', 'futures', 'Binance 永续', px, rnd((px / ref_px - 1) * 100, 3), usd, '永续近端买单墙'])
+                    rows.append(['futures_buy_wall', 'futures', 'Binance 永续', px, rnd((px / ref_px - 1) * 100, 3), usd, '永续近端买单墙', dict(meta_fu)])
+                sources['binance_futures_depth'] = {'status': 'ok', 'sourceAsOf': fu_ts}
                 break
         except Exception:
             pass
 
-    # 3. Hyperliquid 巨鲸真实强平密集簇（读取本地 hl-whale-cache.json）
+    # 3. Hyperliquid 巨鲸真实强平密集簇（仅采信 <=2h 新鲜快照）
     wh_file = ROOT / 'hl-whale-cache.json'
     if wh_file.exists() and ref_px:
         try:
             wh = json.loads(wh_file.read_text(encoding='utf8'))
-            coin_obj = next((c for c in (wh.get('coins') or []) if str(c.get('coin') or '').upper().replace('-USD', '') == sym), None)
-            if coin_obj:
-                hs = [h for h in (coin_obj.get('holders') or []) if (h.get('lq') or 0) > 0 and (h.get('v') or 0) > 0]
-                for side_code, ltype, lbl in (('S', 'liquidation_short', 'HL 巨鲸空单强平簇'), ('L', 'liquidation_long', 'HL 巨鲸多单强平簇')):
-                    sub = [h for h in hs if h.get('s') == side_code and abs(h['lq'] - ref_px) / ref_px <= 0.12 and (h['lq'] > ref_px if side_code == 'S' else h['lq'] < ref_px)]
-                    if sub:
-                        step = ref_px * 0.006
-                        bmap = {}
-                        for h in sub:
-                            bi = round(h['lq'] / step)
-                            b = bmap.setdefault(bi, [0.0, 0.0])
-                            b[0] += float(h['v'])
-                            b[1] += float(h['lq']) * float(h['v'])
-                        best = max(bmap.values(), key=lambda x: x[0])
-                        lpx = round(best[1] / best[0], 6 if ref_px < 1 else 2)
-                        rows.append([ltype, 'futures', 'Hyperliquid', lpx, rnd((lpx / ref_px - 1) * 100, 3), round(best[0], 0), lbl])
+            raw_wt = wh.get('updatedAt') or wh.get('generatedAt')
+            wh_ts = int(raw_wt) if isinstance(raw_wt, (int, float)) and raw_wt > 0 else None
+            if wh_ts and -60_000 <= (now_ms - wh_ts) <= MAX_LEVEL_SOURCE_AGE_MS:
+                coin_obj = next((c for c in (wh.get('coins') or []) if str(c.get('coin') or '').upper().replace('-USD', '') == sym), None)
+                if coin_obj:
+                    hs = [h for h in (coin_obj.get('holders') or []) if (h.get('lq') or 0) > 0 and (h.get('v') or 0) > 0]
+                    emitted_wh = False
+                    for side_code, ltype, lbl in (('S', 'liquidation_short', 'HL 巨鲸空单强平簇'), ('L', 'liquidation_long', 'HL 巨鲸多单强平簇')):
+                        sub = [h for h in hs if h.get('s') == side_code and abs(h['lq'] - ref_px) / ref_px <= 0.12 and (h['lq'] > ref_px if side_code == 'S' else h['lq'] < ref_px)]
+                        if sub:
+                            step = ref_px * 0.006
+                            bmap = {}
+                            for h in sub:
+                                bi = round(h['lq'] / step)
+                                b = bmap.setdefault(bi, [0.0, 0.0])
+                                b[0] += float(h['v'])
+                                b[1] += float(h['lq']) * float(h['v'])
+                            best = max(bmap.values(), key=lambda x: x[0])
+                            lpx = round(best[1] / best[0], 6 if ref_px < 1 else 2)
+                            meta_wh = {'source': 'hyperliquid_whale_liq', 'sourceAsOf': wh_ts, 'metricUnit': 'usd_notional', 'gammaUsd1Pct': None}
+                            rows.append([ltype, 'futures', 'Hyperliquid', lpx, rnd((lpx / ref_px - 1) * 100, 3), round(best[0], 0), lbl, meta_wh])
+                            emitted_wh = True
+                    sources['hyperliquid_whale_liq'] = {'status': 'ok' if emitted_wh else 'no_near_cluster', 'sourceAsOf': wh_ts}
+                else:
+                    sources['hyperliquid_whale_liq'] = {'status': 'symbol_absent', 'sourceAsOf': wh_ts}
+            else:
+                sources['hyperliquid_whale_liq'] = {'status': 'stale_archived', 'sourceAsOf': wh_ts}
         except Exception:
             pass
 
-    # 4. Deribit / GEX 期权墙（读取本地 gex-snapshot.json）
+    # 4. Deribit / GEX 期权墙（严格 <=2h 时效门禁；Gamma 暴露 $/1% 独立存列，绝不伪造挂单名义额或保底 50万）
     gx_file = ROOT / 'gex-snapshot.json'
     if gx_file.exists() and ref_px:
         try:
             gx = json.loads(gx_file.read_text(encoding='utf8'))
             g_item = next((x for x in (gx.get('symbols') or gx.get('list') or []) if x.get('sym') == f'{sym}USDT'), None)
             if g_item:
-                oi_est = abs(float(g_item.get('netGex') or 1.0)) * 1e6
-                for key, lbl in (('cw', '期权 CallWall 压力墙'), ('pw', '期权 PutWall 支撑墙'), ('hvl', '期权 HVL 零Gamma线')):
-                    val = rnd(g_item.get(key), 4)
-                    if val and val > 0 and abs(val - ref_px) / ref_px <= 0.15:
-                        rows.append(['option_max_pain', 'options', 'Deribit 期权', val, rnd((val / ref_px - 1) * 100, 3), round(max(500_000, oi_est), 0), lbl])
+                raw_gt = g_item.get('updatedAt') or gx.get('updatedAt') or gx.get('generatedAt')
+                g_ts = int(raw_gt) if isinstance(raw_gt, (int, float)) and raw_gt > 0 else None
+                if g_ts and -60_000 <= (now_ms - g_ts) <= MAX_LEVEL_SOURCE_AGE_MS:
+                    raw_net = g_item.get('netGex')
+                    gamma_usd = round(float(raw_net) * 1e6, 0) if isinstance(raw_net, (int, float)) and not isinstance(raw_net, bool) and math.isfinite(float(raw_net)) else None
+                    emitted_gx = False
+                    for key, gtype, lbl, use_gamma in (
+                        ('cw', 'gex_call_wall', '期权 CallWall 压力墙', True),
+                        ('pw', 'gex_put_wall', '期权 PutWall 支撑墙', True),
+                        ('hvl', 'gex_hvl', '期权 HVL 零Gamma线', False),
+                    ):
+                        val = rnd(g_item.get(key), 4)
+                        if val and val > 0 and abs(val - ref_px) / ref_px <= 0.15:
+                            g_val = gamma_usd if use_gamma else None
+                            meta_gx = {
+                                'source': 'gex_options',
+                                'sourceAsOf': g_ts,
+                                'metricUnit': 'usd_gamma_1pct' if g_val is not None else 'model_level',
+                                'gammaUsd1Pct': g_val,
+                            }
+                            rows.append([gtype, 'options', 'Deribit 期权', val, rnd((val / ref_px - 1) * 100, 3), None, lbl, meta_gx])
+                            emitted_gx = True
+                    sources['gex_options'] = {'status': 'ok' if emitted_gx else 'out_of_band', 'sourceAsOf': g_ts}
+                else:
+                    sources['gex_options'] = {'status': 'stale_archived', 'sourceAsOf': g_ts}
         except Exception:
             pass
 
     if not rows or not ref_px:
         raise RuntimeError(f'{sym} 公开多源关键价位均不可用')
     rows.sort(key=lambda r: -(r[3] or 0))
-    return {'t': int(time.time() * 1000), 'px': round(ref_px, 6 if ref_px < 1 else 2), 'st': 'public-depth-whale-gex', 'rows': rows}
+    valid_ts = [r[7]['sourceAsOf'] for r in rows if len(r) > 7 and isinstance(r[7], dict) and isinstance(r[7].get('sourceAsOf'), int)]
+    eff_as_of = min(valid_ts) if valid_ts else int(time.time() * 1000)
+    return {
+        't': eff_as_of,
+        'sourceAsOf': eff_as_of,
+        'generatedAt': int(time.time() * 1000),
+        'px': round(ref_px, 6 if ref_px < 1 else 2),
+        'st': 'public-depth-whale-gex',
+        'sources': sources,
+        'rows': rows,
+    }
 
 
 def fetch_levels(sym, limit=12):
     """Key price levels: order-book walls / liquidation clusters / option max pain."""
     d = cg_api('/api/coin/overview/key-levels', {'symbol': sym, 'range': '24h', 'limit': str(limit)})
     v = (d or {}).get('values') or {}
+    raw_rt = d.get('readTime')
+    read_ts = int(raw_rt) if isinstance(raw_rt, (int, float)) and raw_rt > 0 else None
     rows = []
     for r in v.get('rows') or []:
+        amt = rnd(r.get('amountUsd'), 0)
+        meta = {
+            'source': 'coinglass_key_levels',
+            'sourceAsOf': read_ts,
+            'metricUnit': 'usd_notional' if amt is not None else 'model_level',
+            'gammaUsd1Pct': None,
+        }
         rows.append([r.get('type'), r.get('market') or '', r.get('exchange') or '',
                      r.get('price'), rnd(r.get('distancePercent'), 3),
-                     rnd(r.get('amountUsd'), 0), r.get('label') or ''])
+                     amt, r.get('label') or '', meta])
     if not rows:
         # 空 rows = 协议/鉴权变了，不能当成「没有关键价位」写进快照
         raise RuntimeError('rows 为空 status=%s supported=%s' % (d.get('status'), v.get('supported')))
-    return {'t': d.get('readTime'), 'px': v.get('referencePrice'), 'st': d.get('status'),
+    return {'t': read_ts, 'sourceAsOf': read_ts, 'px': v.get('referencePrice'), 'st': d.get('status'),
+            'sources': {'coinglass_key_levels': {'status': 'ok', 'sourceAsOf': read_ts}},
             'rows': rows}
 
 

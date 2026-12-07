@@ -47,6 +47,8 @@ jobs:
           if git diff --cached --quiet; then
             echo 'No changes to commit'
           else
+            python3 tools/build_deploy_zip.py
+            git add hl-whale-cache.json oi-radar-deploy.zip
             git commit -m 'chore: refresh HL whale cache'
             git push
           fi

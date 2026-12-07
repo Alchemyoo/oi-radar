@@ -10,6 +10,7 @@ git add hl-whale-cache.json
 if git diff --cached --quiet; then
   echo "no changes"
 else
+  [ -f tools/build_deploy_zip.py ] && python3 tools/build_deploy_zip.py && git add oi-radar-deploy.zip
   git -c user.name=alpha-collector -c user.email=alpha-collector@tokyo commit -q -m "chore: refresh HL whale cache"
   git push -q origin main
   echo "pushed"
