@@ -47,7 +47,7 @@ def top_liquid_symbols(limit=28):
     return [x['symbol'] for x in rows[:limit]]
 
 
-def fetch_symbol_bundle(sym, daily_limit=30, hourly_limit=500):
+def fetch_symbol_bundle(sym, daily_limit=30, hourly_limit=720):
     """拉取单币日线 K 线 + 日级 OI 历史 + 1h K 线 + 1h OI 历史（均为已收盘对齐）。"""
     now_ms = int(time.time() * 1000)
     today0 = (now_ms // DAY_MS) * DAY_MS
@@ -186,6 +186,105 @@ def vec_wilder_atr(h, l, c, period=14):
     return out
 
 
+def calc_avwap_causal(h, l, c, v, s_len=6):
+    """与前端 SmcCore.anchoredVwap 严格同构的零前视波段锚定 AVWAP（仅在 i >= cand + s_len 摆动确认后切换锚点）。"""
+    n = c.size
+    typ = (h + l + c) / 3.0
+    bull_avwap = np.full(n, np.nan)
+    bear_avwap = np.full(n, np.nan)
+    lo_idx = 0
+    hi_idx = 0
+    for i in range(n):
+        cand = i - s_len
+        if cand >= s_len:
+            cl = l[cand]
+            if all(cl <= l[cand - k] and cl <= l[cand + k] for k in range(1, s_len + 1)) and any(
+                cl < l[cand - k] or cl < l[cand + k] for k in range(1, s_len + 1)
+            ):
+                lo_idx = cand
+            ch = h[cand]
+            if all(ch >= h[cand - k] and ch >= h[cand + k] for k in range(1, s_len + 1)) and any(
+                ch > h[cand - k] or ch > h[cand + k] for k in range(1, s_len + 1)
+            ):
+                hi_idx = cand
+        if i >= 2:
+            v_lo = float(np.sum(v[lo_idx : i + 1]))
+            if v_lo > 0:
+                bull_avwap[i] = float(np.sum(typ[lo_idx : i + 1] * v[lo_idx : i + 1]) / v_lo)
+            v_hi = float(np.sum(v[hi_idx : i + 1]))
+            if v_hi > 0:
+                bear_avwap[i] = float(np.sum(typ[hi_idx : i + 1] * v[hi_idx : i + 1]) / v_hi)
+    return bull_avwap, bear_avwap
+
+
+def calc_vp_causal(h, l, c, v, end_idx, win=72, n_bins=24):
+    """与前端 SmcCore.volumeProfile 严格同构的因果固定窗口成交量分布（70% 价值区 VAH/VAL、POC 与分箱直方图）。"""
+    s = max(0, end_idx - win + 1)
+    lo = float(np.min(l[s : end_idx + 1]))
+    hi = float(np.max(h[s : end_idx + 1]))
+    if not (hi > lo):
+        px = float(c[end_idx])
+        return {'poc': px, 'vah': px, 'val': px, 'hist': np.ones(n_bins), 'lo': px, 'step': 1.0, 'tot': float(n_bins)}
+    step = (hi - lo) / n_bins
+    hist = np.zeros(n_bins, dtype=float)
+    for k in range(s, end_idx + 1):
+        vk = max(0.0, float(v[k]))
+        if vk <= 0:
+            continue
+        b0 = min(n_bins - 1, max(0, int((l[k] - lo) / step)))
+        b1 = min(n_bins - 1, max(0, int((h[k] - lo) / step)))
+        hist[b0 : b1 + 1] += (vk * 0.5) / (b1 - b0 + 1)
+        tp = (h[k] + l[k] + c[k]) / 3.0
+        bt = min(n_bins - 1, max(0, int((tp - lo) / step)))
+        hist[bt] += vk * 0.5
+    tot = float(np.sum(hist))
+    if tot <= 0:
+        return {'poc': float(c[end_idx]), 'vah': hi, 'val': lo, 'hist': hist, 'lo': lo, 'step': step, 'tot': 0.0}
+    poc_bin = int(np.argmax(hist))
+    va_lo = va_hi = poc_bin
+    acc = float(hist[poc_bin])
+    target = tot * 0.70
+    while acc < target and (va_lo > 0 or va_hi < n_bins - 1):
+        up_v = float(hist[va_hi + 1]) if va_hi + 1 < n_bins else -1.0
+        dn_v = float(hist[va_lo - 1]) if va_lo - 1 >= 0 else -1.0
+        if up_v >= dn_v:
+            va_hi += 1
+            acc += max(0.0, up_v)
+        else:
+            va_lo -= 1
+            acc += max(0.0, dn_v)
+    return {
+        'poc': lo + (poc_bin + 0.5) * step,
+        'val': lo + va_lo * step,
+        'vah': lo + (va_hi + 1) * step,
+        'hist': hist,
+        'lo': lo,
+        'step': step,
+        'tot': tot,
+    }
+
+
+def eval_pathway_profile(vp, entry, target_px, atr_val, is_long):
+    """与前端 SmcCore.evalPathwayProfile 严格同构的路径筹码阻力与低量通道评估。"""
+    hist = vp['hist']
+    n_bins = len(hist)
+    mean_bin = vp['tot'] / n_bins if vp['tot'] > 0 else 0.0
+    if mean_bin <= 0 or vp['step'] <= 0:
+        return 1.0, 1.0, False, False, True
+    p_min, p_max = (entry, target_px) if target_px > entry else (target_px, entry)
+    span = p_max - p_min
+    z0, z1 = p_min + span * 0.15, p_min + span * 0.85
+    b0 = min(n_bins - 1, max(0, int((z0 - vp['lo']) / vp['step'])))
+    b1 = min(n_bins - 1, max(0, int((z1 - vp['lo']) / vp['step'])))
+    sub = hist[b0 : b1 + 1]
+    max_dens = float(np.max(sub) / mean_bin) if sub.size else 1.0
+    mean_dens = float(np.mean(sub) / mean_bin) if sub.size else 1.0
+    in_va = (entry >= vp['val'] - atr_val * 0.25) if is_long else (entry <= vp['vah'] + atr_val * 0.25)
+    heavy_wall = max_dens > 2.10
+    lvn_corridor = (not heavy_wall) and (mean_dens <= 1.15)
+    return max_dens, mean_dens, heavy_wall, lvn_corridor, in_va
+
+
 def score_multi_factor(d_p, d_oi, vr, mb, close, vwap, fr=None):
     """与 index.html scoreIntradayFactors 严格逐项同构的多因子条件评分纯函数（费率未知恒计 0 分）。"""
     score = 20 if (d_p * mb > 0) else (10 if abs(mb) < 1.0 else 5)
@@ -288,7 +387,7 @@ def _build_24h_ret_map(bundle):
     return out
 
 
-def compute_score_and_exit_validation(bundles, cost_pct=0.10):
+def compute_score_and_exit_validation(bundles, cost_pct=0.10, return_ablation=False):
     """在严格时间连续的 1h 真实历史矩阵上计算：
     1) 独立 1h 多因子动量分四档（<50, 50-60, 60-75, >=75，共享线上权重纯函数）在未来精确 +4h 的扣费净收益；
     2) 顺势结构信号在不同 TP1 比例 × 最大持仓小时数下的净 R 稳健性矩阵（信号与持仓窗口均严禁跨时间断档）。
@@ -304,6 +403,9 @@ def compute_score_and_exit_validation(bundles, cost_pct=0.10):
     grid_r = {cfg: [] for cfg in grid_configs}
     grid_timeout = {cfg: 0 for cfg in grid_configs}
     grid_count = 0
+
+    # 结构回踩二级过滤消融实验（固定同一组主触发信号，严格满足 kept + rejected === baseline）
+    ablation_records = []
 
     cost_frac = cost_pct / 100.0
 
@@ -329,13 +431,83 @@ def compute_score_and_exit_validation(bundles, cost_pct=0.10):
             e50 = vec_ema(c, 50)
             atr = vec_wilder_atr(h, l, c, 14)
             typ = (h + l + c) / 3.0
+            bull_av, bear_av = calc_avwap_causal(h, l, c, v, s_len=6)
 
             cd_until = 0
+            ab_cd_until = 0
             # i + 4 < n 且处于同一连续段 => ts[i + 4] - ts[i] === 4 * HOUR_MS 严格成立
             for i in range(30, n - 4):
                 t_cur = int(ts[i])
                 if int(ts[i + 4]) - t_cur != 4 * HOUR_MS or t_cur - int(ts[i - 30]) != 30 * HOUR_MS:
                     continue
+                # ④ 独立全段（无 OI 历史窗口截断限制）固定主信号消融对照：48h 持仓窗口同柱先止损，检验 AVWAP 与 72h 成交量分布二级过滤净增益
+                if i >= 72 and i >= ab_cd_until and atr[i] > 0 and i + 48 < n and int(ts[i + 48]) - t_cur == 48 * HOUR_MS:
+                    rng_ab = max(1e-9, h[i] - l[i])
+                    bull_ab = e20[i] > e50[i] and min(l[i - 2 : i + 1]) <= e20[i] * 1.003 and c[i] > e20[i] and c[i] > o[i] and (c[i] - l[i]) / rng_ab >= 0.6
+                    bear_ab = e20[i] < e50[i] and max(h[i - 2 : i + 1]) >= e20[i] * 0.997 and c[i] < e20[i] and c[i] < o[i] and (h[i] - c[i]) / rng_ab >= 0.6
+                    if bull_ab or bear_ab:
+                        is_long_ab = bool(bull_ab)
+                        en_ab = float(c[i])
+                        sd_ab = max(float(atr[i]) * 1.8, en_ab * 0.015)
+                        if sd_ab / en_ab <= 0.068:
+                            sl_ab = en_ab - sd_ab if is_long_ab else en_ab + sd_ab
+                            tp1_ab = en_ab + sd_ab * 0.80 if is_long_ab else en_ab - sd_ab * 0.80
+                            tp2_ab = en_ab + sd_ab * 2.10 if is_long_ab else en_ab - sd_ab * 2.10
+                            ur_ab = sd_ab / en_ab + cost_frac
+                            be_ab = en_ab * (1.0 + cost_frac + (sd_ab / en_ab) * 0.05) if is_long_ab else en_ab * (1.0 - cost_frac - (sd_ab / en_ab) * 0.05)
+                            ab_cd_until = i + 6
+                            hit1_ab = False
+                            csl_ab = sl_ab
+                            rem_ab = 1.0
+                            r_ab = 0.0
+                            closed_ab = False
+                            for j in range(i + 1, i + 49):
+                                if is_long_ab:
+                                    if l[j] <= csl_ab:
+                                        r_ab += rem_ab * (((csl_ab - en_ab) / en_ab - cost_frac) / ur_ab)
+                                        closed_ab = True
+                                        break
+                                    if not hit1_ab and h[j] >= tp1_ab:
+                                        r_ab += 0.72 * (((tp1_ab - en_ab) / en_ab - cost_frac) / ur_ab)
+                                        rem_ab = 0.28
+                                        hit1_ab = True
+                                        csl_ab = be_ab
+                                        continue
+                                    if hit1_ab and h[j] >= tp2_ab:
+                                        r_ab += rem_ab * (((tp2_ab - en_ab) / en_ab - cost_frac) / ur_ab)
+                                        closed_ab = True
+                                        break
+                                else:
+                                    if h[j] >= csl_ab:
+                                        r_ab += rem_ab * (((en_ab - csl_ab) / en_ab - cost_frac) / ur_ab)
+                                        closed_ab = True
+                                        break
+                                    if not hit1_ab and l[j] <= tp1_ab:
+                                        r_ab += 0.72 * (((en_ab - tp1_ab) / en_ab - cost_frac) / ur_ab)
+                                        rem_ab = 0.28
+                                        hit1_ab = True
+                                        csl_ab = be_ab
+                                        continue
+                                    if hit1_ab and l[j] <= tp2_ab:
+                                        r_ab += rem_ab * (((en_ab - tp2_ab) / en_ab - cost_frac) / ur_ab)
+                                        closed_ab = True
+                                        break
+                            if not closed_ab:
+                                lc_ab = c[i + 48]
+                                ret_ab = ((lc_ab - en_ab) / en_ab if is_long_ab else (en_ab - lc_ab) / en_ab) - cost_frac
+                                r_ab += rem_ab * (ret_ab / ur_ab)
+                            av_ref = bull_av[i] if is_long_ab else bear_av[i]
+                            av_ok = bool(np.isfinite(av_ref)) and ((en_ab >= av_ref - atr[i] * 0.15) if is_long_ab else (en_ab <= av_ref + atr[i] * 0.15))
+                            vp_ab = calc_vp_causal(h, l, c, v, i, win=72, n_bins=24)
+                            _, _, heavy_wall, lvn_corridor, in_va = eval_pathway_profile(vp_ab, en_ab, tp1_ab, float(atr[i]), is_long_ab)
+                            vp_ok = (not heavy_wall) and in_va
+                            ablation_records.append({
+                                'r': float(r_ab),
+                                'av_ok': av_ok,
+                                'vp_ok': vp_ok,
+                                'lvn_ok': av_ok and vp_ok and lvn_corridor,
+                            })
+
                 t_end = t_cur + HOUR_MS
                 oi_now = oi_map.get(t_end)
                 oi_prev = oi_map.get(t_end - HOUR_MS)
@@ -466,6 +638,43 @@ def compute_score_and_exit_validation(bundles, cost_pct=0.10):
             'timeoutPct': round(grid_timeout[(w_tp1, mh)] / n_tr * 100.0, 1) if n_tr else None,
             'isProdActive': (int(round(w_tp1 * 100)) == 72 and mh == 48),
         })
+    ablation_defs = [
+        ('baseline', '0. 基线：顺势 EMA20 回踩（无二级过滤）', lambda x: True, False),
+        ('avwap_hold', '1. + 波段锚定 AVWAP 成本防线', lambda x: x['av_ok'], False),
+        ('vp_no_wall', '2. + 72h 成交量分布价值区与无重度筹码墙', lambda x: x['vp_ok'], False),
+        ('avwap_vp', '3. + AVWAP 成本防线 × 成交量分布双共振', lambda x: x['av_ok'] and x['vp_ok'], True),
+        ('avwap_vp_lvn', '4. + AVWAP × VP × LVN 低阻真空通道（S级优选）', lambda x: x['lvn_ok'], False),
+    ]
+    base_n = len(ablation_records)
+    ablation_rows = []
+    for key_ab, lbl_ab, pred, is_active in ablation_defs:
+        kept = np.array([x['r'] for x in ablation_records if pred(x)], dtype=float)
+        rej = np.array([x['r'] for x in ablation_records if not pred(x)], dtype=float)
+        nk = int(kept.size)
+        nr = int(rej.size)
+        wins_k = kept[kept > 0]
+        loss_k = kept[kept <= 0]
+        pf_k = float(np.sum(wins_k) / abs(np.sum(loss_k))) if (nk > 0 and loss_k.size > 0 and np.sum(loss_k) < 0) else None
+        se_k = float(np.std(kept, ddof=1) / math.sqrt(nk)) if nk > 1 else None
+        mr_k = float(np.mean(kept)) if nk else None
+        ts_k = (mr_k / se_k) if (mr_k is not None and se_k and se_k > 1e-12) else None
+        ablation_rows.append({
+            'key': key_ab,
+            'label': lbl_ab,
+            'n': nk,
+            'retainPct': round(nk / base_n * 100.0, 1) if base_n > 0 else None,
+            'winRate': round(float(np.mean(kept > 0) * 100.0), 1) if nk else None,
+            'meanR': round(mr_k, 3) if mr_k is not None else None,
+            'totR': round(float(np.sum(kept)), 2) if nk else 0.0,
+            'pf': round(pf_k, 2) if pf_k is not None else None,
+            'tStat': round(ts_k, 2) if ts_k is not None else None,
+            'rejectedN': nr,
+            'rejectedMeanR': round(float(np.mean(rej)), 3) if nr else None,
+            'isProdActive': is_active,
+        })
+
+    if return_ablation:
+        return score_summary, hold_grid, ablation_rows, hourly_obs, grid_count
     return score_summary, hold_grid, hourly_obs, grid_count
 
 
@@ -494,7 +703,7 @@ def main():
         raise RuntimeError(f'成功拉取的标的过少 ({len(bundles)})，中止生成')
 
     quad_res, total_daily_obs = compute_quadrant_validation(bundles, cost_pct=cost_pct)
-    score_res, hold_grid, total_hourly_obs, total_grid_signals = compute_score_and_exit_validation(bundles, cost_pct=cost_pct)
+    score_res, hold_grid, ablation_rows, total_hourly_obs, total_grid_signals = compute_score_and_exit_validation(bundles, cost_pct=cost_pct, return_ablation=True)
     prov = summarize_bundle_provenance(bundles)
 
     payload = {
@@ -506,11 +715,12 @@ def main():
             'universeCount': len(bundles),
             'symbols': [b['sym'] for b in bundles],
             'dailyWindowDays': 30,
-            'hourlyBarsPerSymbol': 500,
+            'hourlyBarsPerSymbol': 720,
             'totalDailyObs': total_daily_obs,
             'totalHourlyObs': total_hourly_obs,
             'totalHourlyGaps': prov['totalHourlyGaps'],
             'totalExitSignals': total_grid_signals,
+            'totalAblationBaseSignals': ablation_rows[0]['n'] if ablation_rows else 0,
             'roundTripCostBps': args.cost_bps,
             'datasetSha256': prov['datasetSha256'],
         },
@@ -526,6 +736,11 @@ def main():
         'exitGridValidation': {
             'note': '顺势 EMA20 回踩确认结构在保守同柱先止损规则下的 TP1 分仓比例 × 时间止损网格实证（★ 为 v3 现行生产参数）。',
             'rows': hold_grid,
+        },
+        'avwapVpAblation': {
+            'title': '结构回踩二级过滤消融实证：零前视锚定 AVWAP × 72h 成交量分布（同触发点扣费对照）',
+            'note': '固定同一批顺势 EMA20 回踩主信号触发点（TP1=0.80R 平72%推保本 + 48h 时间止损，扣除双边成本），严格满足「保留子集 + 剔除子集 === 基线全集」，直接检验剔除破 AVWAP 成本防线与前方重度筹码峰阻力单的净增益。',
+            'rows': ablation_rows,
         },
         'warnings': [
             '离线统计属于历史条件分布描述，含当前活跃标的幸存者偏差与跨币横截面相关性，t 统计量未做聚类稳健修正。',

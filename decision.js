@@ -339,6 +339,8 @@
     const canRs=(typeof SmcCore!=='undefined'&&typeof SmcCore.calcRegimeSwitch==='function');
     const rsData=(canRs&&n>=60)?SmcCore.calcRegimeSwitch(closedLtf):null;
     const hRs=(canRs&&closedHtf.length>=60)?SmcCore.calcRegimeSwitch(closedHtf):null;
+    const canAv=(typeof SmcCore!=='undefined'&&typeof SmcCore.anchoredVwap==='function'&&typeof SmcCore.volumeProfile==='function'&&typeof SmcCore.evalPathwayProfile==='function');
+    const avData=(canAv&&n>=20)?SmcCore.anchoredVwap(closedLtf,6):null;
 
     const bMap=new Map();
     let bC=[],bE10=[],bE20=[],bE50=[],bRs=null;
@@ -428,16 +430,23 @@
 
       if(i>=cdUntil){
         let sig=null;
-        /* 战法 ①：顺势 EMA10/20 回踩/反抽确认（兼容成熟多头与右侧拐头趋势） */
+        /* 战法 ①：顺势 EMA10/20 回踩/反抽确认（叠加零前视锚定 AVWAP 成本防线与 72 柱成交量分布厚墙过滤） */
         if(adxCur>=minAdx&&(isSwing||er>=0.22)){
           const pullLong=pLo3<=e20[i]*1.004||(adxCur>=(isSwing?33:27)&&e10[i]>e20[i]&&pLo3<=e10[i]*1.004&&c>e10[i]);
           const pullShort=pHi3>=e20[i]*0.996||(adxCur>=(isSwing?33:27)&&e10[i]<e20[i]&&pHi3>=e10[i]*0.996&&c<e10[i]);
-          if((bBull||ex24>=3.5)&&(hFullBull||hTurnBull)&&noLateLong&&e20[i]>e50[i]&&pullLong&&c>e20[i]&&c>o&&clvB>=0.58&&(b.delta>0||cvd4Pct>=3.0)&&rsi[i]>=43){
+          const avHoldL=!avData||!fin(avData.bull[i])||c>=avData.bull[i]-a*0.15;
+          const avHoldS=!avData||!fin(avData.bear[i])||c<=avData.bear[i]+a*0.15;
+          if((bBull||ex24>=3.5)&&(hFullBull||hTurnBull)&&noLateLong&&avHoldL&&e20[i]>e50[i]&&pullLong&&c>e20[i]&&c>o&&clvB>=0.58&&(b.delta>0||cvd4Pct>=3.0)&&rsi[i]>=43){
             const sl=Math.min(swLo8-a*slBuf,c-a*slAtr,c*(1-minStop));
-            if((c-sl)/c<=effMaxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*tp2R]}
-          }else if((bBear||ex24<=-3.5)&&(hFullBear||hTurnBear)&&noLateShort&&e20[i]<e50[i]&&pullShort&&c<e20[i]&&c<o&&clvS>=0.58&&(b.delta<0||cvd4Pct<=-3.0)&&rsi[i]<=57){
+            if((c-sl)/c<=effMaxStop){const rk=c-sl;sig=['long','market',c,sl,c+rk*tp1R,c+rk*tp2R,'pull']}
+          }else if((bBear||ex24<=-3.5)&&(hFullBear||hTurnBear)&&noLateShort&&avHoldS&&e20[i]<e50[i]&&pullShort&&c<e20[i]&&c<o&&clvS>=0.58&&(b.delta<0||cvd4Pct<=-3.0)&&rsi[i]<=57){
             const sl=Math.max(swHi8+a*slBuf,c+a*slAtr,c*(1+minStop));
-            if((sl-c)/c<=maxStop){const rk=sl-c;sig=['short','market',c,sl,c-rk*tp1R,c-rk*tp2R]}
+            if((sl-c)/c<=maxStop){const rk=sl-c;sig=['short','market',c,sl,c-rk*tp1R,c-rk*tp2R,'pull']}
+          }
+          if(sig&&sig[6]==='pull'&&canAv&&i>=72){
+            const vpI=SmcCore.volumeProfile(closedLtf,i,{win:72,bins:24});
+            const ppI=SmcCore.evalPathwayProfile(vpI,sig[2],sig[4],a,sig[0]);
+            if(ppI.heavyWall||!ppI.inValueSupport)sig=null;
           }
         }
 
@@ -546,6 +555,14 @@
             const sl=Math.max(swHi8+a*slBuf,pullPx+a*slAtr,pullPx*(1+minStop));
             if((sl-pullPx)/pullPx<=maxStop){const rk=sl-pullPx;lSig=['short',pullPx,sl,pullPx-rk*tp1R,pullPx-rk*tp2R]}
           }
+        }
+        if(lSig&&canAv&&i>=72){
+          const avLimOk=lSig[0]==='long'
+            ?(!avData||!fin(avData.bull[i])||lSig[1]>=avData.bull[i]-a*0.35)
+            :(!avData||!fin(avData.bear[i])||lSig[1]<=avData.bear[i]+a*0.35);
+          const vpL=SmcCore.volumeProfile(closedLtf,i,{win:72,bins:24});
+          const ppL=SmcCore.evalPathwayProfile(vpL,lSig[1],lSig[3],a,lSig[0]);
+          if(!avLimOk||ppL.extremeWall||!ppL.inValueSupport)lSig=null;
         }
         if(lSig){
           limTrig++;
@@ -947,6 +964,12 @@
     const adx=fin(adxArr[lastIdx])?adxArr[lastIdx]:20;
     const er=calcEffRatio(closedLtf,lastIdx,16);
     const vwap=calcRollingVwap(closedLtf,lastIdx,isSwing?24:96)||livePx;
+    const canAv=(typeof SmcCore!=='undefined'&&typeof SmcCore.anchoredVwap==='function'&&typeof SmcCore.volumeProfile==='function'&&typeof SmcCore.evalPathwayProfile==='function');
+    const avSeries=(canAv&&n>=20)?SmcCore.anchoredVwap(closedLtf,6):null;
+    const vp72=(canAv&&n>=24)?SmcCore.volumeProfile(closedLtf,lastIdx,{win:Math.min(72,n),bins:24}):null;
+    const avRef=avSeries?(isLong?avSeries.bull[lastIdx]:avSeries.bear[lastIdx]):null;
+    const avHold=(!fin(avRef))?true:(isLong?(livePx>=avRef-atr*0.15):(livePx<=avRef+atr*0.15));
+    const avLimOk=(!fin(avRef))?true:(isLong?(livePx>=avRef-atr*0.35):(livePx<=avRef+atr*0.35));
 
     const htfFullTrend=isLong
       ?(hc[hi]>he20[hi]&&he20[hi]>he50[hi])
@@ -1009,8 +1032,8 @@
     const lastB=closedLtf[lastIdx],lastRng=Math.max(1e-9,lastB.h-lastB.l);
     const lastClv=isLong?(lastB.c-lastB.l)/lastRng:(lastB.h-lastB.c)/lastRng;
 
-    /* === 战法 ①：S/A级 · 顺势 EMA10/20/OB 回踩/反抽闭线确认（支持近2根闭线未跑远确认与右侧拐头趋势） === */
-    if(benchAligned&&htfTrendOk&&adx>=minAdx&&(isSwing||er>=0.20)){
+    /* === 战法 ①：S/A级 · 顺势 EMA10/20/OB 回踩/反抽闭线确认（支持近2根闭线未跑远确认与零前视锚定 AVWAP 成本防线） === */
+    if(benchAligned&&htfTrendOk&&avHold&&adx>=minAdx&&(isSwing||er>=0.20)){
       let swLo8=1e18,swHi8=0;
       for(let k=lastIdx-8;k<=lastIdx;k++){if(closedLtf[k].l<swLo8)swLo8=closedLtf[k].l;if(closedLtf[k].h>swHi8)swHi8=closedLtf[k].h}
 
@@ -1241,7 +1264,7 @@
 
     /* === 战法 ⑦：A/S级 · 主升/主跌动态均线支撑回踩确认挂单（解决强势突破后横盘推进期不追涨、不漏单的痛点） === */
     const limHistoryVerified=!!(wfStats&&(wfStats.limPass||(wfStats.wr>=60&&wfStats.avgR>=0.08&&(wfStats.limAvgR==null||wfStats.limAvgR>=-0.05))));
-    if(!archetype&&limHistoryVerified&&benchAligned&&htfTrendOk&&(hasFreshQuote||Math.abs(livePx-lastB.c)<=atr*0.80)){
+    if(!archetype&&limHistoryVerified&&avLimOk&&benchAligned&&htfTrendOk&&(hasFreshQuote||Math.abs(livePx-lastB.c)<=atr*0.80)){
       const trendStrL=adx>=(isSwing?20:21)||(er>=0.26&&rsData?.chanDir?.[lastIdx]===1&&(e10[lastIdx]-e20[lastIdx])/atr>=0.16);
       const trendStrS=adx>=(isSwing?20:21)||(er>=0.26&&rsData?.chanDir?.[lastIdx]===-1&&(e20[lastIdx]-e10[lastIdx])/atr>=0.16);
       let swLo8=1e18,swHi8=0;
@@ -1357,9 +1380,31 @@
     const netRR2=(tp2Pct-costFrac)/unitLoss;
     if(!(netRR1>=0.68))return null;
 
+    /* 路线一二级过滤：零前视波段锚定 AVWAP × 72柱成交量分布（POC / VAH-VAL / LVN 低阻通道） */
+    const pathVp=(canAv&&vp72)?SmcCore.evalPathwayProfile(vp72,entry,tp1,atr,side):null;
+    const isReversalSweep=archetype.tag.includes('超卖')||archetype.tag.includes('扫损');
+    if(pathVp&&!isReversalSweep){
+      if(!pathVp.inValueSupport&&!avHold)return null;
+      if(execMode==='market'&&pathVp.heavyWall&&!archetype.indep)return null;
+      if(execMode==='limit'&&pathVp.extremeWall)return null;
+    }
+
     /* 多维正期望打分 */
     let score=archetype.baseScore;
     const reasons=[archetype.entryReason];
+
+    if(pathVp){
+      if(avHold&&pathVp.inValueSupport&&pathVp.lvnCorridor){
+        score+=7;
+        reasons.push(`守住波段锚定 AVWAP (${fmtScale(avRef||vwap,entry)}) 与价值区${isLong?'下沿VAL':'上沿VAH'} (${fmtScale(isLong?pathVp.val:pathVp.vah,entry)})，至 TP1 为 LVN 低阻通道 (密度 ${pathVp.meanPathDensity.toFixed(2)}x)`);
+      }else if(avHold&&pathVp.inValueSupport&&!pathVp.heavyWall){
+        score+=4;
+        reasons.push(`站稳波段锚定成本 AVWAP (${fmtScale(avRef||vwap,entry)})，72柱筹码峰 POC ${fmtScale(pathVp.poc,entry)} 未构成近端阻挡`);
+      }else if(pathVp.heavyWall){
+        score-=6;
+        reasons.push(`⚠️ 注意入场至 TP1 路径存在密集筹码峰 POC ${fmtScale(pathVp.poc,entry)} (峰值密度 ${pathVp.maxPathDensity.toFixed(1)}x)`);
+      }
+    }
 
     if((isLong&&bench.bull)||(!isLong&&bench.bear))score+=8;
     if(isLong&&meta.excess24>=2.0){
@@ -1471,7 +1516,8 @@
       quoteAt:hasFreshQuote?effQuoteAt:null,
       planCreatedAt:nowEval,
       priceSource:hasFreshQuote?(meta.priceSource||'ticker'):'kline_close',
-      vwap,atr,adx,cvd4Pct,spreadPct:meta.spreadPct,costPct:costFrac*100,
+      vwap,avwap:fin(avRef)?avRef:null,vpPoc:pathVp?.poc??null,vpVal:pathVp?.val??null,vpVah:pathVp?.vah??null,vpPathDensity:pathVp?.meanPathDensity??null,
+      atr,adx,cvd4Pct,spreadPct:meta.spreadPct,costPct:costFrac*100,
       entry,sl,stopPct,slReason:archetype.slReason,
       tp1,tp1Pct,tp1Src,netRR1,
       tp2,tp2Pct,tp2Src,netRR2,
@@ -2107,7 +2153,7 @@
 
           `<div class="dc-sizing">`+
             `<span>💰 <b>防爆仓算仓</b>（本金 $${fC(sz.acct)} · 实担风险 $${Math.round(sz.effectiveRiskUsd)}）：建议开仓 <b style="color:var(--acc)">$${fC(sz.notional)}</b>（约 <b>${fN(sz.qty,sz.qty>=10?1:4)}</b> ${esc(p.base)} · 实际总杠杆 <b>${sz.realLev.toFixed(2)}x</b>${sz.capped?` · <em style="color:#ffd479;font-style:normal">已触发${sz.maxLev}x安全封顶保护</em>`:''}）</span>`+
-            `<span class="mut">CVD ${pct(p.cvd4Pct,1)} · ADX ${p.adx.toFixed(0)} · ${wfTxt}</span>`+
+            `<span class="mut">CVD ${pct(p.cvd4Pct,1)} · ADX ${p.adx.toFixed(0)}${fin(p.avwap)?` · AVWAP ${fmtScale(p.avwap,ref)}`:''}${fin(p.vpPoc)?` · POC ${fmtScale(p.vpPoc,ref)}`:''} · ${wfTxt}</span>`+
           `</div>`+
 
           `<ul class="dc-reasons">${p.reasons.map(r=>`<li>${esc(r)}</li>`).join('')}</ul>`+

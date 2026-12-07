@@ -43,6 +43,15 @@ test('Freqtrade 式零前视与递归截断检测：未来极端暴涨/暴跌绝
     a.deepEqual(SmcCore.rsi(c1,14).slice(0,T+1),SmcCore.rsi(c0,14));
     a.deepEqual(SmcCore.adx(alt,14).slice(0,T+1),SmcCore.adx(trunc,14));
     a.deepEqual(SmcCore.rollingVwap(alt,24).slice(0,T+1),SmcCore.rollingVwap(trunc,24));
+    const avAlt=SmcCore.anchoredVwap(alt,6),avTrunc=SmcCore.anchoredVwap(trunc,6);
+    a.deepEqual(avAlt.bull.slice(0,T+1),avTrunc.bull,'anchoredVwap.bull 零前视不变');
+    a.deepEqual(avAlt.bear.slice(0,T+1),avTrunc.bear,'anchoredVwap.bear 零前视不变');
+    a.deepEqual(avAlt.bullAnchor.slice(0,T+1),avTrunc.bullAnchor);
+    a.deepEqual(avAlt.bearAnchor.slice(0,T+1),avTrunc.bearAnchor);
+    const vpAlt=SmcCore.volumeProfile(alt,T,{win:72,bins:24}),vpTrunc=SmcCore.volumeProfile(trunc,T,{win:72,bins:24});
+    a.equal(vpAlt.poc,vpTrunc.poc,'volumeProfile.poc 零前视不变');
+    a.equal(vpAlt.vah,vpTrunc.vah,'volumeProfile.vah 零前视不变');
+    a.equal(vpAlt.val,vpTrunc.val,'volumeProfile.val 零前视不变');
 
     /* 2. MarketState.at 在全序列 vs 截断序列上对 T 时刻判定完全一致 */
     const stTrunc=MarketState.at(trunc,T,{intervalMs:H,asOf:trunc[T].endT+1});

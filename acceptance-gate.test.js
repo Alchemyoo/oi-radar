@@ -619,7 +619,9 @@ for sym, lv in (snap.get('levels') or {}).items():
         assert len(r) >= 8 and isinstance(r[7], dict)
         assert 'source' in r[7] and 'sourceAsOf' in r[7] and 'metricUnit' in r[7]
         if st_gex != 'ok':
-            assert r[7].get('source') != 'gex_options' and r[0] != 'option_max_pain', f'{sym} leaked stale gex row {r}'
+            assert r[7].get('source') != 'gex_options', f'{sym} leaked stale gex row {r}'
+        if r[7].get('source') == 'gex_options':
+            assert r[0] != 'option_max_pain' and r[5] is None, f'{sym} gex row fabricated amt or max_pain {r}'
 print('OK')
 `;
   const pyOut=execFileSync(py,['-B','-c',pyCheck,ROOT],{encoding:'utf8'}).trim();

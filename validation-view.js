@@ -293,6 +293,25 @@
       `</tr>`
     ).join('');
 
+    const abList=(d.avwapVpAblation&&Array.isArray(d.avwapVpAblation.rows))?d.avwapVpAblation.rows:[];
+    const abSection=abList.length
+      ?`<b style="font-size:12px;display:block;margin:10px 0 5px">④ ${esc(d.avwapVpAblation.title||'结构回踩二级过滤消融实证：锚定 AVWAP × 72h 成交量分布')}</b>`+
+       `<div class="tblwrap"><table class="tbl"><thead><tr><th>二级过滤条件组合 (同主信号触发集)</th><th>保留 n (占比)</th><th>扣费胜率</th><th>单笔净均 R</th><th>累计总净 R</th><th>PF</th><th>t 统计量</th><th>被剔除子集均 R</th></tr></thead><tbody>`+
+       abList.map(r=>
+         `<tr${r.isProdActive?' style="background:rgba(46,189,133,.08)"':''}>`+
+           `<td>${r.isProdActive?'<span class="bdg pick">★ 门控</span> ':''}<b>${esc(r.label)}</b></td>`+
+           `<td>${r.n}${r.retainPct!=null?` <small class="mut">(${r.retainPct.toFixed(0)}%)</small>`:''}</td>`+
+           `<td>${r.winRate!=null?r.winRate.toFixed(1)+'%':'—'}</td>`+
+           `<td class="${cls(r.meanR)}"><b>${r.meanR!=null?(r.meanR>=0?'+':'')+r.meanR.toFixed(3)+'R':'—'}</b></td>`+
+           `<td class="${cls(r.totR)}">${r.totR!=null?(r.totR>=0?'+':'')+r.totR.toFixed(2)+'R':'—'}</td>`+
+           `<td>${r.pf!=null?r.pf.toFixed(2):'—'}</td>`+
+           `<td class="${fin(r.tStat)&&Math.abs(r.tStat)>=1.96?(r.tStat>0?'up':'down'):'mut'}">${r.tStat!=null?(r.tStat>=0?'+':'')+r.tStat.toFixed(2):'—'}</td>`+
+           `<td class="${cls(r.rejectedMeanR)}">${r.rejectedN>0&&r.rejectedMeanR!=null?(r.rejectedMeanR>=0?'+':'')+r.rejectedMeanR.toFixed(3)+'R ('+r.rejectedN+'笔)':'—'}</td>`+
+         `</tr>`
+       ).join('')+
+       `</tbody></table></div>`
+      :'';
+
     const stamp=d.generatedAt?new Date(d.generatedAt).toISOString().slice(0,16).replace('T',' ')+' UTC':'';
     const sec2Title=d.scoreCalibration?.title||'独立 1h 历史多因子动量基准（共享线上权重函数 · 非日内 15/30/60m 实时采样校准）';
     return `<div class="chips" style="margin:2px 0 8px">`+
@@ -316,6 +335,7 @@
       `<div class="tblwrap" style="margin-bottom:10px"><table class="tbl"><thead><tr><th>1h 多因子基准分档</th><th>样本数 n</th><th>+4h 毛均</th><th>+4h 扣费净均</th><th>扣费胜率</th><th>t 统计量</th></tr></thead><tbody>${bRows}</tbody></table></div>`+
       `<b style="font-size:12px;display:block;margin:8px 0 5px">③ 顺势回踩基准结构：TP1 分仓 × 时间止损向量化网格（保守同柱先止损）</b>`+
       `<div class="tblwrap"><table class="tbl"><thead><tr><th>出场参数组合</th><th>信号数 n</th><th>胜率</th><th>单笔均 R</th><th>PF</th><th>超时强平占比</th></tr></thead><tbody>${gRows}</tbody></table></div>`+
+      abSection+
       `<ul class="mut" style="margin:7px 0 0 16px;font-size:11.5px;line-height:1.55">${(d.warnings||[]).map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`;
   }
 

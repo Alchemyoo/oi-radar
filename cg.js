@@ -288,8 +288,9 @@ function cgRowMeta(x){
 }
 function cgRowMetricUnit(x){
   const m=cgRowMeta(x);
-  if(m&&m.metricUnit)return m.metricUnit;
   const tp=Array.isArray(x)?x[0]:'';
+  if(tp==='option_max_pain')return (Array.isArray(x)&&typeof x[5]==='number'&&Number.isFinite(x[5])&&x[5]>0)?'option_oi_notional':'model_level';
+  if(m&&m.metricUnit)return m.metricUnit;
   if(tp==='gex_call_wall'||tp==='gex_put_wall'||tp==='gex_hvl')return 'model_level';
   return (Array.isArray(x)&&typeof x[5]==='number'&&Number.isFinite(x[5])&&x[5]>0)?'usd_notional':'model_level';
 }
@@ -582,6 +583,8 @@ function cgLevelsPanel(r){
     const pct=(isNotional&&maxAmt>0)?Math.max(3,Math.round(Math.abs(x[5])/maxAmt*100)):0;
     let metricTxt='';
     if(isNotional)metricTxt=cgAmt(x[5]);
+    else if(mUnit==='option_oi_notional'&&typeof x[5]==='number'&&isFinite(x[5])&&x[5]>0)
+      metricTxt='期权持仓名义 '+cgAmt(x[5]);
     else if(mUnit==='usd_gamma_1pct'&&meta&&typeof meta.gammaUsd1Pct==='number'&&isFinite(meta.gammaUsd1Pct))
       metricTxt='净Gamma '+cgSigned(meta.gammaUsd1Pct)+'/1%波动';
     else metricTxt='模型点位 · 无挂单金额';

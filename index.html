@@ -212,10 +212,10 @@ input[type=number]{text-align:right}
     <div class="dt-live-strip" id="dtLiveStrip"></div>
     <div class="dt-tac-card" id="dtTacBox">
       <div class="row" style="justify-content:space-between;gap:6px">
-        <b style="font-size:12px">实战合约 K 线 <span class="mut" id="dtTacNote">叠加 GEX墙/HVL · EMA200±σ 波动轨 · 吊灯云带 · 4H POC · SMC · 算仓线</span></b>
+        <b style="font-size:12px">实战合约 K 线 <span class="mut" id="dtTacNote">叠加 GEX墙/HVL · 锚定AVWAP/72柱筹码分布 · EMA200±σ · 吊灯云带 · SMC · 算仓线</span></b>
         <div class="row" style="gap:5px">
           <div class="seg" id="dtTacTf"><button type="button" data-tf="15m" class="on">15m</button><button type="button" data-tf="1h">1h</button><button type="button" data-tf="4h">4h</button></div>
-          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex" class="on">GEX墙</button><button type="button" data-ly="rs" class="on">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on">VWAP</button><button type="button" data-ly="rk" class="on">算仓线</button><button type="button" data-ly="liq" class="on" title="叠加币安 !forceOrder@arr 实时强平气泡（单柱 ≥$10K，统计下限）">爆仓流</button></div>
+          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex" class="on">GEX墙</button><button type="button" data-ly="rs" class="on">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on" title="叠加滚动VWAP、零前视多空波段锚定AVWAP与72柱成交量分布POC/VAH/VAL">AVWAP/筹码</button><button type="button" data-ly="rk" class="on">算仓线</button><button type="button" data-ly="liq" class="on" title="叠加币安 !forceOrder@arr 实时强平气泡（单柱 ≥$10K，统计下限）">爆仓流</button></div>
         </div>
       </div>
       <div class="dt-tac-wrap"><canvas id="dtTacCanvas"></canvas></div>
@@ -441,15 +441,15 @@ input[type=number]{text-align:right}
 <script src="stock.js?v=20261206-acc1"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
 <script src="live-liq.js?v=20261207-acc3"></script>
-<script src="cg.js?v=20261115-cg31"></script>
-<script src="smc.js?v=20261206-acc1"></script>
-<script src="tac-chart.js?v=20261206-acc1"></script>
+<script src="cg.js?v=20261115-cg32"></script>
+<script src="smc.js?v=20261207-avwap2"></script>
+<script src="tac-chart.js?v=20261207-avwap2"></script>
 <script src="market-state.js?v=20261206-state1"></script>
 <script src="market-state-ui.js?v=20261206-acc1"></script>
 <script src="ledger-replay.js?v=20261206-v3cred"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
-<script src="decision.js?v=20261207-acc3"></script>
-<script src="validation-view.js?v=20261207-acc3"></script>
+<script src="decision.js?v=20261207-avwap1"></script>
+<script src="validation-view.js?v=20261207-avwap1"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];

@@ -40,6 +40,18 @@ test('validation.json：大样本实证数据结构完整、扣费净均值与�
   a.equal(prod.length,1);
   a.equal(prod[0].tp1WeightPct,72);
   a.equal(prod[0].maxHoldHours,48);
+
+  /* 路线一消融实证表：保留子集 + 剔除子集严格等于基线全集，且生产启用项净期望优于基线 */
+  a.ok(v.avwapVpAblation&&Array.isArray(v.avwapVpAblation.rows));
+  const abRows=v.avwapVpAblation.rows;
+  a.equal(abRows.length,5);
+  const baseAb=abRows[0];
+  a.equal(baseAb.key,'baseline');
+  a.ok(baseAb.n>=200);
+  for(const r of abRows.slice(1)){
+    a.equal(r.n+r.rejectedN,baseAb.n,`${r.key} 保留数+剔除数须严格等于基线总信号数`);
+    a.ok(r.meanR>=baseAb.meanR,`${r.key} 二级过滤单笔净期望不低于基线`);
+  }
 });
 
 test('multi-oi-snapshot.json：多所持仓加总、占比归一与 8h 等效费率极差数学自洽',()=>{
@@ -85,6 +97,61 @@ test('ValidationView：币种映射（含 1000 前缀）、三向排序与离线
   a.ok(html.includes('numpy&lt;script&gt;'));
   a.ok(!html.includes('<script>alert'));
   a.ok(html.includes('★ 现行'));
+  a.ok(html.includes('④ 结构回踩二级过滤消融实证'));
+});
+
+test('路线一跨语言同构：Python offline-validator 与 JS SmcCore 的锚定 AVWAP 及 72 柱成交量分布逐点恒等',()=>{
+  const {execFileSync}=require('node:child_process');
+  const SmcCore=require('./smc.js');
+  let py='python';
+  for(const cmd of ['python','python3']){
+    try{execFileSync(cmd,['--version'],{stdio:'ignore'});py=cmd;break}catch(e){}
+  }
+  const bars=Array.from({length:110},(_,i)=>{
+    const c=200+i*0.35+Math.sin(i*0.42)*6.5;
+    const o=c+(i%2?0.8:-0.7),h=Math.max(o,c)+1.9+(i%4)*0.4,l=Math.min(o,c)-1.8-(i%5)*0.35;
+    const v=120+(i%11)*25;
+    return {t:i*3600000,o,h,l,c,v,q:v*c};
+  });
+  const jsAv=SmcCore.anchoredVwap(bars,6);
+  const jsVp=SmcCore.volumeProfile(bars,109,{win:72,bins:24});
+  const jsPath=SmcCore.evalPathwayProfile(jsVp,bars[109].c,bars[109].c+8,3.2,'long');
+
+  const pyCode=`
+import importlib.util, json, sys, numpy as np
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('ov', Path(sys.argv[1]) / 'offline-validator.py')
+ov = importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
+bs = json.loads(sys.argv[2])
+h = np.array([b['h'] for b in bs], dtype=float)
+l = np.array([b['l'] for b in bs], dtype=float)
+c = np.array([b['c'] for b in bs], dtype=float)
+v = np.array([b['v'] for b in bs], dtype=float)
+bull, bear = ov.calc_avwap_causal(h, l, c, v, s_len=6)
+vp = ov.calc_vp_causal(h, l, c, v, 109, win=72, n_bins=24)
+mx, mn, hw, lvn, inva = ov.eval_pathway_profile(vp, float(c[109]), float(c[109] + 8.0), 3.2, True)
+print(json.dumps({
+    'bull': [None if np.isnan(x) else float(x) for x in bull],
+    'bear': [None if np.isnan(x) else float(x) for x in bear],
+    'poc': vp['poc'], 'vah': vp['vah'], 'val': vp['val'],
+    'mx': mx, 'mn': mn, 'hw': hw, 'lvn': lvn, 'inva': inva
+}))
+`;
+  const pyOut=JSON.parse(execFileSync(py,['-B','-c',pyCode,__dirname,JSON.stringify(bars)],{encoding:'utf8'}));
+  for(let i=0;i<bars.length;i++){
+    if(jsAv.bull[i]==null)a.equal(pyOut.bull[i],null);
+    else a.ok(Math.abs(jsAv.bull[i]-pyOut.bull[i])<1e-9,`bull[${i}]`);
+    if(jsAv.bear[i]==null)a.equal(pyOut.bear[i],null);
+    else a.ok(Math.abs(jsAv.bear[i]-pyOut.bear[i])<1e-9,`bear[${i}]`);
+  }
+  a.ok(Math.abs(jsVp.poc-pyOut.poc)<1e-9,'VP POC 跨语言恒等');
+  a.ok(Math.abs(jsVp.vah-pyOut.vah)<1e-9,'VP VAH 跨语言恒等');
+  a.ok(Math.abs(jsVp.val-pyOut.val)<1e-9,'VP VAL 跨语言恒等');
+  a.ok(Math.abs(jsPath.maxPathDensity-pyOut.mx)<1e-9);
+  a.ok(Math.abs(jsPath.meanPathDensity-pyOut.mn)<1e-9);
+  a.equal(jsPath.heavyWall,pyOut.hw);
+  a.equal(jsPath.lvnCorridor,pyOut.lvn);
+  a.equal(jsPath.inValueSupport,pyOut.inva);
 });
 
 test('离线验证工作流与服务端定时配置齐全',()=>{

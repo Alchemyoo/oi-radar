@@ -117,8 +117,12 @@ const SmcCore=(function(){
       if(liveFvgs.some(f=>f.dir===sDir)){score+=15;parts.push('FVG 15')}
       if(sDir===1?(last-lastSweepSellBar<=30):(last-lastSweepBuyBar<=30)){score+=15;parts.push('扫单 15')}
     }
+    const av=calcAnchoredVwap(bars,6);
+    const vp=calcVolumeProfile(bars,last,{win:Math.min(72,n),bins:24});
     return {dir:sDir,lastEvent,swingHigh,swingLow,pdPos,atr:atrNow,obs:liveObs,fvgs:liveFvgs,eq:eq.slice(-8),
       bsl:unsweptBsl.slice(0,3),ssl:unsweptSsl.slice(0,3),
+      avwap:{bull:av.bull[last],bear:av.bear[last],bullAnchor:av.bullAnchor[last],bearAnchor:av.bearAnchor[last]},
+      vp:vp?{poc:vp.poc,vah:vp.vah,val:vp.val,pocShare:vp.pocShare}:null,
       score:Math.min(100,score),scoreParts:parts,events,barCount:n,lastClose:close,lastBar:last,bars};
   }
 
@@ -331,7 +335,144 @@ const SmcCore=(function(){
       stopPct,costFrac,unitLoss,notional,rawNotional,capped,maxLev,realLev,qty,margin5x:notional/5
     };
   }
+  /* 零前视波段锚定 AVWAP：严格仅在摆动高低点完全确认后 (i >= cand + sLen) 才切换锚点，保证任意前缀截断 100% 恒等 */
+  function calcAnchoredVwap(bars,sLen=6){
+    const len=Array.isArray(bars)?bars.length:0;
+    const bull=new Array(len).fill(null),bear=new Array(len).fill(null);
+    const bullAnchor=new Array(len).fill(0),bearAnchor=new Array(len).fill(0);
+    if(!len)return {bull,bear,bullAnchor,bearAnchor};
+    const L=Math.max(2,sLen|0);
+    const typ=new Array(len),vol=new Array(len);
+    for(let i=0;i<len;i++){
+      const b=bars[i],tp=(b.h+b.l+b.c)/3;
+      typ[i]=tp;
+      vol[i]=b.v>0?b.v:(b.q>0&&tp>0?b.q/tp:0);
+    }
+    let loIdx=0,hiIdx=0;
+    for(let i=0;i<len;i++){
+      const cand=i-L;
+      if(cand>=L){
+        let isLo=true,gtLo=false,isHi=true,gtHi=false;
+        const cl=bars[cand].l,ch=bars[cand].h;
+        for(let k=1;k<=L;k++){
+          const l1=bars[cand-k].l,l2=bars[cand+k].l;
+          if(cl>l1||cl>l2)isLo=false;
+          if(cl<l1||cl<l2)gtLo=true;
+          const h1=bars[cand-k].h,h2=bars[cand+k].h;
+          if(ch<h1||ch<h2)isHi=false;
+          if(ch>h1||ch>h2)gtHi=true;
+        }
+        if(isLo&&gtLo)loIdx=cand;
+        if(isHi&&gtHi)hiIdx=cand;
+      }
+      bullAnchor[i]=loIdx;
+      bearAnchor[i]=hiIdx;
+      if(i>=2){
+        let pvL=0,vvL=0;
+        for(let k=loIdx;k<=i;k++){pvL+=typ[k]*vol[k];vvL+=vol[k]}
+        if(vvL>0)bull[i]=pvL/vvL;
+        let pvH=0,vvH=0;
+        for(let k=hiIdx;k<=i;k++){pvH+=typ[k]*vol[k];vvH+=vol[k]}
+        if(vvH>0)bear[i]=pvH/vvH;
+      }
+    }
+    return {bull,bear,bullAnchor,bearAnchor};
+  }
+
+  /* 因果区间成交量分布 Volume Profile：仅消费 [max(0,endIdx-win+1)..endIdx] 历史柱，输出 POC / 70% 价值区 VAH-VAL / HVN-LVN */
+  function calcVolumeProfile(bars,endIdx,opts){
+    if(!Array.isArray(bars)||!bars.length)return null;
+    const eIdx=endIdx==null?bars.length-1:Math.min(bars.length-1,Math.max(0,endIdx|0));
+    const win=Math.max(10,(opts&&opts.win)||72);
+    const nBins=Math.max(8,(opts&&opts.bins)||24);
+    const sIdx=Math.max(0,eIdx-win+1);
+    let lo=Infinity,hi=-Infinity;
+    for(let k=sIdx;k<=eIdx;k++){
+      const b=bars[k];
+      if(b.l<lo)lo=b.l;
+      if(b.h>hi)hi=b.h;
+    }
+    if(!(hi>lo&&Number.isFinite(lo)&&Number.isFinite(hi))){
+      const px=bars[eIdx].c;
+      return {poc:px,vah:px,val:px,pocShare:1,lo:px,hi:px,step:0,tot:0,hist:[],hvns:[],lvns:[]};
+    }
+    const step=(hi-lo)/nBins;
+    const hist=new Array(nBins).fill(0);
+    for(let k=sIdx;k<=eIdx;k++){
+      const b=bars[k],tp=(b.h+b.l+b.c)/3;
+      const vk=b.v>0?b.v:(b.q>0&&tp>0?b.q/tp:0);
+      if(!(vk>0))continue;
+      const b0=Math.min(nBins-1,Math.max(0,Math.floor((b.l-lo)/step)));
+      const b1=Math.min(nBins-1,Math.max(0,Math.floor((b.h-lo)/step)));
+      const wRange=(vk*0.5)/(b1-b0+1);
+      for(let bi=b0;bi<=b1;bi++)hist[bi]+=wRange;
+      const bt=Math.min(nBins-1,Math.max(0,Math.floor((tp-lo)/step)));
+      hist[bt]+=vk*0.5;
+    }
+    let tot=0,pocBin=0;
+    for(let bi=0;bi<nBins;bi++){
+      tot+=hist[bi];
+      if(hist[bi]>hist[pocBin])pocBin=bi;
+    }
+    if(!(tot>0)){
+      const px=bars[eIdx].c;
+      return {poc:px,vah:hi,val:lo,pocShare:0,lo,hi,step,tot:0,hist,hvns:[],lvns:[]};
+    }
+    let vaLo=pocBin,vaHi=pocBin,acc=hist[pocBin];
+    const target=tot*0.70;
+    while(acc<target&&(vaLo>0||vaHi<nBins-1)){
+      const upV=vaHi+1<nBins?hist[vaHi+1]:-1;
+      const dnV=vaLo-1>=0?hist[vaLo-1]:-1;
+      if(upV>=dnV){vaHi++;acc+=Math.max(0,upV)}
+      else{vaLo--;acc+=Math.max(0,dnV)}
+    }
+    const meanBin=tot/nBins;
+    const hvns=[],lvns=[];
+    for(let bi=0;bi<nBins;bi++){
+      const center=lo+(bi+0.5)*step,dens=hist[bi]/meanBin;
+      if(dens>=1.35)hvns.push({price:center,density:dens});
+      else if(dens<=0.60&&bi>=vaLo&&bi<=vaHi)lvns.push({price:center,density:dens});
+    }
+    return {
+      poc:lo+(pocBin+0.5)*step,
+      val:lo+vaLo*step,
+      vah:lo+(vaHi+1)*step,
+      pocShare:hist[pocBin]/tot,
+      lo,hi,step,tot,hist,hvns,lvns
+    };
+  }
+
+  /* 评估从入场价到 TP1 路径上的筹码阻力墙峰值密度与低量真空通道均值密度 */
+  function evalPathwayProfile(vp,entry,targetPx,atr,side){
+    if(!vp||!(vp.tot>0)||!(vp.step>0)||!Array.isArray(vp.hist)||!vp.hist.length){
+      return {poc:vp?.poc??null,vah:vp?.vah??null,val:vp?.val??null,maxPathDensity:1,meanPathDensity:1,heavyWall:false,extremeWall:false,lvnCorridor:false,inValueSupport:true};
+    }
+    const nBins=vp.hist.length,meanBin=vp.tot/nBins;
+    const pMin=Math.min(entry,targetPx),pMax=Math.max(entry,targetPx),span=pMax-pMin;
+    const z0=pMin+span*0.15,z1=pMin+span*0.85;
+    const b0=Math.min(nBins-1,Math.max(0,Math.floor((z0-vp.lo)/vp.step)));
+    const b1=Math.min(nBins-1,Math.max(0,Math.floor((z1-vp.lo)/vp.step)));
+    let maxV=0,sumV=0,cnt=0;
+    for(let bi=b0;bi<=b1;bi++){
+      const v=vp.hist[bi];
+      if(v>maxV)maxV=v;
+      sumV+=v;cnt++;
+    }
+    const maxPathDensity=cnt>0&&meanBin>0?(maxV/meanBin):1;
+    const meanPathDensity=cnt>0&&meanBin>0?((sumV/cnt)/meanBin):1;
+    const a=atr>0?atr:0;
+    const inValueSupport=side==='long'?(entry>=vp.val-a*0.25):(entry<=vp.vah+a*0.25);
+    const heavyWall=maxPathDensity>2.10;
+    const extremeWall=maxPathDensity>2.25&&meanPathDensity>1.35;
+    const lvnCorridor=!heavyWall&&meanPathDensity<=1.15;
+    return {
+      poc:vp.poc,vah:vp.vah,val:vp.val,pocShare:vp.pocShare,
+      maxPathDensity,meanPathDensity,heavyWall,extremeWall,lvnCorridor,inValueSupport
+    };
+  }
+
   return {analyze,calcRegimeSwitch,calcPositionSizing,ema:calcEma,wilderAtr:calcWilderAtr,rsi:calcRsi,adx:calcAdx,
+    anchoredVwap:calcAnchoredVwap,volumeProfile:calcVolumeProfile,evalPathwayProfile,
     /* V1 统一指标库：图表/清算页/作战室共用，口径显式命名（smaAtr=SMC 结构用简单均值 ATR，wilderAtr=RegimeSwitch/决策用 Wilder ATR） */
     smaAtr:atr,sma:calcSma,rollingVwap:calcRollingVwap};
 })();
@@ -465,6 +606,17 @@ function smcBuildRows(r){
   for(const s of (r.ssl||[]).slice(0,2)){
     if(!rows.some(x=>x.kind==='liq'&&Math.abs(x.top-s.price)/r.lastClose<0.002))
       rows.push({k:'前低流动性 (SSL)',cls:'up',top:s.price,bottom:s.price,state:'未扫前低',dir:0,kind:'liq'});
+  }
+  if(r.avwap){
+    if(r.avwap.bull>0)rows.push({k:'多头锚定 AVWAP',cls:'up',top:r.avwap.bull,bottom:r.avwap.bull,state:r.lastClose>=r.avwap.bull?'成本支撑上方':'跌破波段均价',dir:1,kind:'avwap'});
+    if(r.avwap.bear>0)rows.push({k:'空头锚定 AVWAP',cls:'down',top:r.avwap.bear,bottom:r.avwap.bear,state:r.lastClose<=r.avwap.bear?'空头成本压制':'收复空头均价',dir:-1,kind:'avwap'});
+  }
+  if(r.vp&&r.vp.poc>0){
+    rows.push({k:'筹码峰 (72柱 POC)',cls:'mut',top:r.vp.poc,bottom:r.vp.poc,state:'最大成交密集位',dir:r.lastClose>=r.vp.poc?1:-1,kind:'vp'});
+    if(r.vp.val>0&&r.vp.vah>r.vp.val){
+      rows.push({k:'价值区下沿 (VAL)',cls:'up',top:r.vp.val,bottom:r.vp.val,state:'70%筹码下界',dir:1,kind:'vp'});
+      rows.push({k:'价值区上沿 (VAH)',cls:'down',top:r.vp.vah,bottom:r.vp.vah,state:'70%筹码上界',dir:-1,kind:'vp'});
+    }
   }
   rows.sort((a,b)=>Math.abs((a.top+a.bottom)/2-r.lastClose)-Math.abs((b.top+b.bottom)/2-r.lastClose));
   return rows;
@@ -702,5 +854,6 @@ function smcRefresh(){
   else riskRender();
 }
 
+globalThis.SmcCore=SmcCore;
 globalThis.SmcState={SMCUI,RISK,smcEnsureData,smcBuildRows,riskCalc,riskRender};
 if(typeof module!=='undefined'&&module.exports)module.exports=SmcCore;

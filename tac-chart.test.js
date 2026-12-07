@@ -37,8 +37,10 @@ test('tacticalModel：时间转秒、折线 whitespace 对齐、近端 ±12% 过
     smcRes:{obs:[{dir:1,top:last*1.01,bottom:last*.99,state:0},{dir:-1,top:last*2,bottom:last*1.9,state:0}],fvgs:[],bsl:[{price:last*1.05}],ssl:[{price:last*.5}]},
     gx:{pw:last*.95,cw:last*1.5,hvl:last,netGex:12.3},gxReady:true,wh:{nearLongPx:last*.97},rk:{validSide:true,en:last,sl:last*.98,tp:last*1.03},riskSym:'BTCUSDT',sym2:null});
   a.equal(m.candles.length,b.length);a.equal(m.candles[0].time,0);a.equal(m.candles[5].time,5*3600);
-  for(const k of ['e200','s1u','s1d','s2u','s2d','poc','chan','vwap'])a.equal(m.lines[k].length,b.length,k);
+  for(const k of ['e200','s1u','s1d','s2u','s2d','poc','chan','vwap','avwapBull','avwapBear'])a.equal(m.lines[k].length,b.length,k);
   a.ok(m.lines.vwap.slice(0,4).every(p=>!('value' in p)));
+  a.ok(m.priceLines.some(p=>p.title==='72柱POC'),'VWAP/筹码图层启用时输出近端 72柱POC 线');
+  a.ok(m.hud.some(h=>h.text.includes('锚定AVWAP')),'HUD 显示多空锚定 AVWAP 与 POC 摘要');
   a.equal(m.zones.length,1,'远端 OB 被过滤');
   a.deepEqual(m.priceLines.filter(p=>p.title==='BSL').length,1);a.equal(m.priceLines.filter(p=>p.title==='SSL').length,0);
   a.ok(m.pins.some(p=>p.text.includes('压力')),'远端 CallWall 进入边缘提示');
@@ -83,4 +85,14 @@ test('pxPrecision 覆盖高价/常规/低价币',()=>{
 test('无 document 环境下 ensure 安全失败、render* 不抛错',async()=>{
   await a.rejects(C.ensure());
   a.equal(C.renderTactical({bars:bars()}),false);a.equal(C.renderOi({data:[]}),false);a.equal(C.renderCg({rows:[]}),false);
+});
+
+test('浏览器脚本顺序加载回归：smc.js 顶层 const SmcCore 与 tac-chart.js 真实联动输出锚定 AVWAP 与 HUD',()=>{
+  const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+  const ctx=vm.createContext({console,Date,Map,Set,Math,Number,Object,Array,String,localStorage:{getItem:()=>null,setItem:()=>{}},$:()=>null,$$:()=>[]});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'smc.js'),'utf8'),ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'tac-chart.js'),'utf8'),ctx);
+  const m=ctx.TacChart.tacticalModel({bars:bars(120),tf:'15m',sym:'BTCUSDT',layers:{vwap:true}});
+  a.ok(m.lines.avwapBull&&m.lines.avwapBull.length===120);
+  a.ok(m.hud.some(x=>x.text.includes('锚定AVWAP')));
 });

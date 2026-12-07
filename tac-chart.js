@@ -34,8 +34,11 @@
     for(let i=0;i<times.length;i++){const v=vals[i];out[i]=(fin(v)&&v>0)?{time:times[i],value:v}:{time:times[i]}}
     return out;
   }
+  function resolveCore(){
+    return (typeof SmcCore!=='undefined'&&SmcCore)?SmcCore:(root&&root.SmcCore?root.SmcCore:null);
+  }
   function rollingVwap(bars,win){
-    const core=root.SmcCore;
+    const core=resolveCore();
     if(core&&typeof core.rollingVwap==='function')return core.rollingVwap(bars,win);
     const out=new Array(bars.length).fill(null);let pv=0,vv=0;
     for(let i=0;i<bars.length;i++){
@@ -46,7 +49,7 @@
     return out;
   }
   function sma(vals,n){
-    const core=root.SmcCore;
+    const core=resolveCore();
     if(core&&typeof core.sma==='function')return core.sma(vals,n);
     const out=new Array(vals.length).fill(null);let s=0;
     for(let i=0;i<vals.length;i++){s+=vals[i];if(i>=n)s-=vals[i-n];if(i>=n-1)out[i]=s/n}
@@ -97,6 +100,22 @@
     if(layers.vwap&&n>=10){
       const win=st.tf==='15m'?96:(st.tf==='1h'?24:12);
       lines.vwap=lineData(times,rollingVwap(bars,win));
+      const core=resolveCore();
+      if(core&&typeof core.anchoredVwap==='function'){
+        const av=core.anchoredVwap(bars,6);
+        lines.avwapBull=lineData(times,av.bull);
+        lines.avwapBear=lineData(times,av.bear);
+        const bNow=av.bull[n-1],sNow=av.bear[n-1];
+        if(core.volumeProfile&&n>=24){
+          const vp=core.volumeProfile(bars,n-1,{win:Math.min(72,n),bins:24});
+          if(vp&&vp.poc>0){
+            if(near(vp.poc)){priceLines.push({price:vp.poc,color:'#f59e0b',title:'72柱POC',style:2,width:1});levels.push(vp.poc)}
+            if(near(vp.vah)){priceLines.push({price:vp.vah,color:'rgba(246,70,93,.72)',title:'VAH',style:1,width:1});levels.push(vp.vah)}
+            if(near(vp.val)){priceLines.push({price:vp.val,color:'rgba(46,189,133,.72)',title:'VAL',style:1,width:1});levels.push(vp.val)}
+            hud.push({text:`锚定AVWAP 多${fin(bNow)?fmt(bNow):'—'} / 空${fin(sNow)?fmt(sNow):'—'} · 72柱POC ${fmt(vp.poc)}`,color:'#6ee7b7'});
+          }
+        }
+      }
     }
     const smc=st.smcRes;
     if(layers.smc&&smc){
@@ -325,6 +344,8 @@
       mk('poc',{color:'#fbbf24',s:2,step:true});
       mk('chan',{color:'#22d3ee',w:1});
       mk('vwap',{color:'#4f9cf9',w:1});
+      mk('avwapBull',{color:'#10b981',w:2});
+      mk('avwapBear',{color:'#f97316',w:2});
       I.overlay=makeOverlay();candle.attachPrimitive(I.overlay.api);
       I.markers=L.createSeriesMarkers?L.createSeriesMarkers(candle,[]):null;
       /* 十字光标 OHLC 图例 */

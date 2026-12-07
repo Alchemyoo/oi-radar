@@ -482,10 +482,11 @@ def fetch_levels(sym, limit=12):
     rows = []
     for r in v.get('rows') or []:
         amt = rnd(r.get('amountUsd'), 0)
+        tp = r.get('type')
         meta = {
             'source': 'coinglass_key_levels',
             'sourceAsOf': read_ts,
-            'metricUnit': 'usd_notional' if amt is not None else 'model_level',
+            'metricUnit': 'option_oi_notional' if (tp == 'option_max_pain' and amt is not None) else ('usd_notional' if amt is not None else 'model_level'),
             'gammaUsd1Pct': None,
         }
         rows.append([r.get('type'), r.get('market') or '', r.get('exchange') or '',
