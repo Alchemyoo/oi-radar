@@ -14,6 +14,7 @@ import numpy as np
 API = 'https://www.binance.com'
 DAY_MS = 86400 * 1000
 HOUR_MS = 3600 * 1000
+FIVE_M_MS = 300 * 1000
 UA = {'User-Agent': 'Mozilla/5.0 Chrome/126.0', 'Accept': 'application/json'}
 STABLE_SKIP = {'USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT', 'USDEUSDT', 'DAIUSDT', 'BUSDUSDT'}
 
@@ -47,8 +48,36 @@ def top_liquid_symbols(limit=28):
     return [x['symbol'] for x in rows[:limit]]
 
 
-def fetch_symbol_bundle(sym, daily_limit=30, hourly_limit=720):
-    """拉取单币日线 K 线 + 日级 OI 历史 + 1h K 线 + 1h OI 历史（均为已收盘对齐）。"""
+def fetch_symbol_5m_map(sym, cur_hour0, days=15):
+    """拉取单币近 N 天已完整收盘的 5m 细粒度已成交订单流 K 线（含 quoteVolume、trades、takerBuyQuoteVolume 与净主动 Delta）。"""
+    if not (days and days > 0):
+        return {}
+    start_ms = cur_hour0 - days * DAY_MS - 3 * HOUR_MS
+    out = {}
+    cursor = start_ms
+    for _ in range(4):
+        if cursor >= cur_hour0:
+            break
+        rows = http_json(f'{API}/fapi/v1/klines?symbol={sym}&interval=5m&startTime={cursor}&endTime={cur_hour0 - 1}&limit=1500', timeout=22)
+        if not rows:
+            break
+        for k in rows:
+            t5 = int(k[0])
+            c5 = float(k[4])
+            if t5 + FIVE_M_MS <= cur_hour0 and c5 > 0:
+                q5 = float(k[7])
+                tr5 = max(1, int(k[8]))
+                tbq5 = float(k[10])
+                out[t5] = (t5, float(k[1]), float(k[2]), float(k[3]), c5, float(k[5]), q5, tr5, tbq5, 2.0 * tbq5 - q5)
+        last_t = int(rows[-1][0])
+        if last_t <= cursor or len(rows) < 1500:
+            break
+        cursor = last_t + FIVE_M_MS
+    return out
+
+
+def fetch_symbol_bundle(sym, daily_limit=30, hourly_limit=720, micro_days=15):
+    """拉取单币日线 K 线 + 日级 OI 历史 + 1h K 线 + 1h OI 历史 + 近端 5m 已成交订单流（均为已收盘对齐）。"""
     now_ms = int(time.time() * 1000)
     today0 = (now_ms // DAY_MS) * DAY_MS
     cur_hour0 = (now_ms // HOUR_MS) * HOUR_MS
@@ -78,7 +107,8 @@ def fetch_symbol_bundle(sym, daily_limit=30, hourly_limit=720):
         oi_val = float(r.get('sumOpenInterest') or r.get('sumOpenInterestValue') or 0)
         if ts_r <= cur_hour0 and oi_val > 0:
             oi_h_map[ts_r] = oi_val
-    return {'sym': sym, 'px_d': px_d, 'oi_d': oi_d, 'bars_1h': bars_1h, 'oi_h': oi_h_map}
+    bars_5m = fetch_symbol_5m_map(sym, cur_hour0, days=micro_days) if micro_days and micro_days > 0 else {}
+    return {'sym': sym, 'px_d': px_d, 'oi_d': oi_d, 'bars_1h': bars_1h, 'oi_h': oi_h_map, 'bars_5m': bars_5m}
 
 
 def stats_of_array(arr_pct, cost_pct=0.10):
@@ -283,6 +313,163 @@ def eval_pathway_profile(vp, entry, target_px, atr_val, is_long):
     heavy_wall = max_dens > 2.10
     lvn_corridor = (not heavy_wall) and (mean_dens <= 1.15)
     return max_dens, mean_dens, heavy_wall, lvn_corridor, in_va
+
+
+def _norm_micro_bar(raw):
+    """统一兼容元组 (t, o, h, l, c, v, q, trades, tbq, delta) 与字典格式闭合子周期 K 线。"""
+    if isinstance(raw, dict):
+        q = float(raw.get('q') or 0.0)
+        tbq = float(raw['tbq']) if raw.get('tbq') is not None else ((q + float(raw['delta'])) / 2.0 if raw.get('delta') is not None else q * 0.5)
+        delta = float(raw['delta']) if raw.get('delta') is not None else (2.0 * tbq - q)
+        return (
+            int(raw['t']), float(raw['o']), float(raw['h']), float(raw['l']), float(raw['c']),
+            float(raw.get('v') or 0.0), q, max(1, int(math.floor(float(raw.get('trades') or 1)))), tbq, delta,
+        )
+    return (
+        int(raw[0]), float(raw[1]), float(raw[2]), float(raw[3]), float(raw[4]),
+        float(raw[5]), float(raw[6]), max(1, int(raw[7])), float(raw[8]), float(raw[9]),
+    )
+
+
+def analyze_micro_5m_window(closed_bars, is_long, interval_ms=FIVE_M_MS, base_count=24, focus_count=12):
+    """与前端 OrderFlowCore.analyzeWindow 逐项严格同构的细粒度已成交订单流评估纯函数（零前视、强制连续无断档）。"""
+    sgn = 1.0 if is_long else -1.0
+    total_need = base_count + focus_count
+    if not closed_bars or len(closed_bars) < total_need:
+        return {'usable': False, 'reason': 'insufficient_bars'}
+    sub = [_norm_micro_bar(x) for x in closed_bars[-total_need:]]
+    for i in range(1, len(sub)):
+        if sub[i][0] - sub[i - 1][0] != interval_ms:
+            return {'usable': False, 'reason': 'time_gap', 'gapAt': sub[i][0]}
+
+    clips = []
+    base_q_sum = 0.0
+    base_clip_sum = 0.0
+    for i, b in enumerate(sub):
+        q = max(0.0, b[6])
+        tr = max(1, b[7])
+        cl = q / tr
+        clips.append(cl)
+        if i < base_count:
+            base_q_sum += q
+            base_clip_sum += cl
+    base_q = (base_q_sum / base_count) if base_q_sum > 0 else 1.0
+    base_clip = (base_clip_sum / base_count) if base_clip_sum > 0 else 1.0
+
+    focus = sub[base_count:]
+    fn = len(focus)
+    half_idx = fn // 2
+    pv = 0.0
+    vv = 0.0
+    q_tot = 0.0
+    raw_d_tot = 0.0
+    for b in focus:
+        tp = (b[2] + b[3] + b[4]) / 3.0
+        vk = b[5] if b[5] > 0 else (b[6] / tp if (b[6] > 0 and tp > 0) else 0.0)
+        pv += tp * vk
+        vv += vk
+        q_tot += max(0.0, b[6])
+        raw_d_tot += b[9]
+    last_b = focus[-1]
+    micro_vwap = (pv / vv) if vv > 0 else last_b[4]
+    mvwap_ok = (last_b[4] >= micro_vwap) if is_long else (last_b[4] <= micro_vwap)
+    mvwap_relax_ok = (last_b[4] >= micro_vwap * 0.999) if is_long else (last_b[4] <= micro_vwap * 1.001)
+
+    def sum_dir_delta_pct(arr):
+        dq = sum(sgn * x[9] for x in arr)
+        qq = sum(max(0.0, x[6]) for x in arr)
+        return (dq / qq * 100.0) if qq > 0 else 0.0
+
+    h1_delta_pct = sum_dir_delta_pct(focus[:half_idx])
+    h2_delta_pct = sum_dir_delta_pct(focus[half_idx:])
+    tail3 = focus[max(0, fn - 3) :]
+    tail2 = focus[max(0, fn - 2) :]
+    tail3_delta_pct = sum_dir_delta_pct(tail3)
+    tail2_delta_pct = sum_dir_delta_pct(tail2)
+    last_delta_pct = (sgn * last_b[9] / last_b[6] * 100.0) if last_b[6] > 0 else 0.0
+    raw_tail3_delta_pct = sgn * tail3_delta_pct
+    raw_total_delta_pct = (raw_d_tot / q_tot * 100.0) if q_tot > 0 else 0.0
+
+    tail2_mean_q = sum(max(0.0, x[6]) for x in tail2) / max(1, len(tail2))
+    tail2_vol_ratio = tail2_mean_q / base_q
+    tail3_clip = (sum(clips[-3:]) / 3.0) / base_clip
+
+    bleed_trap = (tail3_delta_pct <= -9.0 and (not mvwap_ok)) or (
+        tail2_delta_pct <= -12.0 and tail2_vol_ratio >= 1.10 and sgn * (last_b[4] - last_b[1]) < 0
+    )
+
+    opposing_wall_trap = False
+    for k in range(half_idx, fn - 1):
+        bk = focus[k]
+        rk = max(1e-9, bk[2] - bk[3])
+        wick_against = ((bk[2] - max(bk[1], bk[4])) / rk) if is_long else ((min(bk[1], bk[4]) - bk[3]) / rk)
+        dir_dk_pct = (sgn * bk[9] / bk[6]) if bk[6] > 0 else 0.0
+        if bk[6] >= base_q * 1.5 and dir_dk_pct >= 0.10 and wick_against >= 0.45 and sgn * last_b[9] < 0 and sgn * (last_b[4] - bk[4]) < 0:
+            opposing_wall_trap = True
+            break
+
+    px_2nd_up = (last_b[4] > focus[half_idx - 1][4]) if is_long else (last_b[4] < focus[half_idx - 1][4])
+    cvd_divergence_trap = px_2nd_up and h2_delta_pct <= -8.0 and (h2_delta_pct - h1_delta_pct) <= -10.0
+    trap = bool(bleed_trap or opposing_wall_trap or cvd_divergence_trap)
+
+    lo_all = min(x[3] for x in sub)
+    hi_all = max(x[2] for x in sub)
+    span_all = max(1e-9, hi_all - lo_all)
+    scan_start = max(0, int(math.floor(total_need * 0.22)))
+    passive_absorption = False
+    absorption_at = None
+    absorption_px = None
+    for k in range(scan_start, total_need - 2):
+        bk = sub[k]
+        in_extreme = (bk[3] <= lo_all + span_all * 0.35) if is_long else (bk[2] >= hi_all - span_all * 0.35)
+        if not in_extreme:
+            continue
+        rk = max(1e-9, bk[2] - bk[3])
+        clvk = ((bk[4] - bk[3]) / rk) if is_long else ((bk[2] - bk[4]) / rk)
+        body_ratio = abs(bk[4] - bk[1]) / rk
+        dir_dk = sgn * bk[9]
+        if dir_dk < 0 and bk[6] >= base_q * 0.90 and (clvk >= 0.50 or body_ratio <= 0.30):
+            lim_m = min(total_need, k + 4)
+            for m in range(k + 1, lim_m):
+                if sgn * sub[m][9] > 0 and sgn * (sub[m][4] - bk[4]) > 0:
+                    passive_absorption = True
+                    absorption_at = bk[0]
+                    absorption_px = bk[3] if is_long else bk[2]
+                    break
+            if passive_absorption:
+                break
+
+    delta_inflection = (not trap) and (
+        (h2_delta_pct > h1_delta_pct and tail3_delta_pct >= 1.5 and mvwap_relax_ok)
+        or (tail3_delta_pct >= 5.0 and tail3_clip >= 1.05)
+    )
+    high_conviction = bool((not trap) and passive_absorption and delta_inflection)
+    grade = 'trap' if trap else ('absorption_inflect' if high_conviction else ('absorbed' if passive_absorption else ('inflect' if delta_inflection else 'neutral')))
+
+    return {
+        'usable': True,
+        'microVwap': micro_vwap,
+        'aboveMicroVwap': mvwap_ok,
+        'h1DeltaPct': h1_delta_pct,
+        'h2DeltaPct': h2_delta_pct,
+        'tail3DeltaPct': tail3_delta_pct,
+        'tail2DeltaPct': tail2_delta_pct,
+        'lastDeltaPct': last_delta_pct,
+        'rawTail3DeltaPct': raw_tail3_delta_pct,
+        'rawTotalDeltaPct': raw_total_delta_pct,
+        'tail2VolRatio': tail2_vol_ratio,
+        'clipRatio': tail3_clip,
+        'bleedTrap': bool(bleed_trap),
+        'opposingWallTrap': bool(opposing_wall_trap),
+        'cvdDivergenceTrap': bool(cvd_divergence_trap),
+        'trap': trap,
+        'passiveAbsorption': bool(passive_absorption),
+        'absorptionAt': absorption_at,
+        'absorptionPx': absorption_px,
+        'deltaInflection': bool(delta_inflection),
+        'highConviction': high_conviction,
+        'grade': grade,
+    }
 
 
 def score_multi_factor(d_p, d_oi, vr, mb, close, vwap, fr=None):
@@ -678,6 +865,155 @@ def compute_score_and_exit_validation(bundles, cost_pct=0.10, return_ablation=Fa
     return score_summary, hold_grid, hourly_obs, grid_count
 
 
+def compute_micro_orderflow_ablation(bundles, cost_pct=0.10):
+    """路线二离线消融实证：在路线一合格信号（AVWAP + 72h 成交量分布通过）基础上，
+    严格对齐触发当根及前 2 小时共 36 根连续闭合 5m 真实已成交订单流（[t_cur - 24*5m .. t_cur + 11*5m]），
+    检验剔除三类微观假承接陷阱及识别极值区被动限价吸收 + 微观 Delta 拐点的扣费净增益。
+    """
+    cost_frac = cost_pct / 100.0
+    records = []
+    for b in bundles:
+        bars_5m = b.get('bars_5m') or {}
+        raw_bars = b.get('bars_1h') or []
+        if not bars_5m or len(raw_bars) < 80:
+            continue
+        segments, _ = split_contiguous_hourly_bars(raw_bars)
+        for bars in segments:
+            n = len(bars)
+            if n < 80:
+                continue
+            ts = np.array([x[0] for x in bars], dtype=np.int64)
+            o = np.array([x[1] for x in bars], dtype=float)
+            h = np.array([x[2] for x in bars], dtype=float)
+            l = np.array([x[3] for x in bars], dtype=float)
+            c = np.array([x[4] for x in bars], dtype=float)
+            v = np.array([x[5] for x in bars], dtype=float)
+            e20 = vec_ema(c, 20)
+            e50 = vec_ema(c, 50)
+            atr = vec_wilder_atr(h, l, c, 14)
+            bull_av, bear_av = calc_avwap_causal(h, l, c, v, s_len=6)
+
+            ab_cd_until = 0
+            for i in range(72, n - 48):
+                t_cur = int(ts[i])
+                if int(ts[i + 48]) - t_cur != 48 * HOUR_MS or t_cur - int(ts[i - 30]) != 30 * HOUR_MS:
+                    continue
+                if i < ab_cd_until or atr[i] <= 0:
+                    continue
+                rng = max(1e-9, h[i] - l[i])
+                bull_ab = e20[i] > e50[i] and min(l[i - 2 : i + 1]) <= e20[i] * 1.003 and c[i] > e20[i] and c[i] > o[i] and (c[i] - l[i]) / rng >= 0.6
+                bear_ab = e20[i] < e50[i] and max(h[i - 2 : i + 1]) >= e20[i] * 0.997 and c[i] < e20[i] and c[i] < o[i] and (h[i] - c[i]) / rng >= 0.6
+                if not (bull_ab or bear_ab):
+                    continue
+                is_long = bool(bull_ab)
+                en = float(c[i])
+                sd = max(float(atr[i]) * 1.8, en * 0.015)
+                if sd / en > 0.068:
+                    continue
+                ab_cd_until = i + 6
+
+                av_ref = bull_av[i] if is_long else bear_av[i]
+                av_ok = bool(np.isfinite(av_ref)) and ((en >= av_ref - atr[i] * 0.15) if is_long else (en <= av_ref + atr[i] * 0.15))
+                vp = calc_vp_causal(h, l, c, v, i, win=72, n_bins=24)
+                _, _, heavy_wall, _, in_va = eval_pathway_profile(vp, en, (en + sd * 0.80) if is_long else (en - sd * 0.80), float(atr[i]), is_long)
+                if not (av_ok and (not heavy_wall) and in_va):
+                    continue
+
+                sub36 = [bars_5m.get(t_cur + m * FIVE_M_MS) for m in range(-24, 12)]
+                if any(x is None for x in sub36):
+                    continue
+                mf = analyze_micro_5m_window(sub36, is_long)
+                if not mf.get('usable'):
+                    continue
+
+                sl = en - sd if is_long else en + sd
+                tp1 = en + sd * 0.80 if is_long else en - sd * 0.80
+                tp2 = en + sd * 2.10 if is_long else en - sd * 2.10
+                ur = sd / en + cost_frac
+                be = en * (1.0 + cost_frac + (sd / en) * 0.05) if is_long else en * (1.0 - cost_frac - (sd / en) * 0.05)
+                hit1 = False
+                csl = sl
+                rem = 1.0
+                r_val = 0.0
+                closed = False
+                for j in range(i + 1, i + 49):
+                    if is_long:
+                        if l[j] <= csl:
+                            r_val += rem * (((csl - en) / en - cost_frac) / ur)
+                            closed = True
+                            break
+                        if not hit1 and h[j] >= tp1:
+                            r_val += 0.72 * (((tp1 - en) / en - cost_frac) / ur)
+                            rem = 0.28
+                            hit1 = True
+                            csl = be
+                            continue
+                        if hit1 and h[j] >= tp2:
+                            r_val += rem * (((tp2 - en) / en - cost_frac) / ur)
+                            closed = True
+                            break
+                    else:
+                        if h[j] >= csl:
+                            r_val += rem * (((en - csl) / en - cost_frac) / ur)
+                            closed = True
+                            break
+                        if not hit1 and l[j] <= tp1:
+                            r_val += 0.72 * (((en - tp1) / en - cost_frac) / ur)
+                            rem = 0.28
+                            hit1 = True
+                            csl = be
+                            continue
+                        if hit1 and l[j] <= tp2:
+                            r_val += rem * (((en - tp2) / en - cost_frac) / ur)
+                            closed = True
+                            break
+                if not closed:
+                    lc = c[i + 48]
+                    ret = ((lc - en) / en if is_long else (en - lc) / en) - cost_frac
+                    r_val += rem * (ret / ur)
+
+                records.append({
+                    'r': float(r_val),
+                    'trap': mf['trap'],
+                    'high_conviction': mf['highConviction'],
+                })
+
+    defs = [
+        ('p1_base', '0. 路线一合格基线（AVWAP + 72h 成交量分布通过 · 近15d对齐集）', lambda x: True, False),
+        ('no_micro_trap', '1. + 剔除 5m 三类微观假承接陷阱（尾盘失血 / 反向墙吸收 / CVD背离）', lambda x: not x['trap'], True),
+        ('standard_valid', '2. └─ 保留分层 A：标准顺向有效层（无微观陷阱 · 正常入场）', lambda x: (not x['trap']) and (not x['high_conviction']), False),
+        ('s_tier_absorb_inflect', '3. └─ 保留分层 B：S级极值被动吸收 + 微观 Delta 正拐点共振层（优先升档）', lambda x: x['high_conviction'], False),
+    ]
+    base_n = len(records)
+    rows = []
+    for key_m, lbl_m, pred_m, active_m in defs:
+        kept = np.array([x['r'] for x in records if pred_m(x)], dtype=float)
+        rej = np.array([x['r'] for x in records if not pred_m(x)], dtype=float)
+        nk = int(kept.size)
+        nr = int(rej.size)
+        wins_k = kept[kept > 0]
+        loss_k = kept[kept <= 0]
+        pf_k = float(np.sum(wins_k) / abs(np.sum(loss_k))) if (nk > 0 and loss_k.size > 0 and np.sum(loss_k) < 0) else None
+        se_k = float(np.std(kept, ddof=1) / math.sqrt(nk)) if nk > 1 else None
+        mr_k = float(np.mean(kept)) if nk else None
+        ts_k = (mr_k / se_k) if (mr_k is not None and se_k and se_k > 1e-12) else None
+        rows.append({
+            'key': key_m,
+            'label': lbl_m,
+            'n': nk,
+            'retainPct': round(nk / base_n * 100.0, 1) if base_n > 0 else None,
+            'winRate': round(float(np.mean(kept > 0) * 100.0), 1) if nk else None,
+            'meanR': round(mr_k, 3) if mr_k is not None else None,
+            'totR': round(float(np.sum(kept)), 2) if nk else 0.0,
+            'pf': round(pf_k, 2) if pf_k is not None else None,
+            'tStat': round(ts_k, 2) if ts_k is not None else None,
+            'rejectedN': nr,
+            'rejectedMeanR': round(float(np.mean(rej)), 3) if nr else None,
+            'isProdActive': active_m,
+        })
+    return rows, base_n
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--output', default='validation.json')
@@ -704,6 +1040,7 @@ def main():
 
     quad_res, total_daily_obs = compute_quadrant_validation(bundles, cost_pct=cost_pct)
     score_res, hold_grid, ablation_rows, total_hourly_obs, total_grid_signals = compute_score_and_exit_validation(bundles, cost_pct=cost_pct, return_ablation=True)
+    micro_rows, total_micro_base = compute_micro_orderflow_ablation(bundles, cost_pct=cost_pct)
     prov = summarize_bundle_provenance(bundles)
 
     payload = {
@@ -716,11 +1053,13 @@ def main():
             'symbols': [b['sym'] for b in bundles],
             'dailyWindowDays': 30,
             'hourlyBarsPerSymbol': 720,
+            'microOrderflowWindowDays': 15,
             'totalDailyObs': total_daily_obs,
             'totalHourlyObs': total_hourly_obs,
             'totalHourlyGaps': prov['totalHourlyGaps'],
             'totalExitSignals': total_grid_signals,
             'totalAblationBaseSignals': ablation_rows[0]['n'] if ablation_rows else 0,
+            'totalMicroAblationBaseSignals': total_micro_base,
             'roundTripCostBps': args.cost_bps,
             'datasetSha256': prov['datasetSha256'],
         },
@@ -741,6 +1080,11 @@ def main():
             'title': '结构回踩二级过滤消融实证：零前视锚定 AVWAP × 72h 成交量分布（同触发点扣费对照）',
             'note': '固定同一批顺势 EMA20 回踩主信号触发点（TP1=0.80R 平72%推保本 + 48h 时间止损，扣除双边成本），严格满足「保留子集 + 剔除子集 === 基线全集」，直接检验剔除破 AVWAP 成本防线与前方重度筹码峰阻力单的净增益。',
             'rows': ablation_rows,
+        },
+        'microOrderflowAblation': {
+            'title': '路线二细粒度已成交订单流消融实证：5m 被动限价吸收 + 微观 Delta 拐点与假承接剔除',
+            'note': '在路线一合格集（AVWAP + 72h 成交量分布通过）上，严格对齐每笔触发时刻前已闭合的 36 根连续 5m 真实成交 K 线（零盘口挂单快照、零前视泄漏），检验剔除三类微观假承接陷阱与优选 S 级极值被动吸收+Delta正拐点的净期望提升。',
+            'rows': micro_rows,
         },
         'warnings': [
             '离线统计属于历史条件分布描述，含当前活跃标的幸存者偏差与跨币横截面相关性，t 统计量未做聚类稳健修正。',

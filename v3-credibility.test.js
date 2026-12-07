@@ -2,6 +2,7 @@
 // V3 可信度回归测试：SMC Golden 对照基准、Freqtrade 式零前视/递归一致性检测、影子账本时间止损与占槽防死锁、状态窗口对齐
 const test=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const SmcCore=require('./smc.js');
+const OrderFlowCore=require('./orderflow.js');
 const MarketState=require('./market-state.js');
 const MarketStateUi=require('./market-state-ui.js');
 const {applyBars,nextStartTime}=require('./ledger-replay.js');
@@ -165,4 +166,127 @@ test('MarketStateUi：同一 1h 执行周期内（如第 25 分钟）扫描入�
   a.equal(exp[0].recordMode,'shadow-forward');
   a.equal(exp[0].status,'closed');
   a.equal(exp[1].recordMode,'stale-context');
+});
+
+test('OrderFlowCore 零前视与闭线纪律：未收盘 5m/1m K 线严格剥离，断档诚实返回 time_gap，未来极端行情零污染',()=>{
+  const IV=OrderFlowCore.FIVE_M_MS,N=45,NOW=40*IV;
+  /* 构造 45 根原始数组 K 线：第 0..39 根已完整收盘 (endT < NOW)，第 40 根恰好在途未收盘 (endT = 41*IV-1 >= NOW)，41..44 为未来柱 */
+  const mkRaw=(i,mult=1,tbShare=0.54)=>{
+    const t=i*IV,endT=(i+1)*IV-1;
+    const o=100*mult,c=(100.2+(i%3)*0.05)*mult,h=c+0.5*mult,l=o-0.4*mult;
+    const q=200000*mult,trades=200;
+    return [t,String(o),String(h),String(l),String(c),'2000',endT,String(q),trades,'1080',String(q*tbShare)];
+  };
+  const cleanClosed=Array.from({length:40},(_,i)=>mkRaw(i,1,0.54));
+  const withLiveAndFuture=[
+    ...cleanClosed,
+    mkRaw(40,0.4,0.02), /* 未收盘暴跌柱 */
+    mkRaw(41,2.5,0.98), /* 未来暴涨柱 */
+    mkRaw(42,0.2,0.01)
+  ];
+  const parsedClean=OrderFlowCore.parseClosedMicroKlines(cleanClosed,IV,NOW);
+  const parsedDirty=OrderFlowCore.parseClosedMicroKlines(withLiveAndFuture,IV,NOW);
+  a.equal(parsedClean.length,40);
+  a.deepEqual(parsedDirty,parsedClean,'未收盘与未来 K 线必须 100% 剥离，零前视泄漏');
+
+  const resClean=OrderFlowCore.analyzeWindow(parsedClean,'long',{intervalMs:IV,baseCount:24,focusCount:12});
+  const resDirty=OrderFlowCore.analyzeWindow(parsedDirty,'long',{intervalMs:IV,baseCount:24,focusCount:12});
+  a.equal(resClean.usable,true);
+  a.deepEqual(resDirty,resClean,'追加未收盘/未来极端 K 线后评估输出逐字段恒等');
+
+  /* 抽掉中间 1 根制造 5m 断档，必须诚实返回 time_gap 而不跨缺口硬算 */
+  const gapped=parsedClean.filter((_,idx)=>idx!==32);
+  const resGap=OrderFlowCore.analyzeWindow(gapped,'long',{intervalMs:IV,baseCount:24,focusCount:12});
+  a.equal(resGap.usable,false);
+  a.equal(resGap.reason,'time_gap');
+});
+
+test('路线二二阶段决策门禁：5m 假承接硬拦截、1m 逆流市价转挂单保护、被动吸收+Delta拐点 S 级共振升档',async()=>{
+  const IV5=300000,IV1=60000,NOW=100*IV5;
+  /* 构造 36 根已闭合 K 线的生成器 */
+  const buildSeries=(iv,total,customFn)=>{
+    const startT=NOW-total*iv;
+    return Array.from({length:total},(_,i)=>{
+      const t=startT+i*iv,endT=t+iv-1;
+      const d=customFn(i);
+      const tbq=(d.q+d.delta)/2;
+      return [t,d.o,d.h,d.l,d.c,d.q/d.c,endT,d.q,d.trades||100,0,tbq];
+    });
+  };
+  /* 1) 5m 尾盘主动失血假承接 (bleedTrap): 尾盘 3 根大幅净主动卖出且跌破微观 VWAP */
+  const trap5m=buildSeries(IV5,40,i=>{
+    if(i>=37)return {o:100.5,h:100.6,l:98.8,c:99.0,q:450000,delta:-110000,trades:150};
+    return {o:100.2,h:101.0,l:99.9,c:100.5,q:200000,delta:15000,trades:100};
+  });
+  /* 2) 5m 极值区被动限价吸收 + 尾盘 Delta 强劲正拐点 (highConviction) */
+  const absorbInflect5m=buildSeries(IV5,40,i=>{
+    if(i===28)return {o:98.6,h:98.8,l:97.5,c:98.5,q:320000,delta:-65000,trades:120}; /* 极值区主动卖盘被限价买单吸收收出长下影 */
+    if(i===29)return {o:98.5,h:99.4,l:98.4,c:99.2,q:260000,delta:48000,trades:100};  /* 主动买盘翻正拉升确认吸收 */
+    if(i>=37)return {o:99.6,h:100.6,l:99.5,c:100.4,q:300000,delta:42000,trades:85};  /* 尾盘大单主动扫买站稳微观 VWAP */
+    return {o:99.5,h:100.2,l:99.2,c:99.7,q:200000,delta:4000,trades:100};
+  });
+  /* 3) 1m 顺向拐点确认 vs 1m 临盘逆向倾泻陷阱 */
+  const healthy1m=buildSeries(IV1,65,i=>i>=60
+    ?{o:100.1,h:100.5,l:100.0,c:100.4,q:60000,delta:9000,trades:32}
+    :{o:100.0,h:100.3,l:99.9,c:100.1,q:45000,delta:2500,trades:40}
+  );
+  const trap1m=buildSeries(IV1,65,i=>i>=62
+    ?{o:100.2,h:100.3,l:99.2,c:99.3,q:90000,delta:-24000,trades:60}
+    :{o:100.2,h:100.6,l:100.0,c:100.4,q:45000,delta:3000,trades:40}
+  );
+
+  const mockKlineMap={
+    'TRAPUSDT|5m':trap5m,'TRAPUSDT|1m':healthy1m,
+    'DELAYUSDT|5m':absorbInflect5m,'DELAYUSDT|1m':trap1m,
+    'SUPERUSDT|5m':absorbInflect5m,'SUPERUSDT|1m':healthy1m
+  };
+
+  const src=fs.readFileSync(__dirname+'/decision.js','utf8');
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+  const ctx=vm.createContext({
+    console,Date:MockDate,Map,Set,Promise,Math,Number,JSON,setTimeout,clearTimeout,setInterval,clearInterval,
+    encodeURIComponent,OrderFlowCore,
+    SmcCore:{ema:x=>x.slice(),wilderAtr:()=>[],rsi:()=>[],adx:()=>[]},
+    localStorage:{getItem:()=>null,setItem:()=>{}},
+    $:()=>null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:v=>String(v),fN:v=>String(v),
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async(url)=>{
+      const m=/symbol=([^&]+)&interval=([^&]+)/.exec(url);
+      return m?mockKlineMap[m[1]+'|'+m[2]]||[]:[];
+    }
+  });
+  vm.runInContext(src,ctx);
+
+  const mkPlan=(sym,tier='A',score=75)=>({
+    sym,base:sym.replace('USDT',''),name:sym,isStock:false,
+    side:'long',execMode:'market',tier,tag:'顺势回踩确认',
+    score,estExpR:0.24,wf:{n:4,wr:75,avgR:0.32},
+    close:100.4,entry:100.4,sl:97.8,tp1:102.6,tp2:106.0,atr:1.4,
+    stopPct:(100.4-97.8)/100.4,tp1Pct:(102.6-100.4)/100.4,tp2Pct:(106.0-100.4)/100.4,
+    costPct:0.08,netRR1:0.81,netRR2:2.08,
+    reasons:['主信号触发'],invalidNote:'原始铁律'
+  });
+
+  const out=await ctx.refinePlansWithMicroOrderFlow([
+    mkPlan('TRAPUSDT','A',76),
+    mkPlan('DELAYUSDT','A',76),
+    mkPlan('SUPERUSDT','A',75)
+  ]);
+  a.equal(out.vetoed,1,'TRAPUSDT 因 5m 尾盘失血假承接被硬性剔除');
+  a.equal(out.delayed,1,'DELAYUSDT 因 1m 临盘逆流被自动从 market 降级为回踩 limit 挂单');
+  a.equal(out.plans.length,2);
+
+  const pDelay=out.plans.find(p=>p.sym==='DELAYUSDT');
+  a.equal(pDelay.execMode,'limit');
+  a.ok(pDelay.entry<100.4&&pDelay.entry>pDelay.sl,'转挂单后入场价低于原现价且高于止损价');
+  a.equal(pDelay.microFlow.delayedFromMarket,true);
+
+  const pSuper=out.plans.find(p=>p.sym==='SUPERUSDT');
+  a.equal(pSuper.execMode,'market');
+  a.equal(pSuper.microFlow.highConviction,true);
+  a.equal(pSuper.score,84,'5m 被动吸收+拐点与 1m 顺向双共振获 +9 分');
+  a.equal(pSuper.tier,'S','满足高胜率历史回测与双周期微观吸收拐点的 A 级单自动晋升 S 级');
 });

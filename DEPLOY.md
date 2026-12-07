@@ -6,11 +6,11 @@
 
 - **前端核心文件**：
   - `index.html` / `layout.js` / `layout.css` / `tac-chart.js`：主框架、单币战术作战室（TradingView Lightweight Charts 交互式 K 线 + 24h VWAP + SMC OB/FVG + 实时爆仓气泡 + 入场/止损/止盈画线 + 以损定量仓位计算器）
-  - `decision.js` / `ledger-replay.js` / `ledger-audit.js` / `market-state.js` / `market-state-ui.js`：默认首页 **「🎯 决策」** 多周期（`1h+15m` / `4h+1h`）闭线决策引擎、K 线收盘智能缓存、带 `48h/11h` 时间止损的因果影子账本与市场状态诊断
+  - `decision.js` / `orderflow.js` / `ledger-replay.js` / `ledger-audit.js` / `market-state.js` / `market-state-ui.js`：默认首页 **「🎯 决策」** 多周期（`1h+15m` / `4h+1h`）闭线决策引擎、二阶段 `5m+1m` 细粒度已成交订单流过滤（极值区被动限价吸收 + 微观 Delta 拐点与假承接拦截）、K 线收盘智能缓存、带 `48h/11h` 时间止损的因果影子账本与市场状态诊断
   - `live-liq.js`：币安 USDⓈ-M `!forceOrder@arr` 全市场秒级实时强平流引擎（清算页实时统计 + 作战室 K 线爆仓气泡叠加）
   - `validation-view.js` / `multi-oi-collector.py` / `offline-validator.py`：五所永续 OI 与 8h 等效费率差聚合视图（Binance / Bybit / Hyperliquid / Bitget / OKX）及 NumPy 向量化大样本离线实证校准面板（`validation.json`）
   - `stock.js`：**「📈 股票」** 币安 TradFi 美股/ETF/独角兽/大宗商品永续合约终端（含美东盘前/盘中/盘后/夜盘状态雷达与板块热度）
-  - `smc.js`：SMC 市场结构（BOS / CHoCH / OB / FVG / 未扫流动性池）与风险收益速算模块
+  - `smc.js`：SMC 市场结构（BOS / CHoCH / OB / FVG / 未扫流动性池）、零前视波段锚定 AVWAP、72 柱成交量分布（POC / VAH-VAL / LVN 低阻通道）与风险收益速算模块
   - `rolling-scan.js` / `rolling-oi.js` / `radar.js` / `strong.js` / `ls-ratio.js` / `coin-evidence.js`：OI 异动扫描（含 `data.binance.vision` 浏览器直连扫描）、强势榜、大户多空比与证据面板
   - `whale.js` / `alpha.js` / `capview.js` / `cg.js`：Hyperliquid 巨鲸、币安 Alpha、OI/市值高控盘筛选（已隔离股票与同名山寨币碰撞）、CoinGlass 清算终端
   - `manifest.webmanifest` / `icon-180.png` / `icon-1024.png`：桌面/手机图标（`sw.js` 已下线，页面启动时会自动注销旧 Service Worker）
@@ -81,7 +81,7 @@ server {
 | `alpha-card-collector.py` | `alpha-card-cache.json` | 币安 Alpha 代币列表与价格快照 |
 | `cg-snapshot-collector.py` | `cg-snapshot.json` | 清算关键价位与多交易所聚合指标快照（逐行标注来源与新鲜度，严禁回退过期期权/巨鲸缓存） |
 | `multi-oi-collector.py` | `multi-oi-snapshot.json` | 五所永续合约 OI 与 8h 等效资金费率极差快照（支持零依赖直连或 `--use-ccxt`） |
-| `offline-validator.py` | `validation.json` | NumPy 向量化历史四象限、评分校准与出场参数网格实证矩阵 |
+| `offline-validator.py` | `validation.json` | NumPy 向量化历史四象限、评分校准、出场参数网格、AVWAP×筹码分布与 5m 细粒度订单流消融实证矩阵 |
 
 - **GitHub Actions 方式**：仓库已包含 `.github/workflows/oi-radar-cache.yml`、`.github/workflows/hl-whale-cache.yml`、`.github/workflows/offline-validation.yml` 与 `.github/workflows/ci-quality-gate.yml`，可在 Actions 页面手动触发或按需开启 `schedule` cron。
 - **海外 Linux 服务器 `systemd` 方式**：参考 `tools/tokyo/` 目录下的 `.service`、`.timer` 与 `.sh` 模板（部署在可正常访问币安 API 的海外节点，如东京/新加坡区域）。

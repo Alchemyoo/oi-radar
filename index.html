@@ -448,8 +448,9 @@ input[type=number]{text-align:right}
 <script src="market-state-ui.js?v=20261206-acc1"></script>
 <script src="ledger-replay.js?v=20261206-v3cred"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
-<script src="decision.js?v=20261207-avwap1"></script>
-<script src="validation-view.js?v=20261207-avwap1"></script>
+<script src="orderflow.js?v=20261207-of1"></script>
+<script src="decision.js?v=20261207-of1"></script>
+<script src="validation-view.js?v=20261207-of1"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -2375,6 +2376,7 @@ function dtCockpitSync(sym){
   dtUpdateCtxNav(sym);
   dtLiveStripRender(sym);
   if(typeof ValidationView!=='undefined')ValidationView.renderDetailMultiOi(sym);
+  if(typeof OrderFlowCore!=='undefined')OrderFlowCore.renderDetailPanel(sym,false);
   ensureCoinLiveContext(sym);
   dtTacticalLoad(sym,S.tac.tf||'15m');
   if(typeof smcMount==='function'){smcMount();smcRender()}
