@@ -25,6 +25,7 @@ jobs:
       - name: Checkout main
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 1
 
       - name: Set up Node.js
@@ -43,7 +44,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -r requirements.txt
-          python3 -m py_compile multi-oi-collector.py offline-validator.py tools/gen_smc_golden.py tools/build_deploy_zip.py
+          python3 -m py_compile multi-oi-collector.py offline-validator.py tools/gen_smc_golden.py tools/build_deploy_zip.py tools/snapshot-publish.py
 
       - name: Collect multi-venue OI snapshot
         run: |
@@ -64,14 +65,7 @@ jobs:
 
       - name: Commit updated snapshots
         run: |
-          git config user.name 'oi-radar-validator[bot]'
-          git config user.email 'oi-radar-validator[bot]@users.noreply.github.com'
-          git pull --rebase origin main
-          python3 tools/build_deploy_zip.py
-          git add multi-oi-snapshot.json validation.json meta-label-model.json oi-radar-deploy.zip
-          if git diff --cached --quiet; then
-            echo 'Snapshots unchanged; no commit needed.'
-          else
-            git commit -m "chore: refresh offline validation and multi-venue OI"
-            git push origin HEAD:main
-          fi
+          # Keep generated outputs in this checkout; publish from latest main in
+          # an isolated worktree so server snapshots and source are preserved.
+          # Every push attempt rebuilds the ZIP and reruns the full quality gate.
+          python3 tools/snapshot-publish.py --attempts 3

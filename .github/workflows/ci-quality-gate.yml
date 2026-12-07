@@ -42,11 +42,13 @@ jobs:
             alpha-card-collector.py \
             cap-snapshot-collector.py \
             cg-snapshot-collector.py \
+            gex-snapshot-collector.py \
             hl-whale-collector.py \
             multi-oi-collector.py \
             offline-validator.py \
             oi-cache-collector.py \
             tools/build_deploy_zip.py \
+            tools/snapshot-publish.py \
             tools/gen_smc_golden.py
 
       - name: Run full Node.js regression test suite
