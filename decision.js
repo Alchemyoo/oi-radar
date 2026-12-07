@@ -128,6 +128,11 @@
     }
     return {records:out,archivedCnt};
   }
+  let mainStorageErr='',cfStorageErr='';
+  function syncStorageErr(){
+    DECIDE.storageErr=[mainStorageErr,cfStorageErr].filter(Boolean).join('；');
+  }
+
   function saveLedger(){
     const fullSnapshot=DECIDE.ledger.slice();
     const active=[],terminal=[];
@@ -155,31 +160,36 @@
         localStorage.setItem(LEDGER_ARCHIVE_KEY,JSON.stringify(deduped));
       }catch(arcErr){
         DECIDE.ledger=fullSnapshot;
-        DECIDE.storageErr='本地归档库写入失败（存储空间不足）：已保留全部内存账本记录，请及时点击导出备份';
+        mainStorageErr='本地归档库写入失败（存储空间不足）：已保留全部内存账本记录，请及时点击导出备份';
+        syncStorageErr();
         try{localStorage.setItem(LEDGER_KEY,JSON.stringify(fullSnapshot))}catch(eMain){}
-        if(typeof toast==='function')toast(DECIDE.storageErr);
+        if(typeof toast==='function')toast(mainStorageErr);
         return false;
       }
       const trimmed=fullSnapshot.filter(t=>keepSet.has(t));
       try{
         localStorage.setItem(LEDGER_KEY,JSON.stringify(trimmed));
         DECIDE.ledger=trimmed;
-        DECIDE.storageErr='';
+        mainStorageErr='';
+        syncStorageErr();
         return true;
       }catch(mainErr){
         DECIDE.ledger=fullSnapshot;
-        DECIDE.storageErr='主账本持久化写入失败（存储空间不足）：已保留全部内存记录';
-        if(typeof toast==='function')toast(DECIDE.storageErr);
+        mainStorageErr='主账本持久化写入失败（存储空间不足）：已保留全部内存记录';
+        syncStorageErr();
+        if(typeof toast==='function')toast(mainStorageErr);
         return false;
       }
     }
     try{
       localStorage.setItem(LEDGER_KEY,JSON.stringify(fullSnapshot));
-      DECIDE.storageErr='';
+      mainStorageErr='';
+      syncStorageErr();
       return true;
     }catch(e){
-      DECIDE.storageErr='账本存储写入失败：'+(e&&e.message||e);
-      if(typeof toast==='function')toast(DECIDE.storageErr);
+      mainStorageErr='账本存储写入失败：'+(e&&e.message||e);
+      syncStorageErr();
+      if(typeof toast==='function')toast(mainStorageErr);
       return false;
     }
   }
@@ -194,9 +204,13 @@
     try{
       localStorage.setItem(LEDGER_COUNTERFACTUAL_KEY,JSON.stringify(next));
       DECIDE.counterfactualLedger=next;
+      cfStorageErr='';
+      syncStorageErr();
       return true;
     }catch(e){
-      DECIDE.storageErr='反事实纸面队列存储写入失败：'+(e&&e.message||e);
+      cfStorageErr='反事实纸面队列存储写入失败：'+(e&&e.message||e);
+      syncStorageErr();
+      if(typeof toast==='function')toast(cfStorageErr);
       return false;
     }
   }
@@ -2066,20 +2080,30 @@
       try{
         const nowMs=Date.now();
         const rawLtf=await decisionGet(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(p.sym)}&interval=${ltfIv}&limit=${ltfLim}`,12000).catch(()=>null);
-        let closedLtf=mlCore.parseClosedBarsStrict(rawLtf,ltfMs,nowMs);
-        if(p.isStock)closedLtf=stripFlatBars(closedLtf,true);
-        const expEnd=p.isStock?undefined:(Math.floor(nowMs/ltfMs)*ltfMs-1);
+        const rawClosedLtf=mlCore.parseClosedBarsStrict(rawLtf,ltfMs,nowMs);
+        const rawLastEndT=rawClosedLtf.length?rawClosedLtf[rawClosedLtf.length-1].endT:null;
+        const closedLtf=p.isStock?stripFlatBars(rawClosedLtf,true):rawClosedLtf;
+        const expEnd=Math.floor(nowMs/ltfMs)*ltfMs-1;
         const f5=(p.microFlow&&p.microFlow._flow5m)?p.microFlow._flow5m:null;
-        const microOk=!!(p.microFlow&&p.microFlow.usable&&p.microFlow.verified);
+        /* O2：元标签入口独立复核 5m 微观流时效 (<=615s 且非未来时间)，绝不盲信上游早期布尔标记 */
+        const f5MaxAgeMs=2*300000+15000;
+        const f5Fresh=!!(f5&&f5.usable===true&&(!fin(f5.asOf)||(f5.asOf<=nowMs+5000&&nowMs-f5.asOf<=f5MaxAgeMs)));
+        const microOk=!!(p.microFlow&&p.microFlow.usable&&p.microFlow.verified&&f5Fresh);
+        /* O1：明确模型资产域（仅加密永续）与战法域（仅顺势回踩/反抽固定障碍结构），域外与陈旧股票一律禁止标 verified 或硬否决/升 S */
+        const isNonPullback=(typeof p.tag==='string'&&p.tag.length>0&&!/(回踩|反抽)/.test(p.tag));
         const mlRes=mlCore.evaluateCandidate(closedLtf,p.side,{
           intervalMs:ltfMs,
           entry:p.entry,
           tp1:p.tp1,
-          flow5m:f5,
+          flow5m:f5Fresh?f5:(f5?{...f5,usable:false,reason:'stale_5m_flow'}:null),
           microVerified:microOk,
-          asOf:p.isStock?undefined:nowMs,
+          asOf:nowMs,
+          rawLastEndT,
           expectedClosedEnd:expEnd,
           isCrossTimeframe:!isSwing,
+          isStock:!!p.isStock,
+          isOutOfDomain:!!(p.isStock||isNonPullback),
+          setupTag:p.tag||null,
           context:'plan'
         });
         if(mlRes.usable&&mlRes.hardVeto){

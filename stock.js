@@ -189,10 +189,36 @@
     return null;
   }
 
+  /* 逐源精确期权交割截止时刻：优先读取服务端预计算的 expiresAt；否则 Deribit 统一按 08:00 UTC 交割，美股期权按纽约 16:00 ET (夏令时 20:00 UTC / 冬令时 21:00 UTC) 收盘 */
+  function gexExpiryMsOf(row){
+    if(!row)return null;
+    const rawExp=(typeof row.expiresAt!=='boolean'&&row.expiresAt!==undefined&&row.expiresAt!==null&&Number.isFinite(+row.expiresAt)&&+row.expiresAt>0)?+row.expiresAt:null;
+    const exp=row.mainExp;
+    let calcExp=null;
+    if(typeof exp==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(exp)){
+      const yr=+exp.slice(0,4),mon=+exp.slice(5,7),day=+exp.slice(8,10);
+      if(/deribit/i.test(String(row.src||''))){
+        calcExp=Date.UTC(yr,mon-1,day,8,0,0);
+      }else{
+        const mar1Dow=new Date(Date.UTC(yr,2,1)).getUTCDay();
+        const dstStartDay=1+((7-mar1Dow)%7)+7;
+        const nov1Dow=new Date(Date.UTC(yr,10,1)).getUTCDay();
+        const dstEndDay=1+((7-nov1Dow)%7);
+        const isDst=(mon>3&&mon<11)||(mon===3&&day>=dstStartDay)||(mon===11&&day<dstEndDay);
+        calcExp=Date.UTC(yr,mon-1,day,isDst?20:21,0,0);
+      }
+    }
+    if(rawExp!==null&&calcExp!==null)return Math.min(rawExp,calcExp);
+    return calcExp!==null?calcExp:rawExp;
+  }
+
   function gexFreshOf(sym,maxAgeMs=6*3600000,now=Date.now()){
     const row=gexOf(sym);
     const time=Number(row?.updatedAt);
-    return row&&!row.aliasOf&&Number.isFinite(time)&&time>0&&time<=now+60000&&now-time<=maxAgeMs?row:null;
+    if(!(row&&!row.aliasOf&&Number.isFinite(time)&&time>0&&time<=now+60000&&now-time<=maxAgeMs))return null;
+    const expMs=gexExpiryMsOf(row);
+    if(expMs!==null&&now>=expMs)return null;
+    return row;
   }
 
   /* 浏览器直连 Deribit CORS 实时刷新 BTC/ETH/SOL 期权 GEX（沿用轻量 BS Gamma 与零点翻转） */
@@ -313,11 +339,13 @@
 
         /* 取离现价最近的 34 档再按价格排序；原先升序后直接 slice(0,34) 只剩现价下方行权价 */
         const sks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.55).sort((a,b)=>Math.abs(a-spot)-Math.abs(b-spot)).slice(0,34).sort((a,b)=>a-b);
+        const mainExpStr=mainExpRow?mainExpRow[0]:null;
+        const expiresAt=mainExpStr?Date.parse(mainExpStr+'T08:00:00Z'):null;
         const nextObj={
           sym,updatedAt:nowMs,src:'Deribit实时',spot:+spot.toFixed(4),netGex:+(netGex/1e6).toFixed(2),
           cw,pw,hvl:hvl?+hvl.toFixed(4):null,pcr:+(totP/Math.max(1,totC)).toFixed(2),
           rr25,buy25:p25?+p25[1].toFixed(4):null,sell25:c25?+c25[1].toFixed(4):null,
-          maxPain:mainExpRow?mainExpRow[5]:null,mainExp:mainExpRow?mainExpRow[0]:null,
+          maxPain:mainExpRow?mainExpRow[5]:null,mainExp:mainExpStr,expiresAt,
           strikes:sks.map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)]),
           exps:expsOut
         };
@@ -330,7 +358,7 @@
     finally{GEX.liveBusy=false;stockRender();if(typeof dtTacticalDraw==='function')dtTacticalDraw()}
   }
 
-  root.GexState={get raw(){return GEX},loadQuiet:gexLoadQuiet,of:gexOf,freshOf:gexFreshOf,refreshCryptoLive:gexRefreshCryptoLive};
+  root.GexState={get raw(){return GEX},loadQuiet:gexLoadQuiet,of:gexOf,freshOf:gexFreshOf,expiryMsOf:gexExpiryMsOf,refreshCryptoLive:gexRefreshCryptoLive};
 
   function isTradFiSymbol(sym){
     const s=String(sym||'').toUpperCase();
@@ -481,9 +509,9 @@
         (typeof reusePublic==='function'?reusePublic('premiumIndex',5000,()=>jget(API+'/fapi/v1/premiumIndex',25000)):jget(API+'/fapi/v1/premiumIndex',25000)).catch(()=>null),
         gexLoadQuiet(false)
       ]);
-      /* 浏览器实盘自愈：若静态 gex-snapshot.json 中加密期权已过 6h 时效，自动静默直连 Deribit 刷新 BTC/ETH/SOL/XRP 实时期权链 */
+      /* 浏览器实盘自愈：若静态 gex-snapshot.json 中加密期权已过 6h 时效或已到期，自动静默直连 Deribit 刷新 BTC/ETH/SOL/XRP 实时期权链 */
       if(typeof window!=='undefined'&&typeof location!=='undefined'&&/^https?:$/i.test(location.protocol||'')
-        &&typeof API==='string'&&/^https:\/\/fapi\.binance\.com/i.test(API)
+        &&typeof API==='string'&&/^https:\/\/(www|fapi)\.binance\.com/i.test(API)
         &&!gexFreshOf('BTCUSDT')&&!GEX.liveBusy&&(Date.now()-(GEX.lastAutoLiveAt||0)>300000)){
         gexRefreshCryptoLive(true).catch(()=>{});
       }
@@ -686,11 +714,7 @@
     let gexHtml='';
     if(GEX.list.length){
       const nowRender=Date.now();
-      const isGexRowUsable=(row)=>{
-        if(!row||!gexFreshOf(row.sym,6*3600000,nowRender))return false;
-        const xe=(row.mainExp&&/^\d{4}-\d{2}-\d{2}$/.test(row.mainExp))?Date.parse(row.mainExp+'T21:00:00Z'):null;
-        return !(xe!=null&&nowRender>xe);
-      };
+      const isGexRowUsable=(row)=>!!(row&&gexFreshOf(row.sym,6*3600000,nowRender));
       const firstFresh=GEX.list.find(x=>isGexRowUsable(x));
       let curGx=gexOf(STOCK.gexSym);
       if((!curGx||!isGexRowUsable(curGx))&&!STOCK.userPickedGex&&firstFresh){
@@ -699,14 +723,12 @@
       curGx=curGx||firstFresh||GEX.list[0];
       if(curGx)STOCK.gexSym=curGx.sym;
       const freshCur=curGx?gexFreshOf(curGx.sym,6*3600000,nowRender):null;
-      const expEndMs=(curGx?.mainExp&&/^\d{4}-\d{2}-\d{2}$/.test(curGx.mainExp))?Date.parse(curGx.mainExp+'T21:00:00Z'):null;
-      const expPassed=expEndMs!=null&&nowRender>expEndMs;
+      const expEndMs=curGx?gexExpiryMsOf(curGx):null;
+      const expPassed=expEndMs!=null&&nowRender>=expEndMs;
       const gexUsable=!!freshCur&&!expPassed;
       const updUtc=(curGx?.updatedAt>0)?new Date(curGx.updatedAt).toISOString().slice(0,16).replace('T',' ')+' UTC':'时间未知';
       const gOpts=GEX.list.map(x=>{
-        const xFresh=!!gexFreshOf(x.sym,6*3600000,nowRender);
-        const xExpEnd=(x?.mainExp&&/^\d{4}-\d{2}-\d{2}$/.test(x.mainExp))?Date.parse(x.mainExp+'T21:00:00Z'):null;
-        const xOk=xFresh&&!(xExpEnd!=null&&nowRender>xExpEnd);
+        const xOk=!!gexFreshOf(x.sym,6*3600000,nowRender);
         return `<option value="${esc(x.sym)}"${x.sym===curGx.sym?' selected':''}>${esc(x.sym.replace(/USDT$/,''))} · ${xOk?`净Γ ${x.netGex>=0?'+':''}${x.netGex}M (${esc(x.src)})`:`[已过期归档] (${esc(x.src)})`}</option>`;
       }).join('');
       const isPosG=curGx.netGex>=0;
@@ -827,8 +849,8 @@
     const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
     const nowDraw=Date.now();
     const fresh=!!gexFreshOf(gx.sym,6*3600000,nowDraw);
-    const expEnd=(gx.mainExp&&/^\d{4}-\d{2}-\d{2}$/.test(gx.mainExp))?Date.parse(gx.mainExp+'T21:00:00Z'):null;
-    if(!fresh||(expEnd!=null&&nowDraw>expEnd)||!Array.isArray(gx.strikes)||!gx.strikes.length){
+    const expEnd=gexExpiryMsOf(gx);
+    if(!fresh||(expEnd!=null&&nowDraw>=expEnd)||!Array.isArray(gx.strikes)||!gx.strikes.length){
       g.fillStyle='#94a3b8';g.font='12px -apple-system,sans-serif';g.textAlign='center';g.textBaseline='middle';
       const upd=gx.updatedAt>0?new Date(gx.updatedAt).toISOString().slice(0,16).replace('T',' ')+' UTC':'时间未知';
       g.fillText(`期权快照已过期 (${upd})`,W/2,H/2-10);

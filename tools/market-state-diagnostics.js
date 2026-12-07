@@ -90,17 +90,27 @@ function futureCohort(records, { freezeEpoch } = {}) {
     if (reason) rejected[reason] = (rejected[reason] || 0) + 1;
     else admitted.push(t);
   }
-  const normalizedAdmitted = admitted.map(t => ({ ...t, symbol: t.symbol || t.sym || 'UNKNOWN' }));
+  const normalizedAdmitted = admitted.map(t => {
+    const iv = t.state && t.state.ltf && t.state.ltf.intervalMs;
+    const timeframe = t.timeframe || (iv === 900000 ? '15m' : iv === 3600000 ? '1h' : iv === 14400000 ? '4h' : finite(iv) && iv > 0 ? (iv / 60000) + 'm' : '1h');
+    const effStrategy = (t.strategy && t.strategy !== 'legacy_structure')
+      ? t.strategy
+      : (t.tag || (t.archetype && t.archetype !== 'unknown' ? t.archetype : (t.strategy || 'legacy_structure')));
+    const isCf = !!t.counterfactual || (t.gateDecision && t.gateDecision !== 'allow');
+    const cohort = isCf ? 'counterfactual' : 'allowed';
+    return { ...t, symbol: t.symbol || t.sym || 'UNKNOWN', strategy: effStrategy, timeframe, cohort, counterfactual: isCf };
+  });
   const totals = aggregate(normalizedAdmitted);
-  const bySymbolStrategySideState = grouped(normalizedAdmitted, ['symbol','strategy','side','1h_state']);
+  const bySymbolStrategySideState = grouped(normalizedAdmitted, ['symbol','strategy','timeframe','side','1h_state','cohort']);
   const groups = {
     bySymbolStrategySideState,
-    byStrategyState: grouped(normalizedAdmitted, ['strategy','1h_state']),
-    byStrategyArchetypeState: grouped(normalizedAdmitted, ['strategy','archetype','1h_state'])
+    byCohort: grouped(normalizedAdmitted, ['cohort','1h_state']),
+    byStrategyState: grouped(normalizedAdmitted, ['strategy','timeframe','1h_state']),
+    byStrategyArchetypeState: grouped(normalizedAdmitted, ['strategy','archetype','timeframe','1h_state'])
   };
   for (const gs of Object.values(groups)) verifyPartition(gs, totals);
   const readyIndependentGroups = bySymbolStrategySideState.filter(g => !g.insufficientSample).length;
-  return { mode: 'shadow-forward', freezeEpoch, independentUnit: 'symbol/strategy/side/1h_state',
+  return { mode: 'shadow-forward', freezeEpoch, independentUnit: 'symbol/strategy/timeframe/side/ltf_state/cohort',
     readyIndependentGroups, status: readyIndependentGroups > 0 ? 'descriptive-only' : 'collecting',
     ...totals, rejected, records: normalizedAdmitted, groups };
 }
@@ -294,7 +304,24 @@ function report(d) {
     for (const g of d.groups[name]) lines.push('| '+[g.strategy,g.side||g.symbol,g.n,pct(g.netWinRate),fmt(g.meanR),fmt(g.pf),fmt(g.contributions.costR),fmt(g.contributions.fundingR)].join(' | ')+' |');
     lines.push('');
   }
-  lines.push('## 前向隔离', '', 'shadow-forward新样本：0；状态：collecting / 收集中。未提供冻结epoch与独立新记录，回顾交易从不转入前向。纯函数仅接收明确shadow-forward且observedAt与entry时间均严格晚于显式冻结epoch的记录。', '',
+  const fut = d.future || { n: 0, closed: 0, status: 'collecting', freezeEpoch: null };
+  lines.push('## 前向隔离', '');
+  if (fut.freezeEpoch == null) {
+    lines.push('shadow-forward新样本：0；状态：collecting / 收集中。未提供冻结epoch与独立新记录，回顾交易从不转入前向。纯函数仅接收明确shadow-forward且observedAt与entry时间均严格晚于显式冻结epoch的记录。', '');
+  } else {
+    const allowN = fut.allowedCohort ? fut.allowedCohort.n : (Array.isArray(fut.records) ? fut.records.filter(r => !r.counterfactual).length : fut.n);
+    const cfN = fut.counterfactualCohort ? fut.counterfactualCohort.n : (Array.isArray(fut.records) ? fut.records.filter(r => r.counterfactual).length : 0);
+    lines.push(`shadow-forward新样本：${fut.n}（已结 ${fut.closed}，其中放行 ${allowN} / 反事实纸面 ${cfN}）；状态：${fut.status}；冻结epoch：${fut.freezeEpoch} (${new Date(fut.freezeEpoch).toISOString()})；达标独立组(n≥30)：${fut.readyIndependentGroups || 0}。回顾交易从不转入前向。`, '');
+    const indRows = fut.groups && Array.isArray(fut.groups.bySymbolStrategySideState) ? fut.groups.bySymbolStrategySideState : [];
+    if (indRows.length) {
+      lines.push('| 队列 | 币种 | 战法 | 周期 | 方向 | 状态 | n/已结 | 净胜率 | mean净R | PF | 样本提示 |', '|---|---|---|---|---|---|---:|---:|---:|---:|---|');
+      for (const g of indRows) {
+        lines.push('| ' + [g.cohort, g.symbol, g.strategy, g.timeframe, g.side, g['1h_state'], g.n + '/' + g.closed, pct(g.netWinRate), fmt(g.meanR), fmt(g.pf), g.insufficientSample ? 'n<30' : '仅描述'].join(' | ') + ' |');
+      }
+      lines.push('');
+    }
+  }
+  lines.push(
     '## 限制', '', '原120天及first60/last60拆分均只属回顾诊断。固定12币有选择/幸存者偏差；1h OHLC无法验证真实逐笔成交、盘口、滑点及同柱顺序；费用为原假设；多分组与小样本差异不构成可推广优势。', '',
     '完整精度、4h及交叉方向/币种统计见diagnostics.json；附标CSV保留全部原字段（execution等嵌套字段以JSON编码）。', '');
   return lines.join('\n');
@@ -329,10 +356,21 @@ function run({ dataDir, tradesPath, outputDir, forwardPath, freezeEpoch }) {
   if (forwardPath) {
     const payload = JSON.parse(trackedRead(forwardPath, hashes).toString());
     if (!payload || payload.mode !== 'shadow-forward' || !Array.isArray(payload.records)) fail('Forward export must be shadow-forward with records[]');
+    if (payload.counterfactualRecords !== undefined && !Array.isArray(payload.counterfactualRecords)) fail('Forward counterfactualRecords must be an array when present');
     const epoch = freezeEpoch === undefined ? payload.freezeEpoch : freezeEpoch;
     if (freezeEpoch !== undefined && payload.freezeEpoch !== undefined && freezeEpoch !== payload.freezeEpoch) fail('Forward freeze epoch mismatch');
-    future = { ...futureCohort(payload.records, { freezeEpoch: epoch }),
-      source: path.basename(forwardPath), evidence: payload.evidence || 'unspecified' };
+    const mainRecs = payload.records.map(r => ({ ...r, counterfactual: !!r.counterfactual, gateDecision: r.gateDecision || (r.counterfactual ? 'block_high_trend' : 'allow') }));
+    const cfRecs = Array.isArray(payload.counterfactualRecords)
+      ? payload.counterfactualRecords.map(r => ({ ...r, counterfactual: true, gateDecision: r.gateDecision || 'block_high_trend' }))
+      : [];
+    const combined = [...mainRecs, ...cfRecs];
+    future = {
+      ...futureCohort(combined, { freezeEpoch: epoch }),
+      allowedCohort: futureCohort(mainRecs, { freezeEpoch: epoch }),
+      counterfactualCohort: futureCohort(cfRecs, { freezeEpoch: epoch }),
+      source: path.basename(forwardPath),
+      evidence: payload.evidence || 'unspecified'
+    };
   }
   const diagnostic = { schemaVersion:1, version:VERSION, mode:'retrospective',
     metadata:{ mode:'retrospective', generatedAt:new Date().toISOString(), stateVersion:marketState.VERSION,
@@ -372,5 +410,5 @@ function main(args) {
     groups:Object.fromEntries(Object.entries(d.groups).map(([k,gs])=>[k,{n:gs.length,insufficient:gs.filter(g=>g.insufficientSample).length}])),
     originalOverallMatched:Object.values(d.originalOverallVerification).every(x=>x.matched),inputFilesUnchanged:d.metadata.inputFilesUnchanged,future:{n:d.future.n,closed:d.future.closed,status:d.future.status,rejected:d.future.rejected}},null,2));
 }
-module.exports={VERSION,aggregate,grouped,verifyPartition,verifyOverall,futureCohort,parseCsv,csv,parseBars,annotate,coverage,run};
+module.exports={VERSION,aggregate,grouped,verifyPartition,verifyOverall,futureCohort,parseCsv,csv,parseBars,annotate,coverage,report,run};
 if(require.main===module){try{main(process.argv.slice(2));}catch(e){console.error('Diagnostic failed: '+e.message);process.exitCode=1;}}

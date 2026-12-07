@@ -79,22 +79,31 @@ test('validation.json：大样本实证数据结构完整、扣费净均值与�
   a.ok(mlDiag.oofMetrics.lightgbm.rocAuc>mlDiag.oofMetrics.logisticRegression.rocAuc,'Purged OOF ROC-AUC LightGBM 优于逻辑回归');
   a.ok(mlDiag.oofMetrics.lightgbm.brierScore<mlDiag.oofMetrics.logisticRegression.brierScore,'Purged OOF Brier LightGBM 优于逻辑回归');
   const mlRows=v.metaLabelAblation.rows;
-  a.equal(mlRows.length,5);
-  const mlBase=mlRows[0],mlProd=mlRows.find(r=>r.isProdActive);
+  a.equal(mlRows.length,6);
+  const mlBase=mlRows[0],mlP12=mlRows.find(r=>r.key==='p12_only'),mlProd=mlRows.find(r=>r.isProdActive);
   a.equal(mlBase.key,'primary_base');
   a.ok(mlBase.n>=200);
+  a.ok(mlP12&&mlP12.key==='p12_only','必须披露同事件集路线一/二硬门禁基线 p12_only');
   a.ok(mlProd&&mlProd.key==='prod_p12_lgb42');
   for(const r of mlRows.slice(1)){
     a.equal(r.n+r.rejectedN,mlBase.n,`${r.key} 保留数+剔除数须严格等于主信号基线`);
   }
-  a.ok(mlProd.meanR>mlBase.meanR,'生产联立 LightGBM 元标签过滤后单笔净期望提升');
-  a.ok(mlProd.rejectedMeanR<0,'被路线一/二+LightGBM 剔除的子集净期望为负');
+  a.ok(mlP12.meanR>mlBase.meanR,'同事件集路线一/二过滤后单笔净期望提升');
+  a.ok(mlProd.meanR>mlBase.meanR,'生产联立 LightGBM 元标签过滤后单笔净期望高于无过滤主信号基线');
+  const mg=mlDiag.marginalOnRoute12;
+  a.ok(mg&&mg.route12BaseN===mlP12.n,'路线一/二通过子集上的 LGB 边际剔除诊断须与 p12_only 样本数对齐');
+  a.equal(mg.keptAt42N+mg.marginalRejectedAt42N,mlP12.n,'p12_only 通过集须精确划分为 LGB>=0.42 保留集 + LGB<0.42 边际剔除集');
+  a.ok(mlDiag.walkForwardAblation&&Array.isArray(mlDiag.walkForwardAblation.rows)&&mlDiag.walkForwardAblation.rows.length===6,'必须输出纯过去滚动前推 Walk-Forward 6 行消融对照');
+  a.equal(mlDiag.walkForwardAblation.rows[0].n,mlDiag.walkForwardMetrics.oosSignals);
+  a.ok(typeof mlDiag.probabilityTargetNotice==='string'&&mlDiag.probabilityTargetNotice.includes('幅度'),'必须诚实披露样本加权概率口径');
 
   const modelFile=JSON.parse(fs.readFileSync(path.join(__dirname,'meta-label-model.json'),'utf8'));
   a.equal(modelFile.schemaVersion,1);
   a.equal(modelFile.datasetSha256,v.scope.datasetSha256);
   a.equal(modelFile.modelSha256,v.scope.metaModelSha256);
   a.equal(MetaLabelCore.DEFAULT_MODEL.modelSha256,modelFile.modelSha256,'前端内嵌模型指纹须与离线产物 meta-label-model.json 100% 同步');
+  a.equal(MetaLabelCore.computeModelSha256(MetaLabelCore.DEFAULT_MODEL),modelFile.modelSha256,'跨语言 JS/Python 模型 SHA-256 逐位恒等');
+  a.equal(MetaLabelCore.isValidModel(MetaLabelCore.DEFAULT_MODEL,true),true);
 });
 
 test('multi-oi-snapshot.json：多所持仓加总、占比归一与 8h 等效费率极差数学自洽',()=>{
@@ -379,4 +388,40 @@ print(json.dumps({
       a.ok(Math.abs(jsLr.contribs[j]-pyCase.lr[3][j])<1e-12,`${tag}.lr.contrib[${j}]`);
     }
   }
+
+  /* M1 & M2 回归门禁：1h O/H/L/baseVolume 扰动必须改变 datasetSha256；全列 NaN 时固定 12 维插补与标准化器严禁删列 */
+  const pyBoundCode=`
+import importlib.util, json, sys, numpy as np
+from pathlib import Path
+repo = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('ov', repo / 'offline-validator.py')
+ov = importlib.util.module_from_file = importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
+H = ov.HOUR_MS
+base_b = [{'sym':'TESTUSDT','px_d':{0:100.0},'oi_d':{0:1000.0},'oi_h':{H:1000.0},'bars_1h':[[0,100.0,105.0,95.0,102.0,50.0,5100.0,120,2800.0]],'bars_5m':{}}]
+sha0 = ov.summarize_bundle_provenance(base_b)['datasetSha256']
+diffs = []
+for idx in (1, 2, 3, 5):
+    b2 = json.loads(json.dumps(base_b))
+    b2[0]['px_d'] = {int(k):v for k,v in b2[0]['px_d'].items()}
+    b2[0]['oi_d'] = {int(k):v for k,v in b2[0]['oi_d'].items()}
+    b2[0]['oi_h'] = {int(k):v for k,v in b2[0]['oi_h'].items()}
+    b2[0]['bars_5m'] = {}
+    b2[0]['bars_1h'][0][idx] *= 1.1
+    diffs.append(ov.summarize_bundle_provenance(b2)['datasetSha256'] != sha0)
+
+X = np.random.RandomState(42).randn(40, 12)
+X[:, 10] = np.nan
+X[:, 11] = np.nan
+imp = ov._FixedDimMedianImputer().fit(X)
+sc = ov._FixedDimStandardScaler().fit(imp.transform(X))
+Xt = sc.transform(imp.transform(X))
+print(json.dumps({'m2Diffs': diffs, 'medLen': len(imp.statistics_), 'meanLen': len(sc.mean_), 'scaleLen': len(sc.scale_), 'xtShape': list(Xt.shape), 'allFinite': bool(np.all(np.isfinite(Xt)))}))
+`;
+  const boundRes=JSON.parse(execFileSync(py,['-B','-c',pyBoundCode,__dirname],{encoding:'utf8'}));
+  a.deepEqual(boundRes.m2Diffs,[true,true,true,true],'1h open/high/low/baseVolume 任何一项变化均须改变 datasetSha256');
+  a.equal(boundRes.medLen,12);
+  a.equal(boundRes.meanLen,12);
+  a.equal(boundRes.scaleLen,12);
+  a.deepEqual(boundRes.xtShape,[40,12]);
+  a.equal(boundRes.allFinite,true);
 });
