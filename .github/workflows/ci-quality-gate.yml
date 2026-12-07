@@ -49,6 +49,7 @@ jobs:
             oi-cache-collector.py \
             tools/build_deploy_zip.py \
             tools/snapshot-publish.py \
+            tools/offline-candidate.py \
             tools/gen_smc_golden.py
 
       - name: Run full Node.js regression test suite

@@ -323,10 +323,10 @@
       let extra='';
       if(oofG&&oofL){
         extra+=`<div class="chips" style="margin:4px 0 6px">`+
-          `<span class="chip">Purged OOF AUC <b class="up">LGB ${oofG.rocAuc.toFixed(4)}</b> vs <b>LR ${oofL.rocAuc.toFixed(4)}</b></span>`+
-          `<span class="chip">OOF Brier <b class="up">LGB ${oofG.brierScore.toFixed(4)}</b> vs <b>LR ${oofL.brierScore.toFixed(4)}</b></span>`+
-          `<span class="chip">OOF LogLoss <b class="up">LGB ${oofG.logLoss.toFixed(4)}</b> vs <b>LR ${oofL.logLoss.toFixed(4)}</b></span>`+
-          (wfG?.brierScore!=null&&wfL?.brierScore!=null?`<span class="chip">纯过去WF(${dg.walkForwardMetrics.oosSignals||0}笔) Brier <b class="up">LGB ${wfG.brierScore.toFixed(4)}</b> vs <b>LR ${wfL.brierScore.toFixed(4)}</b>${dg.walkForwardMetrics.pastOnlyPrevalenceBrier!=null?` <small class="mut">(历史率基准 ${dg.walkForwardMetrics.pastOnlyPrevalenceBrier.toFixed(4)})</small>`:''}</span>`:'')+
+          `<span class="chip">Purged OOF AUC <b class="${oofG.rocAuc>=oofL.rocAuc?'up':'down'}">LGB ${oofG.rocAuc.toFixed(4)}</b> vs <b>LR ${oofL.rocAuc.toFixed(4)}</b></span>`+
+          `<span class="chip">OOF Brier <b class="${oofG.brierScore<=oofL.brierScore?'up':'down'}">LGB ${oofG.brierScore.toFixed(4)}</b> vs <b>LR ${oofL.brierScore.toFixed(4)}</b></span>`+
+          `<span class="chip">OOF LogLoss <b class="${oofG.logLoss<=oofL.logLoss?'up':'down'}">LGB ${oofG.logLoss.toFixed(4)}</b> vs <b>LR ${oofL.logLoss.toFixed(4)}</b></span>`+
+          (wfG?.brierScore!=null&&wfL?.brierScore!=null?`<span class="chip">纯过去WF(${dg.walkForwardMetrics.oosSignals||0}笔) Brier <b class="${wfG.brierScore<=wfL.brierScore?'up':'down'}">LGB ${wfG.brierScore.toFixed(4)}</b> vs <b>LR ${wfL.brierScore.toFixed(4)}</b>${dg.walkForwardMetrics.pastOnlyPrevalenceBrier!=null?` <small class="mut">(历史率基准 ${dg.walkForwardMetrics.pastOnlyPrevalenceBrier.toFixed(4)})</small>`:''}</span>`:'')+
           (fin(dg.unweightedPositiveRatePct)&&fin(dg.weightedTargetCenterPct)?`<span class="chip" title="${esc(dg.probabilityTargetNotice||'')}">加权校准中心 <b>${dg.weightedTargetCenterPct.toFixed(1)}%</b> <small class="mut">(原始正例率 ${dg.unweightedPositiveRatePct.toFixed(1)}%)</small></span>`:'')+
           (fin(mg.route12BaseN)&&fin(mg.marginalRejectedAt42N)?`<span class="chip">路线一/二上LGB边际剔除 <b>${mg.marginalRejectedAt42N}笔</b> <small class="mut">(均 ${mg.marginalRejectedAt42MeanR!=null?(mg.marginalRejectedAt42MeanR>=0?'+':'')+mg.marginalRejectedAt42MeanR.toFixed(3)+'R':'—'} · 保留单笔 ${mg.route12MeanR!=null?(mg.route12MeanR>=0?'+':'')+mg.route12MeanR.toFixed(3):'—'}→${mg.keptAt42MeanR!=null?(mg.keptAt42MeanR>=0?'+':'')+mg.keptAt42MeanR.toFixed(3)+'R':'—'})</small></span>`:'')+
         `</div>`;
@@ -364,7 +364,8 @@
         (sc.totalHourlyGaps!=null?`<span class="chip">断档切段隔离 <b>${sc.totalHourlyGaps}</b></span>`:'')+
         `<span class="chip">双边成本扣减 <b>${sc.roundTripCostBps||10} bps</b></span>`+
         (sc.datasetSha256?`<span class="chip" title="输入数据集 SHA256: ${esc(sc.datasetSha256)}">摘要 <b>${esc(sc.datasetSha256.slice(0,10))}</b></span>`:'')+
-        (sc.metaModelSha256?`<span class="chip" title="元标签模型产物 SHA256: ${esc(sc.metaModelSha256)}">模型 <b>${esc(sc.metaModelSha256.slice(0,10))}</b></span>`:'')+
+        (sc.metaModelSha256?`<span class="chip" title="元标签模型产物 SHA256: ${esc(sc.metaModelSha256)}">${sc.modelPublication==='candidate-only'?'候选模型':'模型'} <b>${esc(sc.metaModelSha256.slice(0,10))}</b></span>`:'')+
+        (sc.modelPublication==='candidate-only'?`<span class="chip">候选留档 · 未替换生产模型 <b>${esc(String(sc.productionModelSha256||'').slice(0,10))}</b></span>`:'')+
         (stamp?`<span class="chip">生成 <b>${stamp}</b></span>`:'')+
       `</div>`+
       `<div class="row" style="justify-content:space-between;margin:6px 0">`+

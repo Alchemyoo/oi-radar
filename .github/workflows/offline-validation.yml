@@ -44,17 +44,17 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -r requirements.txt
-          python3 -m py_compile multi-oi-collector.py offline-validator.py tools/gen_smc_golden.py tools/build_deploy_zip.py tools/snapshot-publish.py
+          python3 -m py_compile multi-oi-collector.py offline-validator.py tools/gen_smc_golden.py tools/build_deploy_zip.py tools/snapshot-publish.py tools/offline-candidate.py
 
       - name: Collect multi-venue OI snapshot
         run: |
           python3 multi-oi-collector.py --use-ccxt --output multi-oi-snapshot.json
 
-      - name: Run vectorized offline validation
+      - name: Run candidate-only vectorized offline validation
         env:
           UNIVERSE: ${{ inputs.universe || '30' }}
         run: |
-          python3 offline-validator.py --universe "$UNIVERSE" --output validation.json --model-output meta-label-model.json
+          python3 tools/offline-candidate.py --universe "$UNIVERSE"
 
       - name: Rebuild deploy ZIP and verify full regression and schema tests
         run: |
@@ -65,7 +65,6 @@ jobs:
 
       - name: Commit updated snapshots
         run: |
-          # Keep generated outputs in this checkout; publish from latest main in
-          # an isolated worktree so server snapshots and source are preserved.
-          # Every push attempt rebuilds the ZIP and reruns the full quality gate.
-          python3 tools/snapshot-publish.py --attempts 3
+          # Publish current research results and candidate weights only.
+          # Production meta-label-model.json and embedded fallback stay unchanged.
+          python3 tools/snapshot-publish.py --attempts 3 --candidate-only

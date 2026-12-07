@@ -13,10 +13,11 @@ import sys
 import tempfile
 
 SNAPSHOTS = ('multi-oi-snapshot.json', 'validation.json', 'meta-label-model.json')
+CANDIDATE_SNAPSHOTS = ('multi-oi-snapshot.json', 'validation.json', 'meta-label-candidate.json')
 ZIP = 'oi-radar-deploy.zip'
 MESSAGE = 'chore: refresh offline validation and multi-venue OI'
 PROVENANCE = {'offline-validator.py', 'multi-oi-collector.py', 'requirements.txt',
-              'index.html', '.github/workflows/offline-validation.yml'}
+              'index.html', 'tools/offline-candidate.py', '.github/workflows/offline-validation.yml'}
 
 
 def provenance_input(name):
@@ -50,21 +51,23 @@ def validate(tree):
     run([sys.executable, 'tools/build_deploy_zip.py', '--verify-only'], tree)
 
 
-def publish(root, attempts):
+def publish(root, attempts, candidate_only=False):
     root = Path(output(root, 'rev-parse', '--show-toplevel'))
     base = output(root, 'rev-parse', 'HEAD')
+    names = CANDIDATE_SNAPSHOTS if candidate_only else SNAPSHOTS
     # Save bytes, not a stale ZIP or the whole checkout (which contains live data).
-    snapshots = {name: (root / name).read_bytes() for name in SNAPSHOTS}
+    snapshots = {name: (root / name).read_bytes() for name in names}
     for attempt in range(1, attempts + 1):
         git(root, 'fetch', '--no-tags', 'origin', 'main')
         latest = output(root, 'rev-parse', 'FETCH_HEAD')
         changed = output(root, 'diff', '--name-only', base, latest).splitlines()
-        stale_inputs = [name for name in changed if provenance_input(name)]
+        stale_inputs = [name for name in changed if provenance_input(name)
+                        or (candidate_only and name == 'meta-label-model.json')]
         if stale_inputs:
             raise RuntimeError('Generated-output provenance changed: ' + ', '.join(stale_inputs)
                                + '; rerun collectors and validation on latest main')
         # Do not overwrite a concurrent run's offline output, even on a retry.
-        if set(changed).intersection(SNAPSHOTS):
+        if set(changed).intersection(names):
             raise RuntimeError('Concurrent offline snapshot update; rerun validation on latest main')
         with tempfile.TemporaryDirectory(prefix='snapshot-publish-') as temp:
             tree = Path(temp) / 'tree'
@@ -76,7 +79,7 @@ def publish(root, attempts):
                         raise RuntimeError(f'Refusing snapshot symlink: {name}')
                     target.write_bytes(data)
                 validate(tree)
-                git(tree, 'add', '--', *SNAPSHOTS, ZIP)
+                git(tree, 'add', '--', *names, ZIP)
                 # The builder normalizes LF; never silently drop other changes.
                 if output(tree, 'diff', '--name-only'):
                     raise RuntimeError('Build changed files outside the snapshot allowlist')
@@ -111,11 +114,13 @@ def publish(root, attempts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--attempts', type=int, default=3)
+    parser.add_argument('--candidate-only', action='store_true',
+                        help='Publish candidate model, never production model weights')
     args = parser.parse_args()
     if not 1 <= args.attempts <= 5:
         parser.error('--attempts must be between 1 and 5')
     try:
-        publish(Path.cwd(), args.attempts)
+        publish(Path.cwd(), args.attempts, args.candidate_only)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f'Snapshot publication failed: {error}', file=sys.stderr)
         return 1

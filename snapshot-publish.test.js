@@ -68,7 +68,7 @@ if((['race','raceCode','raceIndex'].includes(c.mode)&&c.calls===1)||c.mode==='ra
 `);
   const bin = path.join(temp,'bin'); fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin,'node'), `#!/bin/sh\nexec '${process.execPath}' '${gate}' "$@"\n`, {mode:0o755});
-  const publish = (attempts=3) => spawnSync('python3', [helper,'--attempts',String(attempts)], {
+  const publish = (attempts=3, candidateOnly=false) => spawnSync('python3', [helper,'--attempts',String(attempts),...(candidateOnly?['--candidate-only']:[])], {
     cwd:local, encoding:'utf8', env:{...env, PATH:bin+':'+env.PATH,
       SNAPSHOT_TEST_CONTROL:control, SNAPSHOT_TEST_WRITER:writer}});
   const dirty = () => {
@@ -201,4 +201,30 @@ test('snapshot publisher unchanged outputs preserve a newer complete server snap
   const r=f.publish();a.equal(r.status,0,r.stderr);a.match(r.stdout,/Snapshots unchanged/);
   a.equal(f.head(),latest);a.equal(f.calls(),2);f.checkZip();
   a.equal(f.read('oi-radar-live.json'),'{"value":"new-live"}');
+});
+
+function prepareCandidate(f){
+  for(const n of ['multi-oi-snapshot.json','validation.json','meta-label-candidate.json'])
+    fs.writeFileSync(path.join(f.local,n),'{"value":"candidate-generated"}');
+}
+test('candidate-only publisher preserves production weights and rebuilds candidate ZIP',t=>{
+  const f=fixture(t);prepareCandidate(f);
+  f.advance('cap-snapshot.json','{"value":"new-cap"}');
+  const r=f.publish(3,true);a.equal(r.status,0,r.stdout+r.stderr);
+  a.equal(f.read('meta-label-model.json'),'{"value":"base"}');
+  a.equal(f.read('meta-label-candidate.json'),'{"value":"candidate-generated"}');
+  a.equal(f.read('cap-snapshot.json'),'{"value":"new-cap"}');f.checkZip();
+});
+test('candidate-only publisher rejects a changed production model source',t=>{
+  const f=fixture(t);prepareCandidate(f);
+  f.advance('meta-label-model.json','{"value":"new-production"}');const latest=f.head();
+  const r=f.publish(3,true);a.notEqual(r.status,0);
+  a.match(r.stderr,/Generated-output provenance changed: meta-label-model.json/);
+  a.equal(f.head(),latest);a.equal(f.calls(),0);
+});
+test('candidate-only publisher never overwrites concurrent candidate output',t=>{
+  const f=fixture(t);prepareCandidate(f);
+  f.advance('meta-label-candidate.json','{"value":"new-candidate"}');const latest=f.head();
+  const r=f.publish(3,true);a.notEqual(r.status,0);a.match(r.stderr,/Concurrent offline snapshot/);
+  a.equal(f.head(),latest);a.equal(f.calls(),0);
 });
