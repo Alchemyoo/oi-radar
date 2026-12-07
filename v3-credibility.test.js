@@ -517,3 +517,66 @@ test('GexState 单标的真实时间戳隔离与 Deribit 实时直连完整交�
   a.equal(xrp.mainExp,'2026-12-18');
   a.ok(Array.isArray(xrp.exps)&&xrp.exps.length===1&&xrp.maxPain!=null,'Deribit 实时直连必须补齐完整到期日明细表与 Max Pain');
 });
+
+test('防山顶追高与防破位接飞刀（零砍单保频率机制）：正常回踩维持市价，BTC 1h 巨量派发或过热追高自动转结构挂单，未成交挂单遇派发自动撤单',async()=>{
+  const H=3600000,NOW=150*H;
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  /* 构造一组带真实摆动结构且满足战法①顺势回踩 EMA20 闭线确认的 1h+4h K 线 */
+  const closed1h=Array.from({length:120},(_,i)=>{
+    const wave=Math.sin(i*0.45)*3.2;
+    const base=100+i*0.18+wave;
+    const isPrev=(i===118),isLast=(i===119);
+    const mid=100+i*0.18;
+    const c=isPrev?(mid-1.8):(isLast?(mid+0.9):base);
+    const o=isLast?(mid-1.2):(isPrev?(c+0.9):(c-0.25));
+    const h=Math.max(o,c)+0.85,l=isPrev?(mid-2.9):(isLast?(o-0.5):(Math.min(o,c)-0.85));
+    return {t:i*H,endT:(i+1)*H-1,o,h,l,c,v:5000,q:500000,tbq:340000,delta:isPrev?-40000:180000};
+  });
+  const closed4h=Array.from({length:60},(_,i)=>{
+    const c=92+i*0.55+Math.sin(i*0.48)*1.6;
+    return {t:i*4*H,endT:(i+1)*4*H-1,o:c-0.7,h:c+1.2,l:c-1.1,c,v:18000,q:1800000,tbq:1150000,delta:500000};
+  });
+
+  const src=fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__test={detectDirectionalSetup};root.DECIDE=DECIDE;'
+  );
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    encodeURIComponent,SmcCore,OrderFlowCore,MetaLabelCore,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:()=>null,setItem:()=>{}},
+    $:()=>null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:v=>String(v),fN:v=>String(v),
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async()=>[]
+  });
+  vm.runInContext(src,ctx);
+
+  const nowPx=closed1h.at(-1).c;
+  const meta={
+    sym:'DOGEUSDT',base:'DOGE',name:'DOGE',isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:'DOGEUSDT',
+    px:nowPx,quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,priceSource:'markPrice',
+    chg24:6.2,excess24:1.2,vol24:800e6,spreadPct:0.02,fr:0.0001
+  };
+  const wfOk={n:6,wr:66.7,tp1Rate:75,avgR:0.25,shrunkR:0.20,limPass:true,limAvgR:0.12,limFillRate:0.85,pass:true};
+  const hSmc=SmcCore.analyze(closed4h,{sLen:8}),lSmc=SmcCore.analyze(closed1h,{sLen:10});
+
+  /* 1. 正常健康多头顺风：维持 market 现价直入，零误杀 */
+  ctx.DECIDE.style='swing';
+  ctx.DECIDE.benchData={crypto:{usable:true,bull:true,bear:false,climaxDump:false,shockDump:false,b1hDeltaPct:7.5}};
+  const planNormal=ctx.__test.detectDirectionalSetup('long',meta,closed1h,closed4h,null,{t:120*H,c:nowPx},hSmc,lSmc,wfOk,0.001);
+  a.ok(planNormal,'正常顺风回踩信号正常生成');
+  a.equal(planNormal.execMode,'market');
+
+  /* 2. 当 BTC 出现 1h 巨量主动卖盘派发 (climaxDump=true, Delta=-11.8%) 时：信号数量不丢（仍返回有效 plan），但自动由 market 降级为结构支撑 limit 单 */
+  ctx.DECIDE.benchData={crypto:{usable:true,bull:true,bear:false,climaxDump:true,shockDump:false,b1hDeltaPct:-11.8}};
+  const planClimax=ctx.__test.detectDirectionalSetup('long',meta,closed1h,closed4h,null,{t:120*H,c:nowPx},hSmc,lSmc,wfOk,0.001);
+  a.ok(planClimax,'BTC 1h 冲顶派发时不得一刀切删单导致踏空或零信号');
+  a.equal(planClimax.execMode,'limit','市价追多必须自动柔性降级为下方结构回踩限价挂单');
+  a.ok(planClimax.entry<nowPx&&planClimax.entry>planClimax.sl,'转挂单后入场价显著低于现价且高于硬止损');
+  a.match(planClimax.invalidNote,/卖盘破位/);
+});
