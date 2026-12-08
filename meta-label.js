@@ -717,11 +717,16 @@
     }
   }
 
-  /* 浏览器端渐进式模型热同步：若 CI 定时刷新了同源 meta-label-model.json，则无感热更新内存模型 */
+  /* 浏览器端渐进式模型热同步：优先经统一 jget 拉取 data 分支（或同源）最新 meta-label-model.json 无感热更新 */
   async function syncExternalModel(url){
-    if(typeof fetch!=='function')return false;
+    const targetUrl=url||'meta-label-model.json';
     try{
-      const r=await fetch(url||'meta-label-model.json',{cache:'no-cache'});
+      if(typeof jget==='function'){
+        const m=await jget(targetUrl,10000,{cache:'no-cache'});
+        return setActiveModel(m);
+      }
+      if(typeof fetch!=='function')return false;
+      const r=await fetch(targetUrl,{cache:'no-cache'});
       if(!r.ok)return false;
       const m=await r.json();
       return setActiveModel(m);

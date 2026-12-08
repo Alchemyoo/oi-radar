@@ -475,7 +475,7 @@
     try{
       /* 1. 先读 cap-snapshot.json 与 gex-snapshot.json 获取全部标的 OI 与期权 GEX 基准，同时并发拉实时 24h 行情与标记价/费率/基差 */
       const [snapRes,tickArr,premArr]=await Promise.all([
-        fetch('cap-snapshot.json').then(r=>r.ok?r.json():null).catch(()=>null),
+        (typeof jget==='function'?jget('cap-snapshot.json',10000):fetch('cap-snapshot.json').then(r=>r.ok?r.json():null)).catch(()=>null),
         /* 复用全局 reusePublic 缓存：与决策页/总览同时段内只发一次（ticker/24hr 权重 40，premiumIndex 权重 10） */
         (typeof reusePublic==='function'?reusePublic('tickers',5000,()=>jget(API+'/fapi/v1/ticker/24hr',25000)):jget(API+'/fapi/v1/ticker/24hr',25000)).catch(()=>null),
         (typeof reusePublic==='function'?reusePublic('premiumIndex',5000,()=>jget(API+'/fapi/v1/premiumIndex',25000)):jget(API+'/fapi/v1/premiumIndex',25000)).catch(()=>null),

@@ -73,9 +73,15 @@ test('missing or invalid BTC price never falls back to ETH or another row',()=>{
   cg.rows=[btc,{...btc},eth];assert.equal(ctx.cgAmt(1000000),'—','ambiguous BTC rows');
   cg.unit='usd';cg.snapT=null;assert.equal(ctx.cgAmt(1000000),'$1000000');
 });
+function resolvePythonCmd(){
+  for(const cmd of ['python3','python']){
+    try{execFileSync(cmd,['--version'],{stdio:'ignore'});return cmd}catch(e){}
+  }
+  return 'python3';
+}
 function collectorRows(){
   const script=`import importlib.util,json,sys\nspec=importlib.util.spec_from_file_location('cg_collector',sys.argv[1])\nm=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nbase={'symbol':'BTC','openInterest':35019768677,'marketCap':878379749434,'oiMcapPct':98}\nrows=[m.compact(base)]\nfor field in ('openInterest','marketCap'):\n for bad in (None,0,-1,float('nan'),float('inf'),True):\n  s=dict(base);s[field]=bad;rows.append(m.compact(s))\nrows.append(m.compact({'symbol':'BTC'}))\nrows.append(m.compact(dict(base,oiMcapPct=0)))\nprint(json.dumps(rows,allow_nan=False))`;
-  return JSON.parse(execFileSync('python3',['-B','-c',script,path.join(__dirname,'cg-snapshot-collector.py')],{encoding:'utf8'}));
+  return JSON.parse(execFileSync(resolvePythonCmd(),['-B','-c',script,path.join(__dirname,'cg-snapshot-collector.py')],{encoding:'utf8'}));
 }
 test('collector persists raw diagnostic and recomputes omp from emitted OI/cap',()=>{
   const [r]=collectorRows();assert.equal(r.ompRaw,98);

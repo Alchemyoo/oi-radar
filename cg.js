@@ -12,6 +12,7 @@ const CG={rows:null,snapT:null,levels:null,loading:false,err:null,q:'',sort:'liq
 
 function cgSnapUrl(){return 'cg-snapshot.json?v='+Math.floor(Date.now()/300000)}
 function cgGet(url,ms){
+  if(typeof url==='string'&&!/^(https?:)?\/\//i.test(url)&&typeof jget==='function')return jget(url,ms||20000);
   const ctl=typeof AbortController!=='undefined'?new AbortController():null;
   let timer=null;
   const deadline=new Promise((_,reject)=>{

@@ -42,18 +42,29 @@ jobs:
             alpha-card-collector.py \
             cap-snapshot-collector.py \
             cg-snapshot-collector.py \
+            gex-snapshot-collector.py \
             hl-whale-collector.py \
             multi-oi-collector.py \
             offline-validator.py \
             oi-cache-collector.py \
             tools/build_deploy_zip.py \
+            tools/gen_hl_liq_aicoin.py \
             tools/gen_smc_golden.py
+          bash -n tools/push_data_branch.sh tools/tokyo/*.sh
 
       - name: Run full Node.js regression test suite
         run: |
           node --test *.test.js
 
-      - name: Verify byte-identical deploy ZIP and LF line endings
+      - name: Build and verify deploy ZIP artifact (untracked in Git)
         run: |
-          python3 tools/build_deploy_zip.py --verify-only
+          python3 tools/build_deploy_zip.py --output /tmp/oi-radar-deploy.zip
+          python3 tools/build_deploy_zip.py --verify-only --output /tmp/oi-radar-deploy.zip
           git diff --check
+
+      - name: Upload verified static deploy ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: oi-radar-deploy
+          path: /tmp/oi-radar-deploy.zip
+          retention-days: 7

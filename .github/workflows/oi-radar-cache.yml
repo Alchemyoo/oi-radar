@@ -40,16 +40,6 @@ jobs:
             --limit "$CACHE_LIMIT" \
             --output oi-radar-live.json
 
-      - name: Commit changed cache
+      - name: Push changed cache to isolated data branch
         run: |
-          git config user.name 'oi-radar-cache[bot]'
-          git config user.email 'oi-radar-cache[bot]@users.noreply.github.com'
-          git add oi-radar-live.json
-          if git diff --cached --quiet; then
-            echo 'Cache unchanged; no commit needed.'
-          else
-            python3 tools/build_deploy_zip.py
-            git add oi-radar-live.json oi-radar-deploy.zip
-            git commit -m "chore: refresh OI radar cache"
-            git push
-          fi
+          bash tools/push_data_branch.sh "chore(data): refresh OI radar cache" oi-radar-live.json

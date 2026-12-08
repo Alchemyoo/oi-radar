@@ -428,18 +428,38 @@ test('路线三决策引擎三级过滤集成：低胜算硬拦截、边缘区 0
     microFlow:{usable:microOk,verified:microOk,grade:'neutral',badge:'📊 微观中性',_flow5m:f5}
   });
 
+  /* 1) 默认软提示模式 (DECIDE.metaLabelHardVeto=false)：低胜算不再硬拦截而是转为 0.5R 半仓护盾并解除 S 级粘性；美股豁免加密模型 */
   ctx.DECIDE.style='swing';
+  a.equal(ctx.DECIDE.metaLabelHardVeto,false,'默认须开启 LightGBM 参考/半仓软提示模式而非硬拦截');
+  const softOut=await ctx.refinePlansWithMetaLabel([
+    {...mkPlan('VETO1H',{usable:true,tail3DeltaPct:-20,trap:false}),tier:'S',score:88},
+    {...mkPlan('STOCKNVDA',{usable:true,tail3DeltaPct:-20,trap:false}),isStock:true,tier:'A',score:82}
+  ]);
+  a.equal(softOut.vetoed,0,'默认软提示模式下低胜算标的绝不硬否决');
+  a.equal(softOut.plans.length,2);
+  const pSoft=softOut.plans.find(p=>p.sym==='VETO1H');
+  a.equal(pSoft.indepLeader,true,'低胜算标的在软提示模式下自动开启 0.5R 半仓护盾');
+  a.equal(pSoft.tier,'A','原 S 级标的触发元标签低胜率降级后须解除 S 级粘性降至 A 级');
+  a.equal(pSoft.metaLabel.grade,'low_prob_half');
+  a.match(pSoft.metaLabel.badge,/LGB低胜率提示.*0\.5R半仓/);
+  const pStock=softOut.plans.find(p=>p.sym==='STOCKNVDA');
+  a.equal(pStock.metaLabel.grade,'stock_exempt','美股永续须直接豁免加密 1h 元标签模型，不触发 time_gap');
+  a.match(pStock.metaLabel.badge,/美股豁免加密LGB/);
+
+  /* 2) 显式开启硬否决模式 (DECIDE.metaLabelHardVeto=true) 下的完整三级过滤与 S 级防粘性验证 */
+  ctx.DECIDE.metaLabelHardVeto=true;
   const swingOut=await ctx.refinePlansWithMetaLabel([
     mkPlan('VETO1H',{usable:true,tail3DeltaPct:-20,trap:false}),                  /* m5_flow_score = -0.80 -> P≈29.9% -> 硬否决 */
-    mkPlan('HALF1H',{usable:true,tail3DeltaPct:0,trap:false}),                    /* m5_flow_score = 0.00  -> P≈45.0% -> 0.5R 半仓保护 */
+    {...mkPlan('HALF1H',{usable:true,tail3DeltaPct:0,trap:false}),tier:'S'},      /* m5_flow_score = 0.00  -> P≈45.0% -> 0.5R 半仓保护 + S 级降 A */
     mkPlan('HIGH1H',{usable:true,tail3DeltaPct:12,highConviction:true},true,77),  /* m5_flow_score = +1.28 -> P≈63.4% -> +5分且升 S */
     mkPlan('PARTIAL1H',{usable:true,tail3DeltaPct:-20,trap:false})                /* 缺 1h tbq -> P≈29.9% 但缺流仅参考，绝不硬否决 */
   ]);
-  a.equal(swingOut.vetoed,1,'仅全特征就绪且 P_lgb<0.42 的 VETO1H 被拦截');
+  a.equal(swingOut.vetoed,1,'显式开启硬否决模式时，仅全特征就绪且 P_lgb<0.42 的 VETO1H 被拦截');
   a.equal(swingOut.plans.length,3);
 
   const pHalf=swingOut.plans.find(p=>p.sym==='HALF1H');
   a.equal(pHalf.indepLeader,true,'0.42..0.48 边缘通过单自动开启 indepLeader (0.5R 半仓保护)');
+  a.equal(pHalf.tier,'A','原 S 级单落入 0.42..0.48 边缘区须同步降级为 A 级');
   a.equal(pHalf.metaLabel.halfRiskRecommend,true);
 
   const pHigh=swingOut.plans.find(p=>p.sym==='HIGH1H');
@@ -726,4 +746,132 @@ test('停牌合约（TRADING_HALT）免误报盘口缺失与 5m 订单流对未�
   a.equal(kept.microFlow.grade,'watch_5m_limit');
   a.equal(kept.microFlow.badge,'⏳ 5m回撤·维持挂单');
   a.equal(kept.score,86,'5m 短线逆向回撤进行中的挂单温和扣减 3 分而不误删');
+  a.equal(kept.tier,'A','5m 逆向回撤降级时同步解除 S 级粘性降至 A 级');
+});
+
+test('P0 风控闭环、15s入账报价自刷新、缺 tbq 防伪与 data 分支双源快照回退契约',async()=>{
+  const NOW=Date.UTC(2026,11,8,3,0,0);
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  /* 1) decision.js: slotRank===0 强制 <=0.5R、parseKlines 缺 tbq 保留 null、refreshFinalPlansQuotes 消除 >15s 慢扫丢单 */
+  const decSrc=fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__p0={parseKlines,diversifyAndSlotPlans,refreshFinalPlansQuotes,trackPlanInLedger};root.DECIDE=DECIDE;'
+  );
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    encodeURIComponent,SmcCore,OrderFlowCore,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:()=>null,setItem:()=>{}},
+    $:()=>null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String,
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async(url)=>{
+      if(url.includes('/fapi/v1/premiumIndex'))return [{symbol:'BTCUSDT',markPrice:'98500',time:NOW-500}];
+      if(url.includes('/fapi/v1/ticker/bookTicker'))return [{symbol:'BTCUSDT',bidPrice:'98499',askPrice:'98501',time:NOW-400}];
+      return [];
+    }
+  });
+  vm.runInContext(decSrc,ctx);
+
+  /* parseKlines 缺 tbq 不得伪造 -100% 卖盘，且过滤非法 OHLC */
+  const parsed=ctx.__p0.parseKlines([
+    [1000,'100','105','99','104','10',1999,'1040',50,'0',null],
+    [2000,'104','108','102','106','10',2999,'1060',50,'0',''],
+    [3000,'106','109','105','108','10',3999,'1080',50,'0','648'],
+    [4000,'0','0','0','0','0',4999,'0',0,'0','0']
+  ]);
+  a.equal(parsed.length,3,'非正价格 K 线须被过滤');
+  a.equal(parsed[0].tbq,null);a.equal(parsed[0].delta,null,'缺失 tbq 严禁补 0 伪造 -q 卖盘');
+  a.equal(parsed[1].tbq,null);a.equal(parsed[1].delta,null,'空串 tbq 严禁补 0');
+  a.equal(parsed[2].delta,2*648-1080,'有效 tbq 正常计算真实主动净流');
+
+  /* slotRank === 0（第 3+ 同向/同宏观桶备选单）必须强制 <=0.5R 半仓，严禁回落 1.0R 满仓 */
+  const mkSlotPlan=(sym,score)=>({
+    sym,base:sym.replace('USDT',''),name:sym,isStock:false,underlyingGroup:sym,
+    side:'long',execMode:'limit',tier:'A',score,estExpR:0.22,indepLeader:false
+  });
+  const div=ctx.__p0.diversifyAndSlotPlans([
+    mkSlotPlan('BTCUSDT',92),
+    mkSlotPlan('ETHUSDT',88),
+    mkSlotPlan('SOLUSDT',84)
+  ]);
+  a.equal(div.plans[0].slotRank,1);a.equal(div.plans[0].riskScale,1.0);
+  a.equal(div.plans[1].slotRank,2);a.equal(div.plans[1].riskScale,0.5);
+  a.equal(div.plans[2].slotRank,0,'第 3 张同向备选单 slotRank 为 0');
+  a.equal(div.plans[2].riskScale,0.5,'slotRank === 0 的备选单必须强控 0.5R 半仓，严禁回落满仓 1.0R');
+
+  /* 慢扫 (>15s) 候选经 refreshFinalPlansQuotes 刷新后顺利通过 MAX_PLAN_TRACK_AGE_MS 门禁入账 */
+  const slowPlan={
+    sym:'BTCUSDT',base:'BTC',name:'BTC',isStock:false,macroBucket:'CRYPTO_BETA',
+    side:'long',execMode:'market',tier:'S',tag:'顺势回踩确认',score:90,estExpR:0.25,
+    close:98000,entry:98000,sl:96000,tp1:100000,tp2:103000,stopPct:2000/98000,costPct:0.08,riskScale:1.0,
+    priceSource:'markPrice',quoteSourceAt:NOW-25000,quoteReceivedAt:NOW-25000,quoteAt:NOW-25000,planCreatedAt:NOW-25000
+  };
+  a.equal(ctx.__p0.trackPlanInLedger(slowPlan,true),false,'未刷新前 >15s 过期报价正确被门禁拦截');
+  await ctx.__p0.refreshFinalPlansQuotes([slowPlan]);
+  a.equal(slowPlan.quoteReceivedAt,NOW,'阶段末刷新后时钟更新至最新');
+  a.equal(ctx.__p0.trackPlanInLedger(slowPlan,true),true,'刷新实时报价后顺利完成自动影子入账');
+
+  /* 2) smc.js: 作战室微调 TP1 / 费率不得静默撤销 0.5R 半仓护盾，也不得用半仓实担额覆写全局 DECIDE.riskUsd，且 >=5% 报红警示 */
+  const hostMap=new Map();
+  const makeEl=(tag)=>{
+    const obj={tag,innerHTML:'',textContent:'',value:'',onchange:null,onclick:null,dataset:{},
+      querySelector:(sel)=>hostMap.get(sel)||null,
+      querySelectorAll:()=>[]};
+    return obj;
+  };
+  const rkBody=makeEl('div');
+  const rkTp=makeEl('input');rkTp.value='105';
+  const rkFee=makeEl('input');rkFee.value='0.06';
+  hostMap.set('#rkTp',rkTp);hostMap.set('#rkFee',rkFee);
+  const storage=new Map();
+  const smcCtx=vm.createContext({
+    console,Date:MockDate,Map,Set,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,
+    localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},
+    $:sel=>sel==='#riskBody'?rkBody:null,$$:()=>[],
+    fC:v=>String(Math.round(v)),fN:(v,d)=>Number(v).toFixed(d||2),toast:()=>{},
+    DECIDE:{accountUsd:5000,riskUsd:100,feePct:0.08}
+  });
+  vm.runInContext(fs.readFileSync(__dirname+'/smc.js','utf8'),smcCtx);
+  Object.assign(smcCtx.SmcState.RISK,{
+    sym:'BTCUSDT',side:'long',entry:'100',sl:'96',tp:'104',accountUsd:5000,riskUsd:100,riskScale:0.5,feePct:0.08,
+    planCtx:{sym:'BTCUSDT',accountUsd:5000,baseRiskUsd:100,riskScale:0.5,costPct:0.08,stopPct:0.04,entryNum:100,slNum:96,tpNum:104,isStock:false,maxLevCrypto:5,maxLevStock:4}
+  });
+  smcCtx.SmcState.riskRender();
+  rkTp.onchange();
+  a.equal(smcCtx.SmcState.RISK.riskScale,0.5,'微调 TP1 时必须保留 0.5R 半仓护盾，严禁静默还原 1.0R 满仓');
+  rkFee.onchange();
+  a.equal(smcCtx.SmcState.RISK.riskScale,0.5,'微调双边费率时必须保留 0.5R 半仓护盾');
+  a.equal(smcCtx.DECIDE.riskUsd,100,'保存费率配置绝不得把半仓折算额覆写到全局 DECIDE.riskUsd');
+  smcCtx.DECIDE.riskUsd=500;smcCtx.SmcState.RISK.riskUsd=500;smcCtx.SmcState.RISK.riskScale=1;smcCtx.SmcState.RISK.planCtx=null;
+  smcCtx.SmcState.riskRender();
+  a.match(rkBody.innerHTML,/高风险定损警告.*10\.0%/,'单笔定损占本金 >=5% 时作战室必须展示红色高风险定损警告');
+
+  /* 3) index.html fetchX: 生产域名优先读取独立 data 分支快照，404 时无缝回退同源基线文件 */
+  const html=fs.readFileSync(__dirname+'/index.html','utf8');
+  const calls=[];
+  const netCtx={
+    AbortController,URL,Date:MockDate,setTimeout,clearTimeout,
+    location:{href:'https://alchemyoo.github.io/oi-radar/',origin:'https://alchemyoo.github.io',hostname:'alchemyoo.github.io'},
+    fetch:async(u)=>{
+      calls.push(u);
+      if(u.startsWith('https://raw.githubusercontent.com/Alchemyoo/oi-radar/data/cap-snapshot.json')){
+        return {ok:true,json:async()=>({src:'data-branch'})};
+      }
+      if(u.startsWith('https://raw.githubusercontent.com/Alchemyoo/oi-radar/data/gex-snapshot.json')){
+        return {ok:false,status:404,headers:{get:()=>null}};
+      }
+      return {ok:true,json:async()=>({src:'main-fallback'})};
+    }
+  };
+  vm.createContext(netCtx);
+  vm.runInContext(html.slice(html.indexOf('let apiCooldownUntil='),html.indexOf('/* 零依赖 ZIP')),netCtx);
+  const rData=await netCtx.jget('cap-snapshot.json',5000);
+  a.equal(rData.src,'data-branch','线上 GitHub Pages 优先命中独立 data 分支实时快照');
+  const rFallback=await netCtx.jget('gex-snapshot.json?t=123',5000);
+  a.equal(rFallback.src,'main-fallback','若 data 分支暂返回 404，自动无缝回退至同源 main 基线快照');
+  a.equal(calls.length,3);
 });

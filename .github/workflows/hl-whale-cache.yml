@@ -39,16 +39,6 @@ jobs:
             --users "$HL_USERS" \
             --output hl-whale-cache.json
 
-      - name: Commit changed cache
+      - name: Push changed cache to isolated data branch
         run: |
-          git config user.name 'oi-radar-cache[bot]'
-          git config user.email 'oi-radar-cache[bot]@users.noreply.github.com'
-          git add hl-whale-cache.json
-          if git diff --cached --quiet; then
-            echo 'No changes to commit'
-          else
-            python3 tools/build_deploy_zip.py
-            git add hl-whale-cache.json oi-radar-deploy.zip
-            git commit -m 'chore: refresh HL whale cache'
-            git push
-          fi
+          bash tools/push_data_branch.sh "chore(data): refresh HL whale cache" hl-whale-cache.json

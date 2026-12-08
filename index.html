@@ -139,7 +139,7 @@ input[type=number]{text-align:right}
 #stTime{overflow-wrap:anywhere;max-width:100%}
 #toast.on{opacity:1;transform:translateX(-50%)}
 </style>
-<link rel="stylesheet" href="layout.css?v=20261115-cg111">
+<link rel="stylesheet" href="layout.css?v=20261115-cg112">
 </head>
 <body>
 <header id="hdr">
@@ -438,19 +438,19 @@ input[type=number]{text-align:right}
 <script src="rolling-oi.js?v=20261007-rolling1"></script>
 <script src="rolling-scan.js?v=20261125-rs2"></script>
 <script src="whale.js?v=20261206-acc1"></script>
-<script src="stock.js?v=20261207-gx2"></script>
+<script src="stock.js?v=20261208-snap1"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
 <script src="live-liq.js?v=20261207-acc3"></script>
-<script src="cg.js?v=20261115-cg32"></script>
-<script src="smc.js?v=20261207-acc4"></script>
+<script src="cg.js?v=20261115-cg33"></script>
+<script src="smc.js?v=20261208-rk2"></script>
 <script src="tac-chart.js?v=20261207-avwap2"></script>
 <script src="market-state.js?v=20261206-state1"></script>
 <script src="market-state-ui.js?v=20261207-acc4"></script>
 <script src="ledger-replay.js?v=20261206-v3cred"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
 <script src="orderflow.js?v=20261208-of2"></script>
-<script src="meta-label.js?v=20261207-ml1"></script>
-<script src="decision.js?v=20261208-top2"></script>
+<script src="meta-label.js?v=20261208-ml2"></script>
+<script src="decision.js?v=20261208-p0fix"></script>
 <script src="validation-view.js?v=20261207-ml1"></script>
 <script>
 'use strict';
@@ -547,37 +547,62 @@ function saveFav(){store.set(LSK.fav,[...S.fav]);if(typeof layoutFavoritesChange
 /* ================= 数据引擎 ================= */
 let apiCooldownUntil=0;
 const activeRequests=new Set();
+const SNAPSHOT_DATA_FILES=new Set([
+  'cg-snapshot.json','cap-snapshot.json','gex-snapshot.json',
+  'hl-whale-cache.json','alpha-card-cache.json','oi-radar-live.json',
+  'multi-oi-snapshot.json','validation.json','meta-label-model.json'
+]);
+const SNAPSHOT_DATA_BASE='https://raw.githubusercontent.com/Alchemyoo/oi-radar/data/';
+function resolveSnapshotUrl(url){
+  if(typeof url!=='string'||/^(https?:)?\/\//i.test(url))return null;
+  const clean=url.replace(/^\.\//,'');
+  const qIdx=clean.indexOf('?');
+  const file=qIdx>=0?clean.slice(0,qIdx):clean;
+  if(!SNAPSHOT_DATA_FILES.has(file))return null;
+  const host=(typeof location!=='undefined'&&location&&location.hostname)?String(location.hostname).toLowerCase():'';
+  if(host!=='alchemyoo.github.io')return null;
+  return SNAPSHOT_DATA_BASE+clean;
+}
 function abortActiveRequests(){for(const ctl of activeRequests)ctl.abort()}
 function fetchX(url,as,timeout,scope){
-  let origin='local';
-  try{origin=new URL(url,typeof location!=='undefined'?location.href:'https://alchemyoo.github.io/oi-radar/').origin}catch(e){}
-  const cooldowns=fetchX.cooldowns||(fetchX.cooldowns=new Map()),binance=origin==='https://www.binance.com';
-  const until=Math.max(cooldowns.get(origin)||0,binance?apiCooldownUntil:0);
-  if(until>Date.now())return Promise.reject(Object.assign(new Error('API 冷却中'),{status:429,cooldown:true}));
-  const ctl=new AbortController();activeRequests.add(ctl);
-  let timedOut=false;
-  const deadline=new Promise((resolve,reject)=>ctl.signal.addEventListener('abort',()=>reject(Object.assign(new Error(timedOut?'请求超时':'Request aborted'),{name:timedOut?'TimeoutError':'AbortError'})),{once:true}));
-  const t=setTimeout(()=>{timedOut=true;ctl.abort()},timeout||20000),cancel=()=>ctl.abort();
-  if(scope?.signal?.aborted)cancel();else if(scope?.signal)scope.signal.addEventListener('abort',cancel,{once:true});
-  let request;
-  try{request=ctl.signal.aborted?Promise.reject(Object.assign(new Error('Request aborted'),{name:'AbortError'})):fetch(url,{signal:ctl.signal,...(scope?.cache?{cache:scope.cache}:{})})}catch(e){request=Promise.reject(e)}
-  return Promise.race([Promise.resolve(request).then(r=>{
-    if(!r.ok){
-      const e=new Error('HTTP '+r.status);e.status=r.status;e.retryAfter=r.headers?.get?.('Retry-After');
-      if(r.status===429||r.status===418){
-        const sec=Number(e.retryAfter),now=Date.now();
-        const next=Number.isFinite(sec)&&sec>0?now+sec*1000:Math.max(now+30000,Date.parse(e.retryAfter)||0);
-        cooldowns.set(origin,Math.max(cooldowns.get(origin)||0,next));
-        if(binance)apiCooldownUntil=Math.max(apiCooldownUntil,next);
+  const runOne=(targetUrl)=>{
+    let origin='local';
+    try{origin=new URL(targetUrl,typeof location!=='undefined'?location.href:'https://alchemyoo.github.io/oi-radar/').origin}catch(e){}
+    const cooldowns=fetchX.cooldowns||(fetchX.cooldowns=new Map()),binance=origin==='https://www.binance.com';
+    const until=Math.max(cooldowns.get(origin)||0,binance?apiCooldownUntil:0);
+    if(until>Date.now())return Promise.reject(Object.assign(new Error('API 冷却中'),{status:429,cooldown:true}));
+    const ctl=new AbortController();activeRequests.add(ctl);
+    let timedOut=false;
+    const deadline=new Promise((resolve,reject)=>ctl.signal.addEventListener('abort',()=>reject(Object.assign(new Error(timedOut?'请求超时':'Request aborted'),{name:timedOut?'TimeoutError':'AbortError'})),{once:true}));
+    const t=setTimeout(()=>{timedOut=true;ctl.abort()},timeout||20000),cancel=()=>ctl.abort();
+    if(scope?.signal?.aborted)cancel();else if(scope?.signal)scope.signal.addEventListener('abort',cancel,{once:true});
+    let request;
+    try{request=ctl.signal.aborted?Promise.reject(Object.assign(new Error('Request aborted'),{name:'AbortError'})):fetch(targetUrl,{signal:ctl.signal,...(scope?.cache?{cache:scope.cache}:{})})}catch(e){request=Promise.reject(e)}
+    return Promise.race([Promise.resolve(request).then(r=>{
+      if(!r.ok){
+        const e=new Error('HTTP '+r.status);e.status=r.status;e.retryAfter=r.headers?.get?.('Retry-After');
+        if(r.status===429||r.status===418){
+          const sec=Number(e.retryAfter),now=Date.now();
+          const next=Number.isFinite(sec)&&sec>0?now+sec*1000:Math.max(now+30000,Date.parse(e.retryAfter)||0);
+          cooldowns.set(origin,Math.max(cooldowns.get(origin)||0,next));
+          if(binance)apiCooldownUntil=Math.max(apiCooldownUntil,next);
+        }
+        throw e;
       }
-      throw e;
-    }
-    return as==='blob'?r.blob():r.json();
-  }),deadline]).finally(()=>{clearTimeout(t);activeRequests.delete(ctl);scope?.signal?.removeEventListener('abort',cancel)});
+      return as==='blob'?r.blob():r.json();
+    }),deadline]).finally(()=>{clearTimeout(t);activeRequests.delete(ctl);scope?.signal?.removeEventListener('abort',cancel)});
+  };
+  const dataUrl=(as==='json'&&typeof resolveSnapshotUrl==='function')?resolveSnapshotUrl(url):null;
+  if(!dataUrl)return runOne(url);
+  /* 线上优先读取独立 data 分支实时快照（零 main 冲突）；若 data 分支未初始化或暂不可达则无缝回退同源基线文件 */
+  return runOne(dataUrl).catch(err=>{
+    if(err&&err.name==='AbortError')throw err;
+    return runOne(url);
+  });
 }
 const jget=(u,to,scope)=>fetchX(u,'json',to,scope);
 const bget=(u,to,scope)=>fetchX(u,'blob',to,scope);
-if(typeof globalThis!=='undefined'){globalThis.jget=jget;globalThis.bget=bget}
+if(typeof globalThis!=='undefined'){globalThis.jget=jget;globalThis.bget=bget;globalThis.resolveSnapshotUrl=resolveSnapshotUrl}
 
 /* 零依赖 ZIP 解压（DecompressionStream deflate-raw） */
 async function unzipText(blob){
@@ -2441,7 +2466,7 @@ async function resScreenerLoad(force=false){
   try{
     const [capRows,cgRes,premList]=await Promise.all([
       typeof capEnsureQuiet==='function'?capEnsureQuiet():Promise.resolve(null),
-      (typeof CG!=='undefined'&&CG.rows)?Promise.resolve({coins:CG.rows}):fetch('cg-snapshot.json').then(r=>r.ok?r.json():null).catch(()=>null),
+      (typeof CG!=='undefined'&&CG.rows)?Promise.resolve({coins:CG.rows}):jget('cg-snapshot.json',10000).catch(()=>null),
       jget(API+'/fapi/v1/premiumIndex',20000).catch(()=>[])
     ]);
     if(cgRes&&Array.isArray(cgRes.coins)&&typeof CG!=='undefined'&&!CG.rows){CG.rows=cgRes.coins;if(cgRes.generatedAt)CG.snapT=cgRes.generatedAt;if(cgRes.levels&&Object.keys(cgRes.levels).length)CG.levels=cgRes.levels}
@@ -2609,9 +2634,9 @@ try{
 })();
 </script>
 <script src="strong.js?v=20261125-smc3"></script>
-<script src="layout.js?v=20261027-cap1-acc1"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
+<script src="layout.js?v=20261027-cap1-20261208"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
 <script src="coin-evidence.js?v=20261125-rolling2"></script>
 <script src="ls-ratio.js?v=20261207-acc4"></script>
-<script>stBind(false);layoutInit();window.capRadar=OiCapRadar.init(document.querySelector('#oiMarketCapRadar'),{cacheURL:'oi-radar-live.json',onCollect:true,getUniverse:()=>S.ov.list,relaySymbols:()=>[...S.ov.list].sort((a,b)=>b.vol-a.vol).slice(0,50).map(x=>x.sym),onSymbol:jumpSym});</script>
+<script>stBind(false);layoutInit();window.capRadar=OiCapRadar.init(document.querySelector('#oiMarketCapRadar'),{cacheURL:'oi-radar-live.json',fetchJSON:(u,sig)=>jget(u,18000,sig?{signal:sig}:undefined),onCollect:true,getUniverse:()=>S.ov.list,relaySymbols:()=>[...S.ov.list].sort((a,b)=>b.vol-a.vol).slice(0,50).map(x=>x.sym),onSymbol:jumpSym});</script>
 </body>
 </html>

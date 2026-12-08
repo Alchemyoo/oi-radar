@@ -470,8 +470,12 @@ sc, grid, obs, g_cnt = off.compute_score_and_exit_validation([{'sym': 'TESTUSDT'
 # 第一段仅 i=30..55 (26个)，第二段仅 i=30..115 (86个)，合计 112 个严格 4h 连续观测（旧版跨缺口误算为 100+ 含 i=57）
 assert obs == 112, f'unexpected obs={obs}'
 
-# 5. 部署压缩包逐字节同步校验 & cg-snapshot levelsMeta 校验
-zip_cnt = zip_tool.verify_zip(root, root / 'oi-radar-deploy.zip')
+# 5. 部署压缩包按需构建与逐字节同步校验（临时目录验证，不再要求 Git 追踪二进制 zip） & cg-snapshot levelsMeta 校验
+import tempfile
+with tempfile.TemporaryDirectory() as _td:
+    _tmp_zip = pathlib.Path(_td) / 'oi-radar-deploy.zip'
+    zip_tool.build_zip(root, _tmp_zip)
+    zip_cnt = zip_tool.verify_zip(root, _tmp_zip)
 cg_snap = json.loads((root / 'cg-snapshot.json').read_text(encoding='utf8'))
 assert 'levelsMeta' in cg_snap and cg_snap['levelsMeta']['primarySource'] == 'coinglass_encrypted_key_levels'
 

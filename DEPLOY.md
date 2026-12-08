@@ -62,10 +62,11 @@ server {
 }
 ```
 
-### 2.4 静态部署包 `oi-radar-deploy.zip` 与完整 Git 仓库边界说明
+### 2.4 静态部署包 `oi-radar-deploy.zip`、独立 `data` 快照分支与 `main` 源码分支边界
 
-- **`oi-radar-deploy.zip`（纯静态上线与采集运行包）**：仅包含线上浏览器静态运行资源（`index.html`、`*.js`、`*.css`、`manifest.webmanifest`、图标、`vendor/` 第三方库及许可证、`DEPLOY.md`）、预置 JSON 快照与根目录采集脚本，可直接上传至 Cloudflare Pages / Netlify / Nginx 静态目录即刻运行，不包含测试与 CI 工程文件。
-- **完整 Git 仓库（工程开发、CI 门禁与运维交接）**：除上述全部线上运行文件外，额外包含 `.github/workflows/`（自动化质量门禁与定时采集工作流）、`tools/`（`build_deploy_zip.py` 逐字节打包校验器、`tokyo/` 海外服务器 `systemd` 模板、`gen_smc_golden.py`）、`requirements.txt`（锁定的 Python 科学计算与交易所依赖版本）以及 `*.test.js` 全量回归测试套件。
+- **`main` 源码分支（纯代码与静态基线）**：仅保留前端与采集源码、回归测试、CI 门禁配置及一份离线兜底基线 JSON；**不再追踪二进制 `oi-radar-deploy.zip`，也不再接收后台每小时自动提交**，彻底避免 GitHub Desktop 推送冲突与 `.git` 仓库膨胀。
+- **`data` 动态快照分支（自动高频采集专用）**：GitHub Actions 与 `tools/tokyo/*.sh` 通过 `tools/push_data_branch.sh` 将所有动态 JSON 快照原子推送至独立 `data` 分支；线上 GitHub Pages 访问时自动优先从 `data` 分支读取最新快照，暂不可达时透明回退同源基线文件。
+- **`oi-radar-deploy.zip`（按需构建产物）**：已移出 Git 追踪（加入 `.gitignore`）。CI 每次在 `ci-quality-gate.yml` 自动构建校验并上传为可下载 Artifact；本地也可随时运行 `python3 tools/build_deploy_zip.py` 按需生成离线部署包。
 
 ---
 

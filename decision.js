@@ -60,6 +60,7 @@
     microVetoed:0,
     microDelayed:0,
     metaVetoed:0,
+    metaLabelHardVeto:false, /* 离线严格滚动前推 ROC-AUC≈0.515，积累 >=90 天跨周期实证前默认降级为参考/0.5R半仓提示，不执行硬否决 */
     stateBlocked:0,
     deduped:0,
     regime:{crypto:null,stock:null},
@@ -243,12 +244,17 @@
     return v.toFixed(decimalsFor(ref||v));
   }
 
-  /* ---------- 纯数学指标序列（全部基于已收盘K线计算，零未来函数） ---------- */
+  /* ---------- 纯数学指标序列（全部基于已收盘K线计算，零未来函数；缺 tbq 时严格留空绝不补零伪造 -100% 卖盘） ---------- */
   function parseKlines(raw){
-    return raw.map(k=>{
-      const q=+k[7]||0,tbq=+k[10]||0;
-      return {t:+k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]||0,q,tbq,delta:2*tbq-q};
-    });
+    return (Array.isArray(raw)?raw:[]).map(k=>{
+      const q=+k[7]||0;
+      const hasTbq=k[10]!==null&&k[10]!==undefined&&k[10]!==''&&fin(+k[10]);
+      const rawTbq=hasTbq?+k[10]:null;
+      const tbqValid=rawTbq!==null&&rawTbq>=0&&(q<=0||rawTbq<=q*1.005);
+      const tbq=tbqValid?rawTbq:null;
+      const delta=(tbq!==null&&q>0)?(2*tbq-q):null;
+      return {t:+k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]||0,q,tbq,delta};
+    }).filter(b=>fin(b.t)&&fin(b.o)&&fin(b.h)&&fin(b.l)&&fin(b.c)&&b.c>0&&b.h>=b.l);
   }
 
   /* ---------- 指标算子复用 SmcCore 统一实现，消除跨文件重复 ---------- */
@@ -478,9 +484,10 @@
       let avgQ=0;for(let k=i-20;k<i;k++)avgQ+=closedLtf[k].q;avgQ/=20;
       if(!(avgQ>0))continue;
 
-      const cvd4=closedLtf.slice(Math.max(0,i-3),i+1).reduce((s,x)=>s+(x.delta||0),0);
-      const q4=closedLtf.slice(Math.max(0,i-3),i+1).reduce((s,x)=>s+(x.q||0),0)||1;
-      const cvd4Pct=cvd4/q4*100;
+      const r4Wf=closedLtf.slice(Math.max(0,i-3),i+1).filter(x=>fin(x.delta)&&x.q>0);
+      const cvd4=r4Wf.reduce((s,x)=>s+x.delta,0);
+      const q4=r4Wf.reduce((s,x)=>s+x.q,0);
+      const cvd4Pct=q4>0?(cvd4/q4*100):0;
       const er=calcEffRatio(closedLtf,i,16);
 
       const hFullBull=hc[hp]>he20[hp]&&he20[hp]>he50[hp];
@@ -777,9 +784,10 @@
         const ret4=li>=4?(lc[li]/lc[li-4]-1)*100:0;
         const ret12=li>=12?(lc[li]/lc[li-12]-1)*100:0;
         const ret48=li>=48?(lc[li]/lc[li-48]-1)*100:0;
-        const cvd4=lClosed.slice(-4).reduce((a,b)=>a+b.delta,0);
-        const q4=lClosed.slice(-4).reduce((a,b)=>a+b.q,0)||1;
-        const cvdRatio=cvd4/q4;
+        const b4Valid=lClosed.slice(-4).filter(b=>fin(b.delta)&&b.q>0);
+        const cvd4=b4Valid.reduce((a,b)=>a+b.delta,0);
+        const q4=b4Valid.reduce((a,b)=>a+b.q,0);
+        const cvdRatio=q4>0?(cvd4/q4):0;
         const shockDump=ret4<=-1.6&&lc[li]<le20[li]&&cvdRatio<-0.04;
         const shockPump=ret4>=1.6&&lc[li]>le20[li]&&cvdRatio>0.04;
         const bAtr=calcAtrSeries(lClosed,14),bRsi=calcRsiSeries(lc,14);
@@ -1127,10 +1135,10 @@
     const rightSideHalfRisk=!htfFullTrend||(!isSwing&&!h4Aligned);
     const htfNotCounter=isLong?!(hc[hi]<he20[hi]&&he20[hi]<he50[hi]):!(hc[hi]>he20[hi]&&he20[hi]>he50[hi]);
 
-    /* 近 4 根已收盘 K 线真实 Taker CVD 主动买卖净占比 */
-    const recent4=closedLtf.slice(-4);
-    const q4=recent4.reduce((a,b)=>a+b.q,0)||1;
-    const cvd4Pct=recent4.reduce((a,b)=>a+b.delta,0)/q4*100;
+    /* 近 4 根已收盘 K 线真实 Taker CVD 主动买卖净占比（仅统计含有效 tbq 的柱，缺失绝不伪造负流） */
+    const recent4=closedLtf.slice(-4).filter(b=>fin(b.delta)&&b.q>0);
+    const q4=recent4.reduce((a,b)=>a+b.q,0);
+    const cvd4Pct=q4>0?(recent4.reduce((a,b)=>a+b.delta,0)/q4*100):0;
     let avgQ20=0;for(let k=lastIdx-20;k<lastIdx;k++)avgQ20+=closedLtf[k].q;avgQ20=avgQ20/20||1;
 
     const slAtr=isSwing?1.8:2.1,slBuf=0.32;
@@ -1788,9 +1796,9 @@
         shortSlots++;
         p.slotRank=(shortSlots<=2&&bCnt<=2)?shortSlots:0;
       }
-      /* 独立超额/宽止损/高费率强势龙头自动强控 0.5R 半仓，同宏观因子第 2 单亦缩至 0.5R 保护！ */
+      /* 独立超额/宽止损/高费率强势龙头自动强控 0.5R 半仓；同宏观因子第 2 单或同向超额第 3+ 备选单（slotRank===0）均强制 <=0.5R 半仓，杜绝备选单回落满仓！ */
       const baseScale=p.indepLeader?0.5:1.0;
-      p.riskScale=(p.slotRank>0&&bCnt===2)?Math.min(baseScale,0.5):baseScale;
+      p.riskScale=(bCnt>=2||p.slotRank===0)?Math.min(baseScale,0.5):baseScale;
       out.push(p);
     }
     return {plans:out,deduped};
@@ -2098,8 +2106,11 @@
           effReason=comb.reason.replace('建议将市价候选转为回踩限价挂单',`已将市价候选转为回踩限价挂单 (${fmtScale(limEntry,p.entry)})`);
           delayed++;
         }
-        const nextScore=Math.round(Math.max(66,Math.min(98,np.score+comb.scoreDelta)));
-        const nextTier=(np.tier==='S'||(comb.highConviction&&nextScore>=78&&np.wf&&np.wf.n>=2&&np.wf.wr>=60))?'S':np.tier;
+        const microDowngraded=!!(comb.delayMarketToLimit||comb.grade==='watch_5m_limit');
+        const nextScore=Math.round(Math.max(55,Math.min(98,np.score+comb.scoreDelta)));
+        let nextTier=np.tier;
+        if(microDowngraded&&nextTier==='S'&&!comb.highConviction)nextTier='A';
+        else if(comb.highConviction&&nextScore>=78&&np.wf&&np.wf.n>=2&&np.wf.wr>=60)nextTier='S';
         np.score=nextScore;
         np.tier=nextTier;
         const usedF5=comb.flow5m||null;
@@ -2130,8 +2141,10 @@
     return {plans:slots.filter(Boolean),vetoed,delayed};
   }
 
-  /* 路线三：在路线一(AVWAP+VP)与路线二(5m+1m已成交订单流)之后，执行浅树单调约束 LightGBM 元标签二级开仓概率评估（同步计算 L2 逻辑回归基线对照）。
-     严格质量契约：任何主周期/微观订单流缺值或过期均不得触发硬否决或虚假升 S；仅全特征新鲜就绪且 P_lgb < 0.42 时剔除尾部劣质单，0.42..0.48 自动半仓保护。 */
+  /* 路线三：在路线一(AVWAP+VP)与路线二(5m+1m已成交订单流)之后，执行浅树单调约束 LightGBM 元标签开仓概率评估（同步计算 L2 逻辑回归基线对照）。
+     严格质量与适用域契约：
+     1) TradFi 美股永续跳过加密 1h 元标签模型，避免剥离平盘后必然触发 time_gap 且跨资产错配；
+     2) 因当前 30 天加密 1h 回踩模型严格滚动前推 ROC-AUC≈0.515，默认（DECIDE.metaLabelHardVeto=false）降级为「参考/0.5R半仓软提示」不执行硬否决，并同步解除 S 级粘性；仅显式启用 metaLabelHardVeto 时拦截尾部 <0.42 标的。 */
   async function refinePlansWithMetaLabel(plans){
     const mlCore=typeof MetaLabelCore!=='undefined'?MetaLabelCore:(root&&root.MetaLabelCore?root.MetaLabelCore:null);
     if(!mlCore||!Array.isArray(plans)||!plans.length)return {plans:plans||[],vetoed:0};
@@ -2139,18 +2152,25 @@
     const ltfIv=isSwing?'1h':'15m';
     const ltfMs=isSwing?3600000:900000;
     const ltfLim=isSwing?720:960;
+    const hardVetoEnabled=!!DECIDE.metaLabelHardVeto;
     const slots=new Array(plans.length).fill(null);
     let vetoed=0;
     const indices=plans.map((_,i)=>i);
     await pool(indices,4,async idx=>{
       const p=plans[idx];
       if(!p)return;
+      if(p.isStock){
+        const np={...p};
+        if(np.microFlow&&'_flow5m' in np.microFlow){np.microFlow={...np.microFlow};delete np.microFlow._flow5m}
+        np.metaLabel={usable:false,verified:false,partialFeatures:false,probLgb:null,probLr:null,grade:'stock_exempt',badge:'🏛️ 美股豁免加密LGB',halfRiskRecommend:false,qualityReason:'stock_domain_exempt',topDrivers:[]};
+        slots[idx]=np;
+        return;
+      }
       try{
         const nowMs=Date.now();
         const rawLtf=await decisionGet(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(p.sym)}&interval=${ltfIv}&limit=${ltfLim}`,12000).catch(()=>null);
-        let closedLtf=mlCore.parseClosedBarsStrict(rawLtf,ltfMs,nowMs);
-        if(p.isStock)closedLtf=stripFlatBars(closedLtf,true);
-        const expEnd=p.isStock?undefined:(Math.floor(nowMs/ltfMs)*ltfMs-1);
+        const closedLtf=mlCore.parseClosedBarsStrict(rawLtf,ltfMs,nowMs);
+        const expEnd=Math.floor(nowMs/ltfMs)*ltfMs-1;
         const f5=(p.microFlow&&p.microFlow._flow5m)?p.microFlow._flow5m:null;
         const microOk=!!(p.microFlow&&p.microFlow.usable&&p.microFlow.verified);
         const mlRes=mlCore.evaluateCandidate(closedLtf,p.side,{
@@ -2159,13 +2179,13 @@
           tp1:p.tp1,
           flow5m:f5,
           microVerified:microOk,
-          asOf:p.isStock?undefined:nowMs,
+          asOf:nowMs,
           expectedClosedEnd:expEnd,
           isCrossTimeframe:!isSwing,
           context:'plan'
         });
-        const isReversalTag=typeof p.tag==='string'&&/(力竭|V反|扫损)/.test(p.tag);
-        if(!isReversalTag&&mlRes.usable&&mlRes.hardVeto){
+        const isNonPullbackTag=typeof p.tag==='string'&&/(力竭|V反|扫损|波动轨|吊灯)/.test(p.tag);
+        if(!isNonPullbackTag&&mlRes.usable&&mlRes.hardVeto&&hardVetoEnabled){
           vetoed++;return;
         }
         const np={...p,reasons:Array.isArray(p.reasons)?p.reasons.slice():[]};
@@ -2173,27 +2193,40 @@
           np.microFlow={...np.microFlow};
           delete np.microFlow._flow5m;
         }
-        if(mlRes.usable&&!isReversalTag){
-          const nextScore=Math.round(Math.max(66,Math.min(98,np.score+mlRes.scoreDelta)));
+        const softLowProb=!isNonPullbackTag&&mlRes.usable&&mlRes.hardVeto&&!hardVetoEnabled;
+        const effHalfRisk=!!(softLowProb||(!isNonPullbackTag&&mlRes.usable&&mlRes.halfRiskRecommend));
+        if(mlRes.usable&&!isNonPullbackTag){
+          const delta=softLowProb?-4:mlRes.scoreDelta;
+          const nextScore=Math.round(Math.max(60,Math.min(98,np.score+delta)));
           np.score=nextScore;
-          if(mlRes.halfRiskRecommend){
+          if(effHalfRisk){
             np.indepLeader=true;
+            if(np.tier==='S')np.tier='A';
           }else if(mlRes.allowUpgradeS&&nextScore>=80&&np.wf&&np.wf.n>=2&&np.wf.wr>=62){
             np.tier='S';
           }
-          if(mlRes.reason&&(mlRes.hardVeto||mlRes.halfRiskRecommend||mlRes.allowUpgradeS||mlRes.partialFeatures)){
-            np.reasons=[...np.reasons.slice(0,3),mlRes.reason].slice(0,4);
+          const advisoryReason=softLowProb
+            ?`LightGBM 元标签胜算偏低 (${(mlRes.probLgb*100).toFixed(1)}%，LR对照 ${(mlRes.probLr*100).toFixed(1)}%)，当前为参考/半仓提示模式，已自动降级为 0.5R 半仓护盾而非硬拦截`
+            :mlRes.reason;
+          if(advisoryReason&&(softLowProb||mlRes.halfRiskRecommend||mlRes.allowUpgradeS||mlRes.partialFeatures)){
+            np.reasons=[...np.reasons.slice(0,3),advisoryReason].slice(0,4);
           }
+        }else if(np.score<60){
+          np.score=60;
         }
+        const pctLgb=fin(mlRes.probLgb)?Math.round(mlRes.probLgb*100):null;
         np.metaLabel={
           usable:!!mlRes.usable,
-          verified:isReversalTag?false:!!mlRes.verified,
+          verified:isNonPullbackTag?false:!!mlRes.verified,
           partialFeatures:!!mlRes.partialFeatures,
           probLgb:mlRes.probLgb,
           probLr:mlRes.probLr,
-          grade:isReversalTag?'reversal_ref':mlRes.grade,
-          badge:(isReversalTag&&mlRes.usable&&fin(mlRes.probLgb))?`🧠 LGB ${Math.round(mlRes.probLgb*100)}% (反转战法仅参考)`:mlRes.badge,
-          halfRiskRecommend:!!mlRes.halfRiskRecommend,
+          grade:isNonPullbackTag?'reversal_ref':(softLowProb?'low_prob_half':mlRes.grade),
+          badge:(isNonPullbackTag&&mlRes.usable&&pctLgb!=null)
+            ?`🧠 LGB ${pctLgb}% (反转战法仅参考)`
+            :(softLowProb&&pctLgb!=null?`🛡️ LGB低胜率提示 ${pctLgb}% · 0.5R半仓`:mlRes.badge),
+          halfRiskRecommend:effHalfRisk,
+          advisoryOnly:!hardVetoEnabled,
           qualityReason:mlRes.qualityReason||null,
           topDrivers:mlRes.topDrivers||[]
         };
@@ -2206,6 +2239,46 @@
       }
     });
     return {plans:slots.filter(Boolean),vetoed};
+  }
+
+  /* 阶段 4 末尾轻量刷新最终入围标的实时盘口与标记价时钟，彻底消除「全市场扫描耗时 >15s 导致刚出炉方案被误判报价过期静默丢弃」 */
+  async function refreshFinalPlansQuotes(plans){
+    if(!Array.isArray(plans)||!plans.length)return;
+    try{
+      const [premArr,bookArr]=await Promise.all([
+        jget(API+'/fapi/v1/premiumIndex',8000).catch(()=>null),
+        jget(API+'/fapi/v1/ticker/bookTicker',8000).catch(()=>null)
+      ]);
+      const nowMs=Date.now();
+      const prMap=new Map();
+      for(const p of (Array.isArray(premArr)?premArr:[])){
+        if(p&&p.symbol)prMap.set(p.symbol,{mark:+p.markPrice,time:(fin(+p.time)&&+p.time>0)?+p.time:null});
+      }
+      const bkMap=new Map();
+      for(const b of (Array.isArray(bookArr)?bookArr:[])){
+        if(b&&b.symbol&&+b.bidPrice>0&&+b.askPrice>=+b.bidPrice){
+          bkMap.set(b.symbol,{bid:+b.bidPrice,ask:+b.askPrice,time:(fin(+b.time)&&+b.time>0)?+b.time:null});
+        }
+      }
+      for(const plan of plans){
+        if(!plan||!plan.sym)continue;
+        const pr=prMap.get(plan.sym);
+        const bk=bkMap.get(plan.sym);
+        const freshSourceAt=(pr&&pr.time)||(bk&&bk.time)||null;
+        if(!freshSourceAt&&!pr&&!bk)continue;
+        const effSourceAt=freshSourceAt||nowMs;
+        plan.quoteSourceAt=effSourceAt;
+        plan.quoteReceivedAt=nowMs;
+        plan.quoteAt=effSourceAt;
+        plan.planCreatedAt=nowMs;
+        if(pr&&pr.mark>0){
+          plan.close=pr.mark;
+          plan.priceSource='markPrice';
+        }else if(bk){
+          plan.close=(bk.bid+bk.ask)/2;
+        }
+      }
+    }catch(e){}
   }
 
   async function decideScan(force){
@@ -2255,13 +2328,17 @@
           const p=jget(url,12000);scanRequests.set(url,p);return p;
         }})}catch(e){}
       }
+      let blockedByState=[];
       if(typeof MarketStateUi!=='undefined'&&DECIDE.style==='swing'){
-        const blockedByState=rawFound.filter(p=>MarketStateUi.shouldBlock(p,DECIDE.style));
+        blockedByState=rawFound.filter(p=>MarketStateUi.shouldBlock(p,DECIDE.style));
         const before=rawFound.length;
         rawFound=rawFound.filter(p=>!MarketStateUi.shouldBlock(p,DECIDE.style));
         DECIDE.stateBlocked=before-rawFound.length;
-        recordBlockedCounterfactuals(blockedByState);
       }
+      if(rawFound.length||blockedByState.length){
+        await refreshFinalPlansQuotes([...rawFound,...blockedByState]);
+      }
+      if(blockedByState.length)recordBlockedCounterfactuals(blockedByState);
       const div=diversifyAndSlotPlans(rawFound);
       DECIDE.plans=div.plans;
       DECIDE.deduped=div.deduped;
@@ -2343,7 +2420,7 @@
         R.tp2=fmtScale(plan.tp2,plan.entry);
         R.accountUsd=sz.acct;
         R.riskScale=sz.scale;
-        R.riskUsd=sz.effectiveRiskUsd;
+        R.riskUsd=sz.baseRiskUsd;
         R.planCtx={
           sym:plan.sym,accountUsd:sz.acct,baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale,
           costPct:(plan.costPct!=null?plan.costPct:0.10),stopPct:plan.stopPct,
@@ -2492,7 +2569,9 @@
     if(DECIDE.storageErr){
       html+=`<div class="banner on warn" style="margin-bottom:9px">⚠️ ${esc(DECIDE.storageErr)}</div>`;
     }
-    if(riskPctOfAcct>2.5){
+    if(riskPctOfAcct>=5){
+      html+=`<div class="banner on err" style="margin-bottom:9px;font-weight:600">🚨 高风险定损警告：当前单笔定损 ($${DECIDE.riskUsd}) 占账户本金 ($${DECIDE.accountUsd}) 高达 <b>${riskPctOfAcct.toFixed(1)}%</b>！连损 3~5 笔即触发大幅回撤，强烈建议立即调回 <b>1%～2%</b>（约 $${Math.round(DECIDE.accountUsd*0.01)}～$${Math.round(DECIDE.accountUsd*0.02)}）。</div>`;
+    }else if(riskPctOfAcct>2.5){
       html+=`<div class="banner on warn" style="margin-bottom:9px">⚠️ 仓位风险提示：你当前单笔定损 ($${DECIDE.riskUsd}) 占账户本金 ($${DECIDE.accountUsd}) 高达 <b>${riskPctOfAcct.toFixed(1)}%</b>！长期稳定复利强烈建议将单笔定损调至本金的 <b>1%～2%</b>（约 $${Math.round(DECIDE.accountUsd*0.01)}～$${Math.round(DECIDE.accountUsd*0.02)}）。</div>`;
     }
 
@@ -2535,8 +2614,9 @@
           `<span class="mut">账户本金</span>`+
           `<input id="dcAcctUsd" type="number" min="100" step="500" value="${DECIDE.accountUsd}" style="width:76px;padding:5px 7px;font-size:13px" title="用于限制最大杠杆，防止窄止损算仓过大导致爆仓">`+
           `<span class="mut">U · 单笔定损</span>`+
-          `<input id="dcRiskUsd" type="number" min="5" step="10" value="${DECIDE.riskUsd}" style="width:66px;padding:5px 7px;font-size:13px" title="建议设为账户本金的 1%~2%">`+
-          `<span class="mut">U · ${upStr}${DECIDE.rejected?` (拦截低质/高滑点 ${DECIDE.rejected} 个${DECIDE.vetoedChop?`，回测否决 ${DECIDE.vetoedChop} 个`:''}${DECIDE.microVetoed?`，5m假承接拦截 ${DECIDE.microVetoed} 个`:''}${DECIDE.metaVetoed?`，LGB元标签拦截 ${DECIDE.metaVetoed} 个`:''})`:''}${DECIDE.microDelayed?` · 1m逆流转挂单 ${DECIDE.microDelayed} 个`:''}${DECIDE.stateBlocked?` · 高波/趋势门控 ${DECIDE.stateBlocked} 个`:''}</span>`+
+          `<input id="dcRiskUsd" type="number" min="5" step="10" value="${DECIDE.riskUsd}" style="width:66px;padding:5px 7px;font-size:13px${riskPctOfAcct>=5?';border-color:rgba(246,70,93,.8);color:var(--dn)':(riskPctOfAcct>2.5?';border-color:rgba(240,185,11,.75);color:var(--acc)':'')}" title="建议设为账户本金的 1%~2%">`+
+          `<span class="dc-setup-tag" style="margin:0;${riskPctOfAcct>=5?'border-color:rgba(246,70,93,.7);color:var(--dn);font-weight:700':(riskPctOfAcct>2.5?'border-color:rgba(240,185,11,.6);color:var(--acc)':'border-color:rgba(46,189,133,.4);color:var(--up)')}" title="单笔满额止损占账户总本金比例（建议 1%~2%）">${riskPctOfAcct.toFixed(1)}%本金</span>`+
+          `<span class="mut">· ${upStr}${DECIDE.rejected?` (拦截低质/高滑点 ${DECIDE.rejected} 个${DECIDE.vetoedChop?`，回测否决 ${DECIDE.vetoedChop} 个`:''}${DECIDE.microVetoed?`，5m假承接拦截 ${DECIDE.microVetoed} 个`:''}${DECIDE.metaVetoed?`，LGB元标签拦截 ${DECIDE.metaVetoed} 个`:''})`:''}${DECIDE.microDelayed?` · 1m逆流转挂单 ${DECIDE.microDelayed} 个`:''}${DECIDE.stateBlocked?` · 高波/趋势门控 ${DECIDE.stateBlocked} 个`:''}</span>`+
         `</div>`+
       `</div>`+
       (DECIDE.loading?`<div class="pbar on" id="dcProgBar" style="margin-top:8px"><i></i></div><p class="mut" id="dcProgTxt" style="margin-top:4px"><span class="spin"></span> ${esc(DECIDE.progress.phase)}…</p>`:'')+
@@ -2715,6 +2795,8 @@
       if(v>0){
         DECIDE.riskUsd=v;saveRiskCfg();
         if(typeof SmcState!=='undefined'&&SmcState.RISK)SmcState.RISK.riskUsd=v;
+        const pctNow=(v/Math.max(100,DECIDE.accountUsd))*100;
+        if(pctNow>=5)toast(`⚠️ 高风险警示：单笔定损已占本金 ${pctNow.toFixed(1)}%，建议调回 1%~2%！`);
         decideRender();
       }
     };

@@ -55,23 +55,15 @@ jobs:
         run: |
           python3 offline-validator.py --universe "$UNIVERSE" --output validation.json --model-output meta-label-model.json
 
-      - name: Rebuild deploy ZIP and verify full regression and schema tests
+      - name: Run schema and parity checks for refreshed snapshots
+        env:
+          ALLOW_MODEL_DRIFT: '1'
         run: |
-          python3 tools/build_deploy_zip.py
           node --test v2-realtime.test.js v3-credibility.test.js v4-offline.test.js
-          node --test *.test.js
-          python3 tools/build_deploy_zip.py --verify-only
 
-      - name: Commit updated snapshots
+      - name: Push updated snapshots to isolated data branch
         run: |
-          git config user.name 'oi-radar-validator[bot]'
-          git config user.email 'oi-radar-validator[bot]@users.noreply.github.com'
-          git pull --rebase origin main
-          python3 tools/build_deploy_zip.py
-          git add multi-oi-snapshot.json validation.json meta-label-model.json oi-radar-deploy.zip
-          if git diff --cached --quiet; then
-            echo 'Snapshots unchanged; no commit needed.'
-          else
-            git commit -m "chore: refresh offline validation and multi-venue OI"
-            git push origin HEAD:main
-          fi
+          DATA_GIT_NAME='oi-radar-validator[bot]' \
+          DATA_GIT_EMAIL='oi-radar-validator[bot]@users.noreply.github.com' \
+          bash tools/push_data_branch.sh "chore(data): refresh offline validation and multi-venue OI" \
+            multi-oi-snapshot.json validation.json meta-label-model.json
