@@ -1417,3 +1417,87 @@ test('精准止损引擎（500U×10x 硬控单笔实亏 ≤100U）：硬限换�
   sCtx.SmcState.riskRender();
   a.match(rkBody.innerHTML,/超出单笔止损上限.*\$154.*\$100/,'作战室止损 3%（10x实亏 $154 > $100）必须触发红色超限告警');
 });
+
+test('策略提示单全自动加入影子信号账本：S/A 级现价与挂单全自动入账、同币 HTTP 429 不重复建仓、支持切换同因子限1单与仅手动',async()=>{
+  const NOW=Date.UTC(2026,11,8,5,45,0);
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  const decSrc=fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__auto={decideScan,trackPlanInLedger,decideRender,setUniverse:fn=>{gatherUniverse=fn},setEvaluate:fn=>{evaluateCandidate=fn}};root.DECIDE=DECIDE;'
+  );
+  const hostEl={innerHTML:'',querySelectorAll:()=>[],querySelector:()=>null};
+  const store=new Map();
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    encodeURIComponent,SmcCore,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v)},
+    $:sel=>sel==='#decideHost'?hostEl:null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String,
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async(url)=>{
+      if(url.includes('/fapi/v1/premiumIndex')){
+        return [
+          {symbol:'NEARUSDT',markPrice:'2.95',time:NOW-200},
+          {symbol:'SOLUSDT',markPrice:'150.0',time:NOW-200},
+          {symbol:'ETHUSDT',markPrice:'3500.0',time:NOW-200}
+        ];
+      }
+      if(url.includes('/fapi/v1/ticker/bookTicker')){
+        return [
+          {symbol:'NEARUSDT',bidPrice:'2.949',askPrice:'2.951',time:NOW-100},
+          {symbol:'SOLUSDT',bidPrice:'149.98',askPrice:'150.02',time:NOW-100},
+          {symbol:'ETHUSDT',bidPrice:'3499.5',askPrice:'3500.5',time:NOW-100}
+        ];
+      }
+      return [];
+    }
+  });
+  vm.runInContext(decSrc,ctx);
+
+  /* 默认模式必须是 all_signals */
+  a.equal(ctx.DECIDE.autoTrackMode,'all_signals','默认须启用全部策略提示单自动加入影子账本');
+
+  const mkCard=(sym,tier,execMode,entry,sl,tp1,tp2,expR)=>({
+    sym,base:sym.replace('USDT',''),name:sym,isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:sym,
+    macroBucket:'CRYPTO_BETA',side:'long',execMode,tier,tag:'主升回踩支撑低吸',indepLeader:false,
+    score:tier==='S'?86:76,estExpR:expR,wf:{n:6,wr:68,avgR:0.20},
+    close:entry,entry,sl,tp1,tp2,atr:entry*0.011,adx:26,cvd4Pct:4.5,spreadPct:0.02,costPct:0.10,
+    stopPct:Math.abs(entry-sl)/entry,tp1Pct:Math.abs(tp1-entry)/entry,tp2Pct:Math.abs(tp2-entry)/entry,
+    netRR1:1.15,netRR2:2.4,slReason:'结构低点',tp1Src:'前高',tp2Src:'延伸',
+    quoteSourceAt:NOW-500,quoteReceivedAt:NOW-500,quoteAt:NOW-500,planCreatedAt:NOW-500,priceSource:'markPrice',
+    reasons:['主信号'],invalidNote:'跌破止损'
+  });
+
+  const planMap=new Map([
+    ['NEARUSDT',mkCard('NEARUSDT','A','limit',2.91,2.87,2.98,3.04,0.14)],
+    ['SOLUSDT',mkCard('SOLUSDT','A','market',150.0,147.8,153.2,157.0,0.16)],
+    ['ETHUSDT',mkCard('ETHUSDT','S','limit',3460,3410,3540,3640,0.24)]
+  ]);
+  ctx.__auto.setUniverse(async()=>[{sym:'NEARUSDT'},{sym:'SOLUSDT'},{sym:'ETHUSDT'}]);
+  ctx.__auto.setEvaluate(async c=>({plan:planMap.get(c.sym)}));
+
+  /* 首次扫描：3 张策略提示单（2张 A 级 + 1张 S 级，含限价与市价）全部自动加入影子账本 */
+  await ctx.__auto.decideScan(true);
+  a.equal(ctx.DECIDE.plans.length,3);
+  a.equal(ctx.DECIDE.ledger.length,3,'全部 3 张策略提示单（含 A 级且期望 0.14R）必须全部自动入账');
+  a.deepEqual(ctx.DECIDE.ledger.map(t=>t.sym).sort(),['ETHUSDT','NEARUSDT','SOLUSDT']);
+  a.ok(ctx.DECIDE.ledger.every(t=>t.auto===true&&t.sizingMode==='fixed_margin'&&t.marginUsd===500&&t.leverage===10&&t.riskUsd<=100.01),'每笔自动入账均须冻结 $500×10x 且实亏 <= $100');
+  a.match(hostEl.innerHTML,/✓ 自动盯盘中/,'已自动入账的卡片按钮须明确展示「✓ 自动盯盘中」');
+  a.match(hostEl.innerHTML,/策略单全自动入账/,'账本标题须明确标示策略单全自动入账');
+
+  /* 二次扫描 + HTTP 429 瞬时报错：同币活跃记录严禁重复入账 */
+  ctx.DECIDE.ledger.find(t=>t.sym==='SOLUSDT').auditError='HTTP 429';
+  await ctx.__auto.decideScan(true);
+  a.equal(ctx.DECIDE.ledger.length,3,'再次扫描不得对已在账本中的活跃/429标的发生重复入账');
+
+  /* 切换为 off 模式后，新提示币种不再自动入账 */
+  ctx.DECIDE.autoTrackMode='off';
+  planMap.set('AVAXUSDT',mkCard('AVAXUSDT','S','limit',35.0,34.5,36.0,37.2,0.28));
+  ctx.__auto.setUniverse(async()=>[{sym:'AVAXUSDT'}]);
+  await ctx.__auto.decideScan(true);
+  a.equal(ctx.DECIDE.ledger.length,3,'关闭自动入账 (off) 后不再自动写入新信号');
+});

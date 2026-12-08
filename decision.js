@@ -47,6 +47,7 @@
     maxLossUsd:100,     /* 等额×10x 模式下单笔硬止损上限（含双边费率+点差），默认 500U×10x 最多亏 100U（<=2.00% 含费总风险），兼顾精准止损与高胜率 */
     riskUsd:100,
     sizingMode:'fixed_margin', /* fixed_margin (默认：每笔固定按 accountUsd × 10x 等额同杠杆开仓，直观对照收益与胜率) | risk_budget (以损定仓) */
+    autoTrackMode:'all_signals', /* all_signals (默认：全部策略提示单自动加入影子信号账本，同币去重) | bucket_cap (同宏观因子每方向限1笔) | off (仅手动) */
     orderLev:10,        /* 全站统一按 10x 杠杆核算保证金、ROE 与逐仓防爆仓止损上限 (<=7.0%) */
     maxLevCrypto:10,
     maxLevStock:10,
@@ -89,6 +90,7 @@
       if(Number.isFinite(+rk.riskUsd)&&+rk.riskUsd>0)DECIDE.riskUsd=+rk.riskUsd;
       if(Number.isFinite(+rk.feePct)&&+rk.feePct>=0)DECIDE.feePct=+rk.feePct;
       if(rk.sizingMode==='fixed_margin'||rk.sizingMode==='risk_budget')DECIDE.sizingMode=rk.sizingMode;
+      if(rk.autoTrackMode==='all_signals'||rk.autoTrackMode==='bucket_cap'||rk.autoTrackMode==='off')DECIDE.autoTrackMode=rk.autoTrackMode;
     }
     const lg=JSON.parse(localStorage.getItem(LEDGER_KEY)||'[]');
     if(Array.isArray(lg))DECIDE.ledger=lg;
@@ -133,7 +135,7 @@
   function saveRiskCfg(){
     try{
       const prev=JSON.parse(localStorage.getItem('oif_risk_cfg')||'{}')||{};
-      const next={...prev,accountUsd:DECIDE.accountUsd,maxLossUsd:DECIDE.maxLossUsd,riskUsd:DECIDE.riskUsd,feePct:DECIDE.feePct,sizingMode:DECIDE.sizingMode};
+      const next={...prev,accountUsd:DECIDE.accountUsd,maxLossUsd:DECIDE.maxLossUsd,riskUsd:DECIDE.riskUsd,feePct:DECIDE.feePct,sizingMode:DECIDE.sizingMode,autoTrackMode:DECIDE.autoTrackMode};
       localStorage.setItem('oif_risk_cfg',JSON.stringify(next));
       if(typeof SmcState!=='undefined'&&SmcState.RISK){
         SmcState.RISK.accountUsd=DECIDE.accountUsd;
@@ -2036,10 +2038,16 @@
     }
     const bucket=plan.macroBucket||macroBucketOf(plan);
     const bKey=bucket+'|'+plan.side;
-    const recentDup=DECIDE.ledger.find(t=>t.sym===plan.sym&&((t.status==='open'||t.status==='pending')||(isAutoShadow&&t.status!=='quarantined'&&now-t.openedAt<12*3600*1000)));
+    const closedCooldownMs=DECIDE.style==='intraday'?2*3600*1000:6*3600*1000;
+    const cancelCooldownMs=30*60*1000;
+    const recentDup=DECIDE.ledger.find(t=>t.sym===plan.sym&&(
+      (t.status==='open'||t.status==='pending')
+      ||(isAutoShadow&&t.status!=='quarantined'&&(now-t.openedAt)<(t.status==='cancelled'?cancelCooldownMs:closedCooldownMs))
+    ));
     if(recentDup){if(!isAutoShadow)toast(`${plan.base} 已在实盘盯盘账本中`);return false}
-    /* 自动影子账本防扎堆铁律：同一宏观因子|方向最多只允许 1 笔进行中持仓，严禁多次扫描叠加同向贝塔 */
-    if(isAutoShadow){
+    /* 自动影子入账模式：默认 all_signals 对全部策略提示单按同币去重自动入账；切换 bucket_cap 时同宏观因子|方向限 1 笔并发 */
+    const effAutoMode=DECIDE.autoTrackMode||'all_signals';
+    if(isAutoShadow&&effAutoMode==='bucket_cap'){
       const activeBucketDup=DECIDE.ledger.find(t=>isLiveActiveTrade(t)&&((t.macroBucket||macroBucketOf(t))+'|'+t.side)===bKey);
       if(activeBucketDup)return false;
     }
@@ -2562,24 +2570,37 @@
       DECIDE.failed=failed;
       if(failed||DECIDE.universeGaps)DECIDE.err=`数据不完整：${failed}/${cands.length}个候选评估失败，${DECIDE.universeGaps}个标的缺少盘口；不是全市场无机会。`;
       DECIDE.updatedAt=Date.now();
-      /* 全自动影子实盘记录：S级或首选主力满额槽位(期望>=0.20R)自动入账，且同宏观因子|方向严格限 1 笔并发 */
+      /* 策略提示单自动入账影子信号账本：
+         - 默认 all_signals：将本轮扫描产出的全部合格策略提示单（含 S/A 级、现价/挂单）自动入账，同币活跃持仓去重并经报价/止损门禁校验；
+         - bucket_cap：仅 S 级或首选主力满额槽位(期望>=0.20R)入账且同宏观因子每方向限 1 笔；
+         - off：关闭自动入账，仅手动点击加入。 */
+      const effAutoMode=DECIDE.autoTrackMode||'all_signals';
       let newAutoS=0;
       const added=new Set();
-      for(const p of div.plans){
-        if((p.tier==='S'||(p.slotRank===1&&p.estExpR>=0.20))&&p.slotRank>0){
-          const before=new Set(DECIDE.ledger.map(t=>t.id));
-          if(trackPlanInLedger(p,true)){newAutoS++;for(const t of DECIDE.ledger)if(!before.has(t.id))added.add(t)}
+      if(effAutoMode!=='off'){
+        for(const p of div.plans){
+          const eligible=effAutoMode==='all_signals'
+            ?true
+            :((p.tier==='S'||(p.slotRank===1&&p.estExpR>=0.20))&&p.slotRank>0);
+          if(eligible){
+            const before=new Set(DECIDE.ledger.map(t=>t.id));
+            if(trackPlanInLedger(p,true)){newAutoS++;for(const t of DECIDE.ledger)if(!before.has(t.id))added.add(t)}
+          }
         }
       }
+      DECIDE.lastAutoAdded=newAutoS;
       if(added.size&&typeof MarketStateUi!=='undefined'){
         /* 修复：annotate 是 async，原先未 await，changed 恒为 Promise（真值）且 saveLedger 先于 marketState 写入执行 */
         try{MarketStateUi.annotate(div.plans,[...added],{api:API,style:DECIDE.style,observedAt:Date.now(),getCached:url=>scanRequests.get(url)||jget(url,12000)})
           .then(changed=>{if(changed)saveLedger()}).catch(()=>{/* State is diagnostic; never alter trade creation on failure. */});
         }catch(e){/* State is diagnostic; never alter trade creation on failure. */}
       }
-      if(newAutoS>0&&typeof rtNotifyAlert==='function'){
-        const top=div.plans.find(p=>p.slotRank>0);
-        if(top)rtNotifyAlert(`v8高胜率新触发 ${newAutoS} 个主战信号：${top.base} ${top.side==='long'?'做多':'做空'} (现价确认 ${fmtScale(top.entry,top.entry)})`);
+      if(newAutoS>0){
+        if(typeof toast==='function')toast(`已自动将 ${newAutoS} 笔新策略提示单加入影子信号账本`);
+        if(typeof rtNotifyAlert==='function'){
+          const top=div.plans.find(p=>p.slotRank>0)||div.plans[0];
+          if(top)rtNotifyAlert(`v8策略新触发并自动入账 ${newAutoS} 笔信号：${top.base} ${top.side==='long'?'做多':'做空'} (${top.execMode==='market'?'现价':'挂单'} ${fmtScale(top.entry,top.entry)})`);
+        }
       }
     }catch(e){
       DECIDE.err='量化决策引擎扫描异常：'+(e.message||e);
@@ -2699,9 +2720,16 @@
     const totCls=lgSum.totR>0?'up':(lgSum.totR<0?'down':'');
     const tdCls=lgSum.todayR>0?'up':(lgSum.todayR<0?'down':'');
 
+    const autoMode=DECIDE.autoTrackMode||'all_signals';
+    const autoBadge=autoMode==='all_signals'
+      ?`<span class="dc-setup-tag" style="margin:0 0 0 6px;border-color:rgba(46,189,133,.5);color:var(--up);font-size:11px">⚡ 策略单全自动入账${DECIDE.lastAutoAdded?` (+${DECIDE.lastAutoAdded})`:''}</span>`
+      :(autoMode==='bucket_cap'
+        ?`<span class="dc-setup-tag" style="margin:0 0 0 6px;border-color:rgba(240,185,11,.5);color:var(--acc);font-size:11px">⚖️ 同因子限1单自动入账</span>`
+        :`<span class="dc-setup-tag" style="margin:0 0 0 6px;font-size:11px">⏸ 仅手动入账</span>`);
+
     let h=`<details class="card dc-ledger" ${DECIDE.ledgerOpen?'open':''} id="dcLedgerFold">`+
       `<summary class="dc-ledger-sum">`+
-        `<span>📋 <b>影子信号账本 · 前向验证进度</b> <small class="mut">（本地OHLC模拟记录，非交易所成交）</small></span>`+
+        `<span>📋 <b>影子信号账本 · 前向验证进度</b>${autoBadge} <small class="mut">（本地OHLC模拟记录，非交易所成交）</small></span>`+
         `<span class="dc-ledger-kpis">`+
           `<span>验证进度 <b>${Math.min(30,lgSum.verifiedCnt)}/30笔</b>${lgSum.archivedCnt?` (含归档${lgSum.archivedCnt}笔)`:''}${lgSum.legacyCnt?` · ${lgSum.legacyCnt}笔旧口径/未完成核验不计入统计`:''}</span>`+
           `<span>进行中 <b>${lgSum.activeCnt}</b></span>`+
@@ -2713,7 +2741,16 @@
         `</span>`+
       `</summary>`+
       `<div style="margin-top:9px">`+
-      `<p class="mut" style="font-size:11px;margin:0 2px 6px">容量策略：活跃单 100% 无损保留；主表展示最近 ${MAX_TERMINAL_LEDGER} 笔完结单，超出自动转入本地归档库（上限 ${MAX_ARCHIVED_LEDGER} 笔，当前归档 ${lgSum.archivedCnt||0} 笔，汇总指标与净值曲线已含归档）。</p>`;
+      `<div class="row" style="justify-content:space-between;gap:8px;margin:0 2px 7px;flex-wrap:wrap;align-items:center">`+
+        `<div class="row" style="gap:6px;align-items:center"><span class="mut" style="font-size:11.5px">策略单自动入账：</span>`+
+          `<div class="seg">`+
+            `<button type="button" data-dc-at="all_signals" class="${autoMode==='all_signals'?'on':''}" title="所有合格策略提示单自动加入影子账本（同币持仓自动去重）">⚡ 全部策略单</button>`+
+            `<button type="button" data-dc-at="bucket_cap" class="${autoMode==='bucket_cap'?'on':''}" title="仅 S 级或首选主战单自动入账，且同宏观因子每方向最多 1 笔并发">⚖️ 同因子限1单</button>`+
+            `<button type="button" data-dc-at="off" class="${autoMode==='off'?'on':''}" title="关闭自动入账，改为点击卡片手动加入盯盘">⏸ 仅手动</button>`+
+          `</div>`+
+        `</div>`+
+        `<span class="mut" style="font-size:11px">容量：活跃单 100% 保留 · 主表最近 ${MAX_TERMINAL_LEDGER} 笔完结单 · 归档 ${lgSum.archivedCnt||0}/${MAX_ARCHIVED_LEDGER} 笔</span>`+
+      `</div>`;
 
     if(!rows.length){
       h+=`<div class="row" style="justify-content:space-between;padding:6px 2px;gap:8px;align-items:center">`+
@@ -2920,7 +2957,8 @@
             :`<span class="dc-slot-sub" title="同宏观方向已有2张更高分单，严禁叠加第3单">👀 同向备选观察</span>`);
         const mktTag=p.isStock?`<span class="bdg-sk">${esc(p.sectorName.replace(/^[^\s]+\s/,''))}</span>`:`<span class="dc-tag-crypto">加密永续</span>`;
         const enStr=fmtScale(p.entry,ref),slStr=fmtScale(p.sl,ref),tp1Str=fmtScale(p.tp1,ref),tp2Str=fmtScale(p.tp2,ref),curStr=fmtScale(p.close,ref);
-        const tracked=DECIDE.ledger.some(t=>t.sym===p.sym&&isLiveActiveTrade(t));
+        const trackedRec=DECIDE.ledger.find(t=>t.sym===p.sym&&isLiveActiveTrade(t))||null;
+        const tracked=!!trackedRec;
         const wfTxt=p.wf&&p.wf.n>=2?`滚动回测 ${p.wf.n}笔(胜率${p.wf.wr.toFixed(0)}%/均${p.wf.avgR>=0?'+':''}${p.wf.avgR.toFixed(2)}R)`:`新结构首触发`;
 
         html+=`<article class="dc-card ${isLong?'is-long':'is-short'}${p.tier==='S'?' is-stier':''}">`+
@@ -2977,7 +3015,7 @@
           `<div class="dc-foot">`+
             `<span class="dc-invalid">⚠️ 铁律：${esc(p.invalidNote)}</span>`+
             `<div class="row" style="gap:6px;margin-left:auto">`+
-              `<button type="button" class="btn mini${tracked?' on':''}" data-dc-track="${idx}">${tracked?'✓ 盯盘中':'📌 加入盯盘'}</button>`+
+              `<button type="button" class="btn mini${tracked?' on':''}" data-dc-track="${idx}">${tracked?(trackedRec.auto?'✓ 自动盯盘中':'✓ 盯盘中'):'📌 加入盯盘'}</button>`+
               `<button type="button" class="btn mini" data-dc-copy="${idx}">📋 复制指令</button>`+
               `<button type="button" class="btn mini pri" data-dc-chart="${idx}">📊 看K线点位图 ›</button>`+
               `<a class="btn mini" href="https://www.binance.com/zh-CN/futures/${encodeURIComponent(p.sym)}" target="_blank" rel="noopener" style="text-decoration:none">🔶 下单</a>`+
@@ -2996,7 +3034,7 @@
       `<summary><b>风险预算与模拟核算规则</b></summary>`+
       `<div class="dc-rules-grid" style="margin-top:8px">`+
         `<div><b>1. 统一 10x 杠杆基准与单笔风险预算</b><p>全部开单建议按交易所 10x 杠杆核算保证金、10x ROE 与预估强平价；策略硬性拦截止损距离 >7.0% 的标的，确保硬止损位于 10x 逐仓强平线（约 9.2%）内侧。半仓系数（0.5R）与 10x 上限仅约束参考算仓。</p></div>`+
-        `<div><b>2. 同因子限制影子并发</b><p>自动影子记录同因子同方向仅保留1笔；手动记录与真实账户持仓须分别检查相关性。</p></div>`+
+        `<div><b>2. 策略单自动入账与相关性说明</b><p>默认「策略单全自动入账」：每次扫描产出的全部合格策略提示单自动按等额本金×10x入账并按完整 5m 闭线追踪盈亏（同币持仓自动去重）。跨币信号具同向相关性，可随时切为「同因子限1单」约束并发敞口。</p></div>`+
         `<div><b>3. TP1分仓与Bar级保守回放</b><p>历史滚动筛选（1h/15m OHLC）与影子账本复盘（5m OHLC）统一采用相同Bar级规则：同根先判SL；挂单成交当根仅可触发SL或TP1平72%推保本，BE/TP2须下一根完整闭线起生效。两者K线粒度不同，均不推断逐笔tick成交顺序。</p></div>`+
         `<div><b>4. 单日影子回撤提示</b><p>今日已结记录累计低于-2R时显示提示；本页不会向交易所发单、平仓或强制停止真实交易。</p></div>`+
       `</div>`+
@@ -3025,6 +3063,18 @@
     host.querySelectorAll('[data-lg-quar]').forEach(b=>b.onclick=()=>{
       const hit=DECIDE.ledger.find(t=>t.id===b.dataset.lgQuar);
       if(hit){hit.status='quarantined';hit.quarantinedAt=Date.now();saveLedger();decideRender();toast('已手动隔离该异常记录并释放风险槽位')}
+    });
+    host.querySelectorAll('[data-dc-at]').forEach(b=>b.onclick=()=>{
+      DECIDE.autoTrackMode=b.dataset.dcAt;saveRiskCfg();
+      if(DECIDE.autoTrackMode!=='off'&&DECIDE.plans.length){
+        let addedNow=0;
+        for(const p of DECIDE.plans){
+          const ok=DECIDE.autoTrackMode==='all_signals'?true:((p.tier==='S'||(p.slotRank===1&&p.estExpR>=0.20))&&p.slotRank>0);
+          if(ok&&trackPlanInLedger(p,true))addedNow++;
+        }
+        if(addedNow>0)toast(`已立即自动补录 ${addedNow} 笔当前策略提示单至影子账本`);
+      }
+      decideRender();
     });
     host.querySelectorAll('[data-lg-del]').forEach(b=>b.onclick=()=>{
       DECIDE.ledger=DECIDE.ledger.filter(t=>t.id!==b.dataset.lgDel);

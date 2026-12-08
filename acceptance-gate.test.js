@@ -113,8 +113,9 @@ test('B/P1-3 & P1-7：HTTP 429 瞬时核验失败不释放风险槽位，81+ 活
   a.equal(old.status,'open');
   a.equal(old.auditError,'HTTP 429');
 
-  /* 同币及同宏观桶 CRYPTO_BETA|long 均必须拒绝重复自动建仓 */
+  /* 同币及同宏观桶 CRYPTO_BETA|long（在 bucket_cap 组合并发模式下）均必须拒绝重复自动建仓 */
   a.equal(h.t.trackPlanInLedger(mkPlan(),true),false);
+  h.s.autoTrackMode='bucket_cap';
   a.equal(h.t.trackPlanInLedger(mkPlan({sym:'ETHUSDT',base:'ETH'}),true),false);
   a.equal(h.s.ledger.filter(t=>t.status==='open').length,1);
 
