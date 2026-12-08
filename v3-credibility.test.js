@@ -517,3 +517,112 @@ test('GexState 单标的真实时间戳隔离与 Deribit 实时直连完整交�
   a.equal(xrp.mainExp,'2026-12-18');
   a.ok(Array.isArray(xrp.exps)&&xrp.exps.length===1&&xrp.maxPain!=null,'Deribit 实时直连必须补齐完整到期日明细表与 Max Pain');
 });
+
+test('防山顶追多与右侧冲顶力竭反手回调空三步闭环：拦截 >1.4ATR/RSI>64 山顶市价追高并下移挂单至 EMA20/AVWAP、大盘 topExhaust 撤防、过热冲顶后收阴破 EMA10 触发 0.5R 回调空且不被回踩元标签误杀',async()=>{
+  const H=3600000,NOW=200*H;
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  /* 构造 4h 多头排列大周期 + 1h 主升后冲顶过热序列 */
+  const closed4h=Array.from({length:60},(_,i)=>{
+    const c=85+i*0.65+Math.sin(i*0.4)*1.2;
+    return {t:i*4*H,endT:(i+1)*4*H-1,o:c-0.6,h:c+1.1,l:c-0.9,c,v:18000,q:1800000,tbq:1150000,delta:500000};
+  });
+
+  /* 场景 A：拉升末期山顶过热阳线 (偏离 EMA20 > 1.55 ATR, RSI > 65, 仅摸高空 EMA10) —— 必须拦截市价追多，仅允许深挂 EMA20/AVWAP 限价单 */
+  const closed1hOverheated=Array.from({length:120},(_,i)=>{
+    const base=100+i*0.22+Math.sin(i*0.45)*1.8;
+    if(i<116){
+      return {t:i*H,endT:(i+1)*H-1,o:base-0.3,h:base+0.8,l:base-0.8,c:base,v:5000,q:500000,tbq:310000,delta:120000};
+    }
+    /* 最后 4 根加速拉离 EMA20 制造山顶过热 (dist > 1.7 ATR, RSI >= 67)，最后一根浅摸 EMA10 后收阳 */
+    const surge=[127.8,129.6,131.4,132.2][i-116];
+    const lo=i===119?129.3:(surge-0.9);
+    return {t:i*H,endT:(i+1)*H-1,o:surge-0.8,h:surge+0.7,l:lo,c:surge,v:7000,q:900000,tbq:580000,delta:260000};
+  });
+
+  /* 场景 B：紧接上述过热冲顶后，下一根 1h 放量收阴实质跌破 EMA10 且主动卖盘主导 (Delta < -2%) —— 必须解锁「山顶力竭破线回调空」(0.5R 半仓) */
+  const e10Before=SmcCore.ema(closed1hOverheated.map(b=>b.c),10).at(-1);
+  const e20Before=SmcCore.ema(closed1hOverheated.map(b=>b.c),20).at(-1);
+  const breakClose=e20Before+(e10Before-e20Before)*0.45; /* 实质跌破 EMA10，且上方距高点、下方距 EMA20 均有充足空间 */
+  const closed1hTopBreak=[
+    ...closed1hOverheated.slice(1),
+    {
+      t:120*H,endT:121*H-1,
+      o:132.1,h:132.6,l:breakClose-0.35,c:breakClose,
+      v:9500,q:1250000,tbq:475000,delta:2*475000-1250000 /* Delta = -300k (-24.0% 主动砸盘) */
+    }
+  ].map((b,idx)=>({...b,t:(80+idx)*H,endT:(81+idx)*H-1}));
+
+  const decSrc=fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__testTop={detectDirectionalSetup,loadBenchmarks};root.DECIDE=DECIDE;'
+  );
+  const klineStore=new Map();
+  const ForceVetoPullbackModel={
+    ...MetaLabelCore.DEFAULT_MODEL,
+    lightgbm:{nTrees:1,maxDepth:1,numLeaves:2,learningRate:0.1,trees:[{l:-1.8,ev:-1.8}]} /* 模拟回踩模型对反转空单给出 P≈14% < 0.42 */
+  };
+  const customMl=Object.assign({},MetaLabelCore,{
+    evaluateCandidate:(bars,side,opts)=>MetaLabelCore.evaluateCandidate(bars,side,{...opts,model:ForceVetoPullbackModel})
+  });
+
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    encodeURIComponent,SmcCore,OrderFlowCore,MetaLabelCore:customMl,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:()=>null,setItem:()=>{}},
+    $:()=>null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String,
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async(url)=>{
+      const m=/symbol=([^&]+)&interval=([^&]+)/.exec(url);
+      return (m&&klineStore.get(m[1]+'|'+m[2]))||[];
+    }
+  });
+  vm.runInContext(decSrc,ctx);
+  ctx.DECIDE.style='swing';
+
+  const wfOk={n:8,wr:68.0,tp1Rate:75,avgR:0.26,shrunkR:0.21,limPass:true,limAvgR:0.14,limFillRate:0.85,pass:true};
+  const hSmc=SmcCore.analyze(closed4h,{sLen:8});
+
+  /* 1. 验证步骤一：拉升尾声过热阳线严禁触发 market 追多；若转挂单则挂单价必须深锚在 EMA20 附近而非高空现价 */
+  ctx.DECIDE.benchData={crypto:{usable:true,bull:true,bear:false,topExhaust:false,shockDump:false,shockPump:false,bDeltaPct:3.0}};
+  const pxA=closed1hOverheated.at(-1).c;
+  const metaA={
+    sym:'SOLUSDT',base:'SOL',name:'SOL',isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:'SOLUSDT',
+    px:pxA,quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,priceSource:'markPrice',
+    chg24:9.5,excess24:2.8,vol24:950e6,spreadPct:0.02,fr:0.0001
+  };
+  const planLongA=ctx.__testTop.detectDirectionalSetup('long',metaA,closed1hOverheated,closed4h,null,{t:120*H,c:pxA},hSmc,SmcCore.analyze(closed1hOverheated,{sLen:10}),wfOk,0.001);
+  a.ok(!planLongA||planLongA.execMode==='limit','山顶过热区 (>1.40ATR / RSI>64) 必须彻底拦截市价追多');
+  if(planLongA){
+    const e20Cur=SmcCore.ema(closed1hOverheated.map(b=>b.c),20).at(-1);
+    a.ok(planLongA.entry<=e20Cur*1.005,'限价挂单必须下移至深层 EMA20/AVWAP 支撑区，严禁挂在浅层高空 EMA10');
+  }
+
+  /* 2. 验证步骤二 & 三：即便 4h 仍是多头排列且 BTC 尚未跌破 EMA50，一旦冲顶过热后收阴跌破 EMA10 + 主动卖盘砸盘，立即触发「山顶力竭破线回调空」(0.5R 半仓) */
+  ctx.DECIDE.benchData={crypto:{usable:true,bull:true,bear:false,topExhaust:true,peakDist4:1.85,bDeltaPct:-7.5,shockDump:false,shockPump:false}};
+  const pxB=closed1hTopBreak.at(-1).c;
+  const metaB={...metaA,px:pxB};
+  const planLongDuringExhaust=ctx.__testTop.detectDirectionalSetup('long',metaB,closed1hTopBreak,closed4h,null,{t:120*H,c:pxB},hSmc,SmcCore.analyze(closed1hTopBreak,{sLen:10}),wfOk,0.001);
+  a.ok(!planLongDuringExhaust||planLongDuringExhaust.execMode!=='market','大盘 topExhaust 冲顶力竭预警期间严禁任何市价做多');
+
+  const planShortB=ctx.__testTop.detectDirectionalSetup('short',metaB,closed1hTopBreak,closed4h,null,{t:120*H,c:pxB},hSmc,SmcCore.analyze(closed1hTopBreak,{sLen:10}),wfOk,0.001);
+  a.ok(planShortB,'冲顶过热后放量收阴实质跌破 EMA10 必须解锁右侧反手回调空单');
+  a.equal(planShortB.side,'short');
+  a.equal(planShortB.execMode,'market');
+  a.equal(planShortB.tag,'山顶力竭破线回调空');
+  a.equal(planShortB.indepLeader,true,'逆大周期均线的山顶回调空单必须强制开启 0.5R 半仓护盾');
+  a.ok(planShortB.sl>132.6,'止损必须严格置于近 4 根冲顶最高点上方');
+
+  /* 3. 验证元标签防误杀：回踩专用元标签模型不得将反转类「山顶力竭破线回调空」误判硬否决 */
+  const rawK1h=closed1hTopBreak.map(b=>[b.t,b.o,b.h,b.l,b.c,b.v,b.endT,b.q,300,0,b.tbq]);
+  klineStore.set('SOLUSDT|1h',rawK1h);
+  const mlOut=await ctx.refinePlansWithMetaLabel([{...planShortB,microFlow:{usable:true,verified:true,_flow5m:{usable:true,tail3DeltaPct:-12,trap:false}}}]);
+  a.equal(mlOut.vetoed,0,'顺势回踩训练的元标签模型严禁硬否决山顶力竭反转空单');
+  a.equal(mlOut.plans.length,1);
+  a.equal(mlOut.plans[0].metaLabel.verified,false);
+  a.match(mlOut.plans[0].metaLabel.badge,/反转战法仅参考/);
+});
