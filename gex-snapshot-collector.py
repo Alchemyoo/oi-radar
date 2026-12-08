@@ -410,6 +410,40 @@ def fetch_deribit_crypto():
         if m: out.append(m)
     return out
 
+def main_exp_utc_ms(row):
+    """计算期权主交割日精确 UTC 过期时间戳：Deribit 加密期权固定 08:00 UTC，美股/ETF 期权 21:00 UTC。"""
+    exp = row.get("mainExp") if isinstance(row, dict) else None
+    if not (isinstance(exp, str) and len(exp) == 10):
+        return None
+    try:
+        y, mo, d = int(exp[0:4]), int(exp[5:7]), int(exp[8:10])
+        src = str(row.get("src") or "")
+        sym = str(row.get("sym") or "").upper()
+        is_crypto = ("Deribit" in src) or sym in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT")
+        dt = datetime.datetime(y, mo, d, 8 if is_crypto else 21, 0, 0, tzinfo=datetime.timezone.utc)
+        return int(dt.timestamp() * 1000)
+    except Exception:
+        return None
+
+
+def filter_merge_existing_rows(old_symbols, old_top_ts, now_run_ms):
+    """过滤历史 --merge-existing 期权快照：剔除已过主交割时刻（精确至 UTC 小时）或超 72h 的旧行，并保留原采集时间戳。"""
+    items = {}
+    for s in (old_symbols or []):
+        if not (s and s.get("sym")):
+            continue
+        s_ts = s.get("updatedAt") if isinstance(s.get("updatedAt"), (int, float)) else old_top_ts
+        exp_ms = main_exp_utc_ms(s)
+        if exp_ms is not None and exp_ms <= now_run_ms:
+            continue
+        if not s_ts or (now_run_ms - int(s_ts)) > 72 * 3600 * 1000:
+            continue
+        s_copy = dict(s)
+        s_copy["updatedAt"] = int(s_ts)
+        items[s["sym"]] = s_copy
+    return items
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "gex-snapshot.json"))
@@ -418,25 +452,12 @@ def main():
     args = ap.parse_args()
 
     now_run_ms = int(time.time() * 1000)
-    today_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     items = {}
     if args.merge_existing and os.path.exists(args.out):
         try:
             old = json.loads(Path(args.out).read_text(encoding="utf-8"))
             old_top_ts = old.get("updatedAt") if isinstance(old.get("updatedAt"), (int, float)) else 0
-            for s in (old.get("symbols") or []):
-                if not (s and s.get("sym")):
-                    continue
-                s_ts = s.get("updatedAt") if isinstance(s.get("updatedAt"), (int, float)) else old_top_ts
-                main_exp = s.get("mainExp")
-                # 严禁将主力交割日已过期或超过 72 小时的历史旧快照混入合并池，且严格保留原采集时间戳不洗白
-                if isinstance(main_exp, str) and len(main_exp) == 10 and main_exp < today_utc:
-                    continue
-                if not s_ts or (now_run_ms - int(s_ts)) > 72 * 3600 * 1000:
-                    continue
-                s_copy = dict(s)
-                s_copy["updatedAt"] = int(s_ts)
-                items[s["sym"]] = s_copy
+            items = filter_merge_existing_rows(old.get("symbols") or [], old_top_ts, now_run_ms)
             log(f"Loaded {len(items)} unexpired symbols from {args.out} for merge")
         except Exception as e:
             log("Merge load skipped:", e)

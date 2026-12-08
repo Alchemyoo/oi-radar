@@ -20,15 +20,30 @@ AUTHOR_EMAIL="${DATA_GIT_EMAIL:-oi-radar-cache[bot]@users.noreply.github.com}"
 # 收集实际存在的文件到隔离临时目录，防止后续清理或并发操作影响
 STAGE_DIR="$(mktemp -d)"
 WT_DIR=""
+FILES=()
+restore_baseline() {
+  local f
+  if [ "${#FILES[@]}" -eq 0 ]; then
+    return 0
+  fi
+  for f in "${FILES[@]}"; do
+    git reset -q HEAD -- "$f" >/dev/null 2>&1 || true
+    if git cat-file -e "HEAD:$f" 2>/dev/null; then
+      git checkout -q HEAD -- "$f" >/dev/null 2>&1 || true
+    else
+      rm -f "$REPO/$f"
+    fi
+  done
+}
 cleanup() {
   if [ -n "$WT_DIR" ] && [ -d "$WT_DIR" ]; then
     git worktree remove --force "$WT_DIR" >/dev/null 2>&1 || rm -rf "$WT_DIR"
   fi
   rm -rf "$STAGE_DIR"
+  restore_baseline
 }
 trap cleanup EXIT
 
-FILES=()
 for f in "$@"; do
   if [ -f "$REPO/$f" ]; then
     cp -f "$REPO/$f" "$STAGE_DIR/$(basename "$f")"
@@ -82,8 +97,8 @@ for attempt in 1 2 3; do
   sleep 2
 done
 
-# 还原 main 工作区中的基线快照文件，确保主分支工作区始终干净、可随时 fast-forward 同步代码
-git checkout -- "${FILES[@]}" >/dev/null 2>&1 || true
+# 显式按 HEAD 还原 main 索引与工作区基线文件，确保主分支索引和工作区始终干净、可随时 fast-forward 同步代码
+restore_baseline
 
 if [ "$PUSHED" -ne 1 ]; then
   echo "推送 data 分支失败（已重试 3 次）" >&2

@@ -189,10 +189,23 @@
     return null;
   }
 
+  function gexMainExpUtcMs(row){
+    const exp=String(row?.mainExp||'');
+    const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(exp);
+    if(!m)return null;
+    const y=+m[1],mo=+m[2]-1,d=+m[3];
+    const isCrypto=String(row?.src||'').includes('Deribit')||/^(BTC|ETH|SOL|XRP|BNB|DOGE)USDT$/i.test(String(row?.sym||''));
+    /* G2：Deribit 加密期权固定 08:00 UTC 交割到期；美股/ETF 期权按 21:00 UTC 截断 */
+    return Date.UTC(y,mo,d,isCrypto?8:21,0,0);
+  }
+
   function gexFreshOf(sym,maxAgeMs=6*3600000,now=Date.now()){
     const row=gexOf(sym);
     const time=Number(row?.updatedAt);
-    return row&&!row.aliasOf&&Number.isFinite(time)&&time>0&&time<=now+60000&&now-time<=maxAgeMs?row:null;
+    if(!(row&&!row.aliasOf&&Number.isFinite(time)&&time>0&&time<=now+60000&&now-time<=maxAgeMs))return null;
+    const expMs=gexMainExpUtcMs(row);
+    if(expMs!==null&&expMs<=now)return null;
+    return row;
   }
 
   /* 浏览器直连 Deribit CORS 实时刷新 BTC/ETH/SOL 期权 GEX（沿用轻量 BS Gamma 与零点翻转） */

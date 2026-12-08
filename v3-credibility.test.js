@@ -1,6 +1,6 @@
 'use strict';
 // V3 可信度回归测试：SMC Golden 对照基准、Freqtrade 式零前视/递归一致性检测、影子账本时间止损与占槽防死锁、状态窗口对齐
-const test=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const test=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const SmcCore=require('./smc.js');
 const OrderFlowCore=require('./orderflow.js');
 const MetaLabelCore=require('./meta-label.js');
@@ -769,8 +769,8 @@ test('P0 风控闭环、15s入账报价自刷新、缺 tbq 防伪与 data 分支
     API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String,
     pool:async(xs,n,f)=>Promise.all(xs.map(f)),
     jget:async(url)=>{
-      if(url.includes('/fapi/v1/premiumIndex'))return [{symbol:'BTCUSDT',markPrice:'98500',time:NOW-500}];
-      if(url.includes('/fapi/v1/ticker/bookTicker'))return [{symbol:'BTCUSDT',bidPrice:'98499',askPrice:'98501',time:NOW-400}];
+      if(url.includes('/fapi/v1/premiumIndex'))return [{symbol:'BTCUSDT',markPrice:'98100',time:NOW-500}];
+      if(url.includes('/fapi/v1/ticker/bookTicker'))return [{symbol:'BTCUSDT',bidPrice:'98099',askPrice:'98101',time:NOW-400}];
       return [];
     }
   });
@@ -812,6 +812,7 @@ test('P0 风控闭环、15s入账报价自刷新、缺 tbq 防伪与 data 分支
   };
   a.equal(ctx.__p0.trackPlanInLedger(slowPlan,true),false,'未刷新前 >15s 过期报价正确被门禁拦截');
   await ctx.__p0.refreshFinalPlansQuotes([slowPlan]);
+  a.equal(slowPlan.entry,98100,'市价计划刷新后入场价同步更新为最新实时价并重算风控几何');
   a.equal(slowPlan.quoteReceivedAt,NOW,'阶段末刷新后时钟更新至最新');
   a.equal(ctx.__p0.trackPlanInLedger(slowPlan,true),true,'刷新实时报价后顺利完成自动影子入账');
 
@@ -963,4 +964,352 @@ test('等额本金×10x 默认模式：不同止损宽度与不同槽位统一�
   a.ok(Math.abs(sum.totUsd-(155-305))<1e-6,'累计美元净盈亏严格等于 +$155 - $305 = -$150');
   a.ok(Math.abs(sum.totR-(-150/500))<1e-6,'累计本金单位回报率精确等于 -$150 / $500 = -0.30R (-30%)');
   a.ok(Math.abs(sum.pf-(155/305))<1e-6,'PF 精确等于美元总盈利 $155 / 美元总亏损 $305');
+});
+
+test('验收闭环 P1-R1 / P1-R2 / L1：刷新市价已越目标或净RR塌缩必拒、缺交易所time严禁伪造源时钟、CF保存失败错误独立持久化',async()=>{
+  const NOW=Date.UTC(2026,11,8,4,30,0);
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  const decSrc=fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__acc={refreshFinalPlansQuotes,trackPlanInLedger,saveLedger,saveCounterfactualLedger,decideRender};root.DECIDE=DECIDE;'
+  );
+  let premMock=[],bookMock=[],throwCfSet=false;
+  const hostEl={innerHTML:'',querySelectorAll:()=>[],querySelector:()=>null};
+  const store=new Map();
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    encodeURIComponent,SmcCore,OrderFlowCore,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{
+      getItem:k=>store.get(k)||null,
+      setItem:(k,v)=>{
+        if(throwCfSet&&k==='oif_state_counterfactual_v1')throw new Error('QuotaExceededError');
+        store.set(k,v);
+      }
+    },
+    $:sel=>sel==='#decideHost'?hostEl:null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String,
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async(url)=>{
+      if(url.includes('/fapi/v1/premiumIndex'))return premMock;
+      if(url.includes('/fapi/v1/ticker/bookTicker'))return bookMock;
+      return [];
+    }
+  });
+  vm.runInContext(decSrc,ctx);
+
+  /* P1-R1 反例 1：25s 旧市价计划 entry=100, SL=99, TP1=101, TP2=102，新行情 mark=105（已越 TP2）必须淘汰拒入账 */
+  premMock=[{symbol:'P1R1USDT',markPrice:'105',time:NOW-200}];
+  bookMock=[{symbol:'P1R1USDT',bidPrice:'104.99',askPrice:'105.01',time:NOW-100}];
+  const crossedPlan={
+    sym:'P1R1USDT',base:'P1R1',name:'P1R1',isStock:false,macroBucket:'CRYPTO_BETA',
+    side:'long',execMode:'market',tier:'S',tag:'顺势回踩确认',score:90,estExpR:0.25,atr:2.0,
+    close:100,entry:100,sl:99,tp1:101,tp2:102,stopPct:0.01,tp1Pct:0.01,tp2Pct:0.02,costPct:0.10,netRR1:0.82,netRR2:1.72,riskScale:1.0,
+    priceSource:'markPrice',quoteSourceAt:NOW-25000,quoteReceivedAt:NOW-25000,quoteAt:NOW-25000,planCreatedAt:NOW-25000
+  };
+  await ctx.__acc.refreshFinalPlansQuotes([crossedPlan]);
+  a.equal(crossedPlan._quoteInvalid,true,'新现价 105 已越 TP1/TP2 时必须标记 _quoteInvalid');
+  a.equal(crossedPlan.quoteSourceAt,null,'失效计划不得被重新盖上新 quoteSourceAt');
+  a.equal(ctx.__acc.trackPlanInLedger(crossedPlan,true),false,'已越目标的过期市价计划严禁自动入账');
+  a.equal(ctx.__acc.trackPlanInLedger(crossedPlan,false),false,'已越目标的过期市价计划严禁手动入账');
+
+  /* P1-R1 反例 2：市价漂移导致 netRR1 塌缩至 <0.68（entry=98000->98500, SL=96000, TP1=100000）必须拒判 */
+  premMock=[{symbol:'RRDROPUSDT',markPrice:'98500',time:NOW-200}];
+  bookMock=[{symbol:'RRDROPUSDT',bidPrice:'98499',askPrice:'98501',time:NOW-100}];
+  const rrDropPlan={
+    sym:'RRDROPUSDT',base:'RRDROP',name:'RRDROP',isStock:false,macroBucket:'CRYPTO_BETA',
+    side:'long',execMode:'market',tier:'S',tag:'顺势回踩确认',score:88,estExpR:0.22,atr:2000,
+    close:98000,entry:98000,sl:96000,tp1:100000,tp2:103000,stopPct:2000/98000,costPct:0.10,riskScale:1.0,
+    priceSource:'markPrice',quoteSourceAt:NOW-25000,quoteReceivedAt:NOW-25000,quoteAt:NOW-25000,planCreatedAt:NOW-25000
+  };
+  await ctx.__acc.refreshFinalPlansQuotes([rrDropPlan]);
+  a.equal(rrDropPlan._quoteInvalid,true,'现价漂移导致净 RR1 跌破 0.68 时必须淘汰');
+  a.equal(ctx.__acc.trackPlanInLedger(rrDropPlan,true),false);
+
+  /* P1-R1 反例 3：限价挂单在刷新时现价已先触及 TP1（踏空失效）必须淘汰 */
+  premMock=[{symbol:'LIMXUSDT',markPrice:'103.5',time:NOW-200}];
+  bookMock=[{symbol:'LIMXUSDT',bidPrice:'103.49',askPrice:'103.51',time:NOW-100}];
+  const limCrossed={
+    sym:'LIMXUSDT',base:'LIMX',name:'LIMX',isStock:false,macroBucket:'CRYPTO_BETA',
+    side:'long',execMode:'limit',tier:'A',tag:'顺势回踩确认',score:82,estExpR:0.20,
+    close:100,entry:99.5,sl:97,tp1:103,tp2:107,stopPct:2.5/99.5,costPct:0.10,riskScale:1.0,
+    priceSource:'markPrice',quoteSourceAt:NOW-25000,quoteReceivedAt:NOW-25000,quoteAt:NOW-25000,planCreatedAt:NOW-25000
+  };
+  await ctx.__acc.refreshFinalPlansQuotes([limCrossed]);
+  a.equal(limCrossed._quoteInvalid,true,'限价单现价已越 TP1 须判踏空失效');
+  a.equal(ctx.__acc.trackPlanInLedger(limCrossed,true),false);
+
+  /* P1-R2 反例：上游 premiumIndex 与 bookTicker 均缺少交易所 time 时严禁用客户端 nowMs 补造 quoteSourceAt */
+  premMock=[{symbol:'NOTIMEUSDT',markPrice:'100.1'}];
+  bookMock=[{symbol:'NOTIMEUSDT',bidPrice:'100.09',askPrice:'100.11'}];
+  const noTimePlan={
+    sym:'NOTIMEUSDT',base:'NOTIME',name:'NOTIME',isStock:false,macroBucket:'CRYPTO_BETA',
+    side:'long',execMode:'market',tier:'S',tag:'顺势回踩确认',score:88,estExpR:0.25,atr:2.0,
+    close:100,entry:100,sl:97,tp1:103,tp2:107,stopPct:0.03,tp1Pct:0.03,tp2Pct:0.07,costPct:0.10,riskScale:1.0,
+    priceSource:'markPrice',quoteSourceAt:NOW-25000,quoteReceivedAt:NOW-25000,quoteAt:NOW-25000,planCreatedAt:NOW-25000
+  };
+  await ctx.__acc.refreshFinalPlansQuotes([noTimePlan]);
+  a.equal(noTimePlan.quoteSourceAt,null,'上游缺交易所 time 时 quoteSourceAt 必须保持 null (unknown)');
+  a.equal(noTimePlan.quoteAt,null,'上游缺交易所 time 时 quoteAt 必须保持 null');
+  a.equal(noTimePlan.quoteReceivedAt,NOW,'quoteReceivedAt 仅作为本地接收代理保留');
+  a.equal(noTimePlan._quoteInvalid,true);
+  a.equal(ctx.__acc.trackPlanInLedger(noTimePlan,true),false,'缺交易所源时间的计划严禁绕过时钟门禁入账');
+
+  /* L1 反例：反事实队列保存失败后，主账本保存成功绝不能清空反事实错误提示 */
+  throwCfSet=true;
+  ctx.DECIDE.counterfactualLedger=[{id:'cf_1',sym:'BTCUSDT',status:'open'}];
+  ctx.__acc.saveCounterfactualLedger();
+  a.match(ctx.DECIDE.cfStorageErr,/反事实纸面队列存储写入失败/);
+  ctx.__acc.saveLedger();
+  a.equal(ctx.DECIDE.storageErr,'','主账本保存成功仅清空主账本错误');
+  a.match(ctx.DECIDE.cfStorageErr,/反事实纸面队列存储写入失败/,'主账本保存成功严禁冲掉独立的 cfStorageErr');
+  ctx.__acc.decideRender();
+  a.match(hostEl.innerHTML,/反事实纸面队列存储写入失败/,'UI 必须持续渲染独立的反事实落盘失败告警');
+});
+
+test('验收闭环 O2 / O3 / O4 / O5 / E1：5m 12分钟过期拒升S、非法树与篡改SHA拒同步、缺v与tbq=true防伪、详情走www域名并显错',async()=>{
+  const H=MetaLabelCore.HOUR_MS,M5=OrderFlowCore.FIVE_M_MS,N=90,NOW=N*H;
+  const mkRaw1h=(i,patch={})=>{
+    const t=i*H,endT=(i+1)*H-1;
+    const c=120+i*0.18+Math.sin(i*0.33)*2.2;
+    const o=c-0.3,h=c+1.1,l=o-0.9,q=350000;
+    return [
+      t,String(o),String(h),String(l),String(c),
+      'v' in patch?patch.v:String(q/c),
+      endT,String(q),420,'0',
+      'tbq' in patch?patch.tbq:String(q*0.55)
+    ];
+  };
+  const cleanRaw=Array.from({length:N},(_,i)=>mkRaw1h(i));
+  const cleanBars=MetaLabelCore.parseClosedBarsStrict(cleanRaw,H,NOW);
+
+  /* O2：真实 5m 订单流在时钟推进 12 分钟（> 2×5m+15s）后，extractFeatures 必须拒用陈旧 5m 流并降级未验证 */
+  const staleFlow5m={usable:true,intervalMs:M5,asOf:NOW-12*60000,tail3DeltaPct:18.0,trap:false,highConviction:true,passiveAbsorption:true,deltaInflection:true};
+  const evO2=MetaLabelCore.evaluateCandidate(cleanBars,'long',{intervalMs:H,flow5m:staleFlow5m,microVerified:true,asOf:NOW,expectedClosedEnd:NOW-1});
+  a.equal(evO2.usable,true);
+  a.equal(evO2.verified,false,'12分钟前陈旧 5m 流不得被元标签继续视为 verified');
+  a.equal(evO2.partialFeatures,true);
+  a.equal(evO2.features.values.m5_flow_score,null,'过期 5m 流必须置 m5_flow_score=null 走原生 NaN 分支');
+  a.equal(evO2.allowUpgradeS,false,'过期 5m 流严禁允许升 S');
+
+  /* O3：非法树 f=999 或缺右支 R 必须被 isValidModel / setActiveModel / evaluateCandidate 拒绝，篡改 SHA 必须被 syncExternalModel 拒绝 */
+  const badTreeModel={
+    ...MetaLabelCore.DEFAULT_MODEL,
+    lightgbm:{nTrees:1,maxDepth:2,numLeaves:2,learningRate:0.1,trees:[{f:999,t:0.5,d:true,m:'None',ev:0.0,L:{l:4.0,ev:4.0}}]}
+  };
+  a.equal(MetaLabelCore.isValidModel(badTreeModel),false,'越界特征索引 f=999 且缺右支 R 必须判非法模型');
+  a.equal(MetaLabelCore.setActiveModel(badTreeModel),false,'setActiveModel 必须拒绝非法树结构');
+  const evBadModel=MetaLabelCore.evaluateCandidate(cleanBars,'long',{intervalMs:H,model:badTreeModel});
+  a.equal(evBadModel.usable,false);
+  a.equal(evBadModel.qualityReason,'invalid_model');
+
+  const diskModel=JSON.parse(fs.readFileSync(path.join(__dirname,'meta-label-model.json'),'utf8'));
+  a.equal(await MetaLabelCore.verifyModelSha256(diskModel),true,'真实 meta-label-model.json 必须通过严格 SHA-256 指纹校验');
+  const tamperedModel={...diskModel,logisticRegression:{...diskModel.logisticRegression,intercept:diskModel.logisticRegression.intercept+0.5}};
+  a.equal(await MetaLabelCore.verifyModelSha256(tamperedModel),false,'参数被篡改后 SHA-256 校验必须失败');
+  const prevFetch=globalThis.fetch;
+  try{
+    globalThis.fetch=async()=>({ok:true,json:async()=>tamperedModel});
+    a.equal(await MetaLabelCore.syncExternalModel('meta-label-model.json'),false,'热同步遇到 SHA 不匹配模型必须拒绝激活');
+    globalThis.fetch=async()=>({ok:true,json:async()=>badTreeModel});
+    a.equal(await MetaLabelCore.syncExternalModel('meta-label-model.json'),false,'热同步遇到非法树模型必须拒绝激活');
+  }finally{
+    globalThis.fetch=prevFetch;
+  }
+
+  /* O4：1h 响应 v=null 时严禁走 q/price 近似回退，必须直接拒判 missing_base_volume */
+  const rawMissingV=cleanRaw.map((r,i)=>i===N-1?mkRaw1h(i,{v:null}):r);
+  const barsMissingV=MetaLabelCore.parseClosedBarsStrict(rawMissingV,H,NOW);
+  a.equal(barsMissingV[N-1].v,null,'缺失基础成交量 v 必须保留 null 而非补 0');
+  const evO4=MetaLabelCore.evaluateCandidate(barsMissingV,'long',{intervalMs:H,asOf:NOW,expectedClosedEnd:NOW-1});
+  a.equal(evO4.usable,false);
+  a.equal(evO4.qualityReason,'missing_base_volume','缺基础成交量 v 时必须与训练合同一致返回 missing_base_volume');
+
+  /* O5：1h 末 4 根 tbq=true 严禁被强转成 1 伪造 delta=-9998 / CVD=-99.98% */
+  const rawBoolTbq=cleanRaw.map((r,i)=>i>=N-4?mkRaw1h(i,{tbq:true}):r);
+  const barsBoolTbq=MetaLabelCore.parseClosedBarsStrict(rawBoolTbq,H,NOW);
+  a.equal(barsBoolTbq[N-1].tbq,null,'布尔值 tbq=true 必须拒收并保留 null');
+  a.equal(barsBoolTbq[N-1].delta,null,'布尔值 tbq=true 严禁伪造负 delta');
+  const evO5=MetaLabelCore.evaluateCandidate(barsBoolTbq,'long',{intervalMs:H,asOf:NOW,expectedClosedEnd:NOW-1});
+  a.equal(evO5.verified,false,'tbq=true 缺失流不得判 verified');
+  a.equal(evO5.features.values.ltf_cvd4_dir,null);
+  a.equal(evO5.allowUpgradeS,false);
+
+  /* E1：词法 const API='https://www.binance.com' 必须被正确解析（不再隐式回退 fapi.binance.com），且网络失败显式报 fetchErr 而非伪报 insufficient_bars */
+  const seenUrls=[];
+  const mlVmCtx=vm.createContext({
+    console,Date,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,encodeURIComponent,
+    SmcCore,OrderFlowCore,API:'https://www.binance.com',
+    jget:async(url)=>{seenUrls.push(url);throw new Error('HTTP 502 upstream');}
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'meta-label.js'),'utf8'),mlVmCtx);
+  const failBundle=await mlVmCtx.MetaLabelCore.fetchSymbolMetaBundle('SOLUSDT');
+  a.ok(seenUrls.every(u=>u.startsWith('https://www.binance.com/fapi/v1/klines')),'详情面板必须走统一 www.binance.com 域名而非 CORS 受阻的 fapi');
+  a.match(failBundle.fetchErr,/HTTP 502/);
+  const failHtml=mlVmCtx.MetaLabelCore.buildDetailHtml('SOLUSDT',failBundle,'long');
+  a.match(failHtml,/1h K 线网络请求失败/,'网络错误必须明示拉取失败而非伪报 K 线不足');
+  a.ok(!failHtml.includes('insufficient_bars'),'拉取失败不得误导为 insufficient_bars');
+});
+
+test('验收闭环 E3 / G2 / E2：fetchX 共享总预算不翻倍、Deribit 08:00 UTC 同日到期截断、data 分支 hydrate 零污染 main 索引',async()=>{
+  /* E3：fetchX 主源 data 分支与同源回退共享单一总 deadline（10s），绝不翻倍至 20s，且双源均失败时同时披露两源错误 */
+  const html=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
+  const sIdx=html.indexOf('let apiCooldownUntil=0;');
+  const fEnd=html.indexOf('\nconst jget=',sIdx);
+  a.ok(sIdx>0&&fEnd>sIdx,'定位 index.html 中 resolveSnapshotUrl 与 fetchX');
+  let fakeNow=1000000;
+  const timers=[];
+  const fetchedUrls=[];
+  let fetchHandler=null;
+  const fxCtx=vm.createContext({
+    AbortController,Error,Promise,Math,Number,String,Array,Object,Set,Map,URL,
+    Date:{now:()=>fakeNow,parse:Date.parse},
+    setTimeout:(fn,ms)=>{const id=timers.length+1;timers.push({id,ms,at:fakeNow+Math.max(0,ms|0),fn,cleared:false});return id},
+    clearTimeout:(id)=>{const t=timers.find(x=>x.id===id);if(t)t.cleared=true},
+    location:{protocol:'https:',hostname:'alchemyoo.github.io',pathname:'/oi-radar/',href:'https://alchemyoo.github.io/oi-radar/'},
+    fetch:(url,opts)=>{fetchedUrls.push(url);return fetchHandler(url,opts)}
+  });
+  vm.runInContext(html.slice(sIdx,fEnd),fxCtx);
+
+  /* E3-1：主源挂满 10s -> 触发 TimeoutError 立即结束，不发 fallback，不拖成 20s */
+  fetchHandler=(url,opts)=>new Promise((_,rej)=>{
+    if(opts?.signal?.aborted)return rej(Object.assign(new Error('Aborted'),{name:'AbortError'}));
+    opts?.signal?.addEventListener('abort',()=>rej(Object.assign(new Error('Aborted'),{name:'AbortError'})));
+  });
+  let err1=null;
+  const p1=fxCtx.fetchX('gex-snapshot.json','json',10000).catch(e=>{err1=e});
+  fakeNow=1000000+10000;
+  for(const t of timers.slice())if(!t.cleared&&t.at<=fakeNow){t.cleared=true;t.fn()}
+  await p1;
+  a.ok(err1&&err1.name==='TimeoutError','主源挂满 10s 必须抛出 TimeoutError');
+  a.equal(fetchedUrls.length,1,'主源超时耗尽总预算后绝不得再启动第二个 10s 回退请求');
+
+  /* E3-2：主源在第 6s 返回 HTTP 404 -> 回退请求只能拿到剩余 4s 预算，绝非再给完整 10s */
+  timers.length=0;fetchedUrls.length=0;fakeNow=2000000;
+  fetchHandler=(url,opts)=>{
+    if(url.startsWith('https://raw.githubusercontent.com/')){
+      return new Promise(res=>{fakeNow+=6000;res({ok:false,status:404,headers:{get:()=>null}})});
+    }
+    return new Promise((_,rej)=>{
+      opts?.signal?.addEventListener('abort',()=>rej(Object.assign(new Error('Aborted'),{name:'AbortError'})));
+    });
+  };
+  let err2=null;
+  const p2=fxCtx.fetchX('gex-snapshot.json','json',10000).catch(e=>{err2=e});
+  await new Promise(r=>setImmediate(r));
+  const fbTimer=timers.find(t=>!t.cleared);
+  a.ok(fbTimer&&fbTimer.ms===4000,`主源耗时 6s 后，同源回退仅允许剩余 4000ms 预算（实际 ${fbTimer&&fbTimer.ms}）`);
+  fakeNow=2000000+10000;
+  for(const t of timers.slice())if(!t.cleared&&t.at<=fakeNow){t.cleared=true;t.fn()}
+  await p2;
+  a.ok(err2&&err2.name==='TimeoutError','总耗时 10s 时回退请求立即超时终止');
+
+  /* E3-3：主源 HTTP 502 + 回退 HTTP 404 -> 抛出的错误同时包含两源原因 */
+  timers.length=0;fetchedUrls.length=0;fakeNow=3000000;
+  fetchHandler=(url)=>Promise.resolve(url.startsWith('https://raw.githubusercontent.com/')?{ok:false,status:502,headers:{get:()=>null}}:{ok:false,status:404,headers:{get:()=>null}});
+  let err3=null;
+  await fxCtx.fetchX('gex-snapshot.json','json',10000).catch(e=>{err3=e});
+  a.ok(err3,'双源失败必须拒绝');
+  a.match(err3.message,/HTTP 502.*HTTP 404/,'双源失败必须同时披露 data 分支与同源回退两个错误');
+
+  /* G2：同日 Deribit 08:00 UTC 到期行在 07:59 UTC 仍有效、08:01 UTC 在前端 freshOf 与 Python merge-existing 双端同时淘汰 */
+  const tBefore=Date.UTC(2026,11,8,7,59,0);
+  const tAfter=Date.UTC(2026,11,8,8,1,0);
+  const deribitRow={sym:'BTCUSDT',src:'Deribit期权',updatedAt:tBefore-60000,spot:98000,netGex:120,cw:100000,pw:95000,hvl:97000,pcr:0.8,mainExp:'2026-12-08'};
+  const stockCtx=vm.createContext({
+    console,Date,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    API:'https://api.test',$:()=>null,document:{hidden:false},esc:String,clsP:()=>'',fPrice:String,fC:String,toast:()=>{},
+    fetch:async()=>({ok:true,json:async()=>({generatedAt:tBefore,coins:[]})}),
+    jget:async(url)=>url.startsWith('gex-snapshot.json')?{updatedAt:tBefore-60000,symbols:[deribitRow]}:[]
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'stock.js'),'utf8'),stockCtx);
+  await stockCtx.GexState.loadQuiet(true);
+  a.ok(stockCtx.GexState.freshOf('BTCUSDT',6*3600000,tBefore),'07:59 UTC 距 Deribit 08:00 UTC 到期前仍应放行');
+  a.equal(stockCtx.GexState.freshOf('BTCUSDT',6*3600000,tAfter),null,'08:01 UTC 超过 Deribit 08:00 UTC 交割时刻后必须立即拦截');
+
+  const {execFileSync}=require('node:child_process');
+  let py='python';
+  for(const cmd of ['python','python3']){try{execFileSync(cmd,['--version'],{stdio:'ignore'});py=cmd;break}catch(e){}}
+  const pyG2=`
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('gex', Path(sys.argv[1]) / 'gex-snapshot-collector.py')
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+row = json.loads(sys.argv[2])
+before_ms, after_ms = int(sys.argv[3]), int(sys.argv[4])
+r_before = mod.filter_merge_existing_rows([row], before_ms - 60000, before_ms)
+r_after = mod.filter_merge_existing_rows([row], before_ms - 60000, after_ms)
+assert 'BTCUSDT' in r_before, '07:59 UTC 应保留'
+assert 'BTCUSDT' not in r_after, '08:01 UTC 已过 Deribit 08:00 UTC 交割时刻必须剔除'
+print('G2_PY_OK')
+`;
+  a.equal(execFileSync(py,['-B','-c',pyG2,__dirname,JSON.stringify(deribitRow),String(tBefore),String(tAfter)],{encoding:'utf8'}).trim(),'G2_PY_OK');
+
+  /* E2：静态检查 + 本地隔离 bare Git 端到端验证：git show FETCH_HEAD:FILE 写工作树绝不污染 main 索引，且主分支后续 pull --ff-only 零阻断 */
+  for(const rel of ['.github/workflows/gex-snapshot.yml','tools/tokyo/cg-snapshot.sh','tools/tokyo/gex-snapshot.sh']){
+    const txt=fs.readFileSync(path.join(__dirname,rel),'utf8');
+    a.ok(!txt.includes('git checkout FETCH_HEAD --'),`${rel} 严禁使用会污染 main 索引的 git checkout FETCH_HEAD --`);
+    a.ok(txt.includes('git show'),`${rel} 必须使用只写工作树的 git show 导出 data 分支快照`);
+  }
+  for(const fn of fs.readdirSync(path.join(__dirname,'tools/tokyo')).filter(f=>f.endsWith('.sh'))){
+    const txt=fs.readFileSync(path.join(__dirname,'tools/tokyo',fn),'utf8');
+    a.ok(!/git pull[^\n]*\|\|\s*true/.test(txt),`tools/tokyo/${fn} 不得用 || true 静默吞掉 git pull 同步失败`);
+  }
+  const os=require('node:os');
+  const findGitBin=()=>{
+    const cands=['git','C:\\Program Files\\Git\\cmd\\git.exe','C:\\Program Files (x86)\\Git\\cmd\\git.exe'];
+    const localApp=process.env.LOCALAPPDATA||'';
+    if(localApp){
+      const ghdDir=path.join(localApp,'GitHubDesktop');
+      try{
+        for(const d of fs.readdirSync(ghdDir).filter(x=>x.startsWith('app-')).sort().reverse()){
+          cands.push(path.join(ghdDir,d,'resources','app','git','cmd','git.exe'));
+        }
+      }catch(e){}
+    }
+    for(const c of cands){
+      try{execFileSync(c,['--version'],{stdio:'ignore'});return c}catch(e){}
+    }
+    return null;
+  };
+  const gitBin=findGitBin();
+  a.ok(gitBin,'需要可用 git 可执行程序以端到端验证 data 分支 hydrate 隔离');
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'oi-e2-git-'));
+  try{
+    const git=(cwd,args)=>execFileSync(gitBin,args,{cwd,encoding:'utf8',env:{...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@t',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@t'}}).trim();
+    const bare=path.join(tmp,'origin.git'),w1=path.join(tmp,'worker'),w2=path.join(tmp,'upstream');
+    fs.mkdirSync(bare);git(bare,['init','--bare']);
+    git(tmp,['clone',bare,w1]);
+    git(w1,['checkout','-b','main']);
+    fs.writeFileSync(path.join(w1,'gex-snapshot.json'),'{"updatedAt":1000}\n');
+    git(w1,['add','gex-snapshot.json']);git(w1,['commit','-m','init main 1000']);git(w1,['push','-u','origin','main']);
+    /* 创建孤立 data 分支含 updatedAt:2000 */
+    const wt=path.join(tmp,'wt-data');
+    git(w1,['worktree','add','--detach',wt,'HEAD']);
+    git(wt,['checkout','--orphan','data']);git(wt,['rm','-rf','--ignore-unmatch','.']);
+    fs.writeFileSync(path.join(wt,'gex-snapshot.json'),'{"updatedAt":2000}\n');
+    git(wt,['add','gex-snapshot.json']);git(wt,['commit','-m','data 2000']);git(wt,['push','origin','HEAD:refs/heads/data']);
+    git(w1,['worktree','remove','--force',wt]);
+    /* E2 修复路径：只写工作树 git show FETCH_HEAD:gex-snapshot.json，随后显式 reset+checkout HEAD 还原 */
+    git(w1,['fetch','--depth=1','origin','data']);
+    const blob=git(w1,['show','FETCH_HEAD:gex-snapshot.json']);
+    a.match(blob,/2000/);
+    fs.writeFileSync(path.join(w1,'gex-snapshot.json'),blob+'\n');
+    a.equal(git(w1,['diff','--cached','--name-only']),'','git show hydrate 绝不能向 main 索引写入任何暂存变更');
+    git(w1,['reset','-q','HEAD','--','gex-snapshot.json']);
+    git(w1,['checkout','-q','HEAD','--','gex-snapshot.json']);
+    a.equal(git(w1,['status','--porcelain']),'','按 HEAD 还原后 main 索引与工作树必须 100% 干净');
+    /* 另一克隆推进 origin/main 同文件至 1500，验证 worker 执行 git pull --ff-only origin main 无冲突顺利更新 */
+    git(tmp,['clone','-b','main',bare,w2]);
+    fs.writeFileSync(path.join(w2,'gex-snapshot.json'),'{"updatedAt":1500}\n');
+    git(w2,['add','gex-snapshot.json']);git(w2,['commit','-m','main 1500']);git(w2,['push','origin','main']);
+    git(w1,['pull','--ff-only','--quiet','origin','main']);
+    a.match(fs.readFileSync(path.join(w1,'gex-snapshot.json'),'utf8'),/1500/,'main 后续 fast-forward 同步必须零阻断拉取最新代码');
+  }finally{
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
 });

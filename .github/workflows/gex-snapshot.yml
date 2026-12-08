@@ -25,7 +25,9 @@ jobs:
       - name: Hydrate previous GEX snapshot from data branch for merge-existing
         run: |
           if git fetch --depth=1 origin data >/dev/null 2>&1; then
-            git checkout FETCH_HEAD -- gex-snapshot.json 2>/dev/null || true
+            if git cat-file -e FETCH_HEAD:gex-snapshot.json 2>/dev/null; then
+              git show FETCH_HEAD:gex-snapshot.json > gex-snapshot.json
+            fi
           fi
 
       - name: Collect Deribit Crypto + Nasdaq/Yahoo US Options GEX snapshot

@@ -71,6 +71,7 @@
     counterfactualLedger:[],
     ledgerOpen:false,
     storageErr:'',
+    cfStorageErr:'',
     updatedAt:0,
     scanned:0,
     failed:0,
@@ -199,9 +200,10 @@
     try{
       localStorage.setItem(LEDGER_COUNTERFACTUAL_KEY,JSON.stringify(next));
       DECIDE.counterfactualLedger=next;
+      DECIDE.cfStorageErr='';
       return true;
     }catch(e){
-      DECIDE.storageErr='反事实纸面队列存储写入失败：'+(e&&e.message||e);
+      DECIDE.cfStorageErr='反事实纸面队列存储写入失败：'+(e&&e.message||e);
       return false;
     }
   }
@@ -1900,7 +1902,7 @@
   }
 
   function trackPlanInLedger(plan,isAutoShadow){
-    if(!plan||!(plan.entry>0&&plan.sl>0))return false;
+    if(!plan||plan._quoteInvalid||!(plan.entry>0&&plan.sl>0))return false;
     const now=Date.now();
     /* 市价单三时钟二次硬门禁：入账前再次校验 quoteSourceAt / quoteReceivedAt / quoteAt / planCreatedAt，
        严禁缺失上游时间戳、回退 kline_close 或超过 30 秒的陈旧报价伪造为当前时刻市价成交 */
@@ -1980,7 +1982,7 @@
     const now=Date.now();
     let added=0;
     for(const plan of blockedPlans){
-      if(!plan||!(plan.entry>0&&plan.sl>0))continue;
+      if(!plan||plan._quoteInvalid||!(plan.entry>0&&plan.sl>0))continue;
       if(plan.execMode==='market'){
         const hasClockFields=('planCreatedAt' in plan)||('quoteSourceAt' in plan)||('quoteReceivedAt' in plan)||plan.priceSource==='kline_close';
         const badSource=hasClockFields&&(
@@ -2179,7 +2181,8 @@
         const closedLtf=mlCore.parseClosedBarsStrict(rawLtf,ltfMs,nowMs);
         const expEnd=Math.floor(nowMs/ltfMs)*ltfMs-1;
         const f5=(p.microFlow&&p.microFlow._flow5m)?p.microFlow._flow5m:null;
-        const microOk=!!(p.microFlow&&p.microFlow.usable&&p.microFlow.verified);
+        const f5Fresh=!!(f5&&f5.usable===true&&(!fin(f5.asOf)||(nowMs-f5.asOf>=-5000&&nowMs-f5.asOf<=(f5.intervalMs||300000)*2+15000)));
+        const microOk=!!(p.microFlow&&p.microFlow.usable&&p.microFlow.verified&&f5Fresh);
         const mlRes=mlCore.evaluateCandidate(closedLtf,p.side,{
           intervalMs:ltfMs,
           entry:p.entry,
@@ -2248,7 +2251,9 @@
     return {plans:slots.filter(Boolean),vetoed};
   }
 
-  /* 阶段 4 末尾轻量刷新最终入围标的实时盘口与标记价时钟，彻底消除「全市场扫描耗时 >15s 导致刚出炉方案被误判报价过期静默丢弃」 */
+  /* 阶段 4 末尾严格刷新并重评最终入围标的实时盘口与风险几何：
+     1) P1-R2 铁律：严禁用客户端 nowMs 补造缺失的交易所源时间 quoteSourceAt/quoteAt；缺源时间一律标失效拒绝入账；
+     2) P1-R1 铁律：市价计划按最新实时价重算 entry、stopPct、tp1Pct、tp2Pct、成本与净 RR，若已越目标/击穿止损/超止损上限或净 RR 失效则直接淘汰；限价计划固定挂单价但重验有效/失效边界。 */
   async function refreshFinalPlansQuotes(plans){
     if(!Array.isArray(plans)||!plans.length)return;
     try{
@@ -2256,33 +2261,108 @@
         jget(API+'/fapi/v1/premiumIndex',8000).catch(()=>null),
         jget(API+'/fapi/v1/ticker/bookTicker',8000).catch(()=>null)
       ]);
+      if(!Array.isArray(premArr)&&!Array.isArray(bookArr))return;
       const nowMs=Date.now();
       const prMap=new Map();
       for(const p of (Array.isArray(premArr)?premArr:[])){
-        if(p&&p.symbol)prMap.set(p.symbol,{mark:+p.markPrice,time:(fin(+p.time)&&+p.time>0)?+p.time:null});
+        if(p&&p.symbol)prMap.set(p.symbol,{mark:+p.markPrice,time:(p.time!==null&&p.time!==undefined&&p.time!==''&&typeof p.time!=='boolean'&&fin(+p.time)&&+p.time>0)?+p.time:null});
       }
       const bkMap=new Map();
       for(const b of (Array.isArray(bookArr)?bookArr:[])){
         if(b&&b.symbol&&+b.bidPrice>0&&+b.askPrice>=+b.bidPrice){
-          bkMap.set(b.symbol,{bid:+b.bidPrice,ask:+b.askPrice,time:(fin(+b.time)&&+b.time>0)?+b.time:null});
+          bkMap.set(b.symbol,{bid:+b.bidPrice,ask:+b.askPrice,time:(b.time!==null&&b.time!==undefined&&b.time!==''&&typeof b.time!=='boolean'&&fin(+b.time)&&+b.time>0)?+b.time:null});
         }
       }
       for(const plan of plans){
         if(!plan||!plan.sym)continue;
         const pr=prMap.get(plan.sym);
         const bk=bkMap.get(plan.sym);
-        const freshSourceAt=(pr&&pr.time)||(bk&&bk.time)||null;
-        if(!freshSourceAt&&!pr&&!bk)continue;
-        const effSourceAt=freshSourceAt||nowMs;
-        plan.quoteSourceAt=effSourceAt;
-        plan.quoteReceivedAt=nowMs;
-        plan.quoteAt=effSourceAt;
-        plan.planCreatedAt=nowMs;
-        if(pr&&pr.mark>0){
-          plan.close=pr.mark;
-          plan.priceSource='markPrice';
-        }else if(bk){
-          plan.close=(bk.bid+bk.ask)/2;
+        if(!pr&&!bk)continue;
+        let freshPx=null,freshSourceAt=null,freshPriceSource=null;
+        if(pr&&fin(pr.mark)&&pr.mark>0&&fin(pr.time)&&pr.time>0){
+          freshPx=pr.mark;freshSourceAt=pr.time;freshPriceSource='markPrice';
+        }else if(bk&&fin(bk.bid)&&fin(bk.ask)&&bk.bid>0&&bk.ask>=bk.bid&&fin(bk.time)&&bk.time>0){
+          freshPx=(bk.bid+bk.ask)/2;freshSourceAt=bk.time;freshPriceSource='bookMid';
+        }else{
+          freshPx=(pr&&fin(pr.mark)&&pr.mark>0)?pr.mark:(bk?(bk.bid+bk.ask)/2:null);
+        }
+        /* 严禁补造源时间：上游缺交易所 time 或源时间过期/超前，保持 unknown (null) 并拒绝认证 */
+        if(!freshSourceAt||freshSourceAt>nowMs+5000||nowMs-freshSourceAt>MAX_PLAN_TRACK_AGE_MS||!(fin(freshPx)&&freshPx>0)){
+          plan.quoteSourceAt=null;
+          plan.quoteAt=null;
+          plan.quoteReceivedAt=nowMs;
+          if(fin(freshPx)&&freshPx>0)plan.close=freshPx;
+          plan._quoteInvalid=true;
+          plan._quoteInvalidReason=!freshSourceAt?'missing_exchange_source_time':'stale_or_invalid_refresh_quote';
+          continue;
+        }
+        const isLong=plan.side==='long';
+        if(plan.execMode==='market'){
+          /* 市价计划：已越过 TP1/TP2 或已击穿止损则彻底失效，绝不用新时钟重新认证旧入场价 */
+          const inValidRange=isLong?(plan.sl<freshPx&&freshPx<plan.tp1):(plan.tp1<freshPx&&freshPx<plan.sl);
+          if(!inValidRange){
+            plan.close=freshPx;
+            plan.quoteSourceAt=null;
+            plan.quoteAt=null;
+            plan.quoteReceivedAt=nowMs;
+            plan._quoteInvalid=true;
+            plan._quoteInvalidReason='market_price_crossed_target_or_sl';
+            continue;
+          }
+          const newStopPct=Math.abs(freshPx-plan.sl)/freshPx;
+          const newTp1Pct=Math.abs(plan.tp1-freshPx)/freshPx;
+          const newTp2Pct=Math.abs(plan.tp2-freshPx)/freshPx;
+          const newSpreadPct=bk?((bk.ask-bk.bid)/((bk.ask+bk.bid)/2)*100):(fin(plan.spreadPct)?plan.spreadPct:0.02);
+          const feeVal=fin(DECIDE.feePct)?DECIDE.feePct:0.08;
+          const newCostPct=feeVal+newSpreadPct;
+          const unitLoss=newStopPct+newCostPct/100;
+          const newNetRR1=unitLoss>0?(newTp1Pct-newCostPct/100)/unitLoss:0;
+          const newNetRR2=unitLoss>0?(newTp2Pct-newCostPct/100)/unitLoss:0;
+          const maxStopCap=DECIDE.style==='swing'?(plan.isStock?0.060:0.070):(plan.isStock?0.040:0.048);
+          const atrTooFar=fin(plan.atr)&&plan.atr>0&&Math.abs(freshPx-plan.entry)>plan.atr*0.55;
+          if(!(newStopPct>=0.008&&newStopPct<=maxStopCap&&newNetRR1>=0.68&&newSpreadPct<=0.22&&!atrTooFar)){
+            plan.close=freshPx;
+            plan.quoteSourceAt=null;
+            plan.quoteAt=null;
+            plan.quoteReceivedAt=nowMs;
+            plan._quoteInvalid=true;
+            plan._quoteInvalidReason='market_reval_failed_risk_gate';
+            continue;
+          }
+          plan.entry=freshPx;
+          plan.close=freshPx;
+          plan.stopPct=newStopPct;
+          plan.tp1Pct=newTp1Pct;
+          plan.tp2Pct=newTp2Pct;
+          plan.spreadPct=newSpreadPct;
+          plan.costPct=newCostPct;
+          plan.netRR1=newNetRR1;
+          plan.netRR2=newNetRR2;
+          plan.quoteSourceAt=freshSourceAt;
+          plan.quoteAt=freshSourceAt;
+          plan.quoteReceivedAt=nowMs;
+          plan.planCreatedAt=nowMs;
+          plan.priceSource=freshPriceSource;
+          plan._quoteInvalid=false;
+        }else{
+          /* 限价挂单：保持原挂单价，但重验现价尚未提前触发 TP1（踏空失效）或击穿 SL（结构失效） */
+          const limInvalid=isLong?(freshPx>=plan.tp1||freshPx<=plan.sl):(freshPx<=plan.tp1||freshPx>=plan.sl);
+          if(limInvalid){
+            plan.close=freshPx;
+            plan.quoteSourceAt=null;
+            plan.quoteAt=null;
+            plan.quoteReceivedAt=nowMs;
+            plan._quoteInvalid=true;
+            plan._quoteInvalidReason='limit_invalidated_by_live_price';
+            continue;
+          }
+          plan.close=freshPx;
+          plan.quoteSourceAt=freshSourceAt;
+          plan.quoteAt=freshSourceAt;
+          plan.quoteReceivedAt=nowMs;
+          plan.planCreatedAt=nowMs;
+          plan.priceSource=freshPriceSource;
+          plan._quoteInvalid=false;
         }
       }
     }catch(e){}
@@ -2344,6 +2424,10 @@
       }
       if(rawFound.length||blockedByState.length){
         await refreshFinalPlansQuotes([...rawFound,...blockedByState]);
+        const beforeRaw=rawFound.length;
+        rawFound=rawFound.filter(p=>!p._quoteInvalid);
+        rej+=beforeRaw-rawFound.length;
+        blockedByState=blockedByState.filter(p=>!p._quoteInvalid);
       }
       if(blockedByState.length)recordBlockedCounterfactuals(blockedByState);
       const div=diversifyAndSlotPlans(rawFound);
@@ -2608,6 +2692,9 @@
     }
     if(DECIDE.storageErr){
       html+=`<div class="banner on warn" style="margin-bottom:9px">⚠️ ${esc(DECIDE.storageErr)}</div>`;
+    }
+    if(DECIDE.cfStorageErr){
+      html+=`<div class="banner on warn" style="margin-bottom:9px">⚠️ ${esc(DECIDE.cfStorageErr)}</div>`;
     }
     if(!isFixedMode&&riskPctOfAcct>=5){
       html+=`<div class="banner on err" style="margin-bottom:9px;font-weight:600">🚨 高风险定损警告：当前单笔定损 ($${DECIDE.riskUsd}) 占账户本金 ($${DECIDE.accountUsd}) 高达 <b>${riskPctOfAcct.toFixed(1)}%</b>！连损 3~5 笔即触发大幅回撤，强烈建议立即调回 <b>1%～2%</b>（约 $${Math.round(DECIDE.accountUsd*0.01)}～$${Math.round(DECIDE.accountUsd*0.02)}）。</div>`;

@@ -293,15 +293,31 @@
       `</tr>`
     ).join('');
 
-    const renderAblationTbl=(numTag,blk)=>{
+    const renderAblationTbl=(numTag,blk,opts)=>{
       const list=(blk&&Array.isArray(blk.rows))?blk.rows:[];
       if(!list.length)return '';
+      const isMeta=!!(opts&&opts.isMeta);
+      const hardVetoOn=!!(typeof DECIDE!=='undefined'&&DECIDE&&DECIDE.metaLabelHardVeto===true);
+      const softModeNotice=(isMeta&&!hardVetoOn)
+        ?`<p style="font-size:11px;margin:0 0 6px;padding:6px 8px;border-radius:6px;border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.08);color:#f59e0b">⚠️ 口径说明：当前线上默认开启「参考 / 0.5R 半仓软提示模式」（不硬剔除低概率单）；下表 <code>P_lgb ≥ 0.42</code> 行仅为历史离线硬过滤实验对照，不能直接视为当前默认软提示模式的收益证明。</p>`
+        :'';
+      let p12Hint='';
+      if(isMeta&&!list.some(r=>r.key==='p12_only')){
+        const p2Row=((d.microOrderflowAblation||{}).rows||[]).find(r=>r.key==='no_micro_trap'||r.key==='mf_no_trap');
+        if(p2Row){
+          p12Hint=`<p class="mut" style="font-size:11px;margin:0 0 5px">边际对照（路线一/二 P12-only，不含 LGB 过滤）：保留 <b>${p2Row.n}</b> 笔 · 胜率 ${p2Row.winRate!=null?p2Row.winRate.toFixed(1)+'%':'—'} · 均 R ${p2Row.meanR!=null?(p2Row.meanR>=0?'+':'')+p2Row.meanR.toFixed(3)+'R':'—'} · 累计总净 R <b>${p2Row.totR!=null?(p2Row.totR>=0?'+':'')+p2Row.totR.toFixed(2)+'R':'—'}</b>（请与联立行分开对比，勿将路线一/二边际收益归因于元标签硬切）。</p>`;
+        }
+      }
       return `<b style="font-size:12px;display:block;margin:10px 0 5px">${numTag} ${esc(blk.title||'二级过滤消融实证')}</b>`+
         (blk.note?`<p class="mut" style="font-size:11px;margin:0 0 5px">${esc(blk.note)}</p>`:'')+
+        softModeNotice+p12Hint+
         `<div class="tblwrap"><table class="tbl"><thead><tr><th>二级过滤条件组合 (同主信号触发集)</th><th>保留 n (占比)</th><th>扣费胜率</th><th>单笔净均 R</th><th>累计总净 R</th><th>PF</th><th>t 统计量</th><th>被剔除子集均 R</th></tr></thead><tbody>`+
-        list.map(r=>
-          `<tr${r.isProdActive?' style="background:rgba(46,189,133,.08)"':''}>`+
-            `<td>${r.isProdActive?'<span class="bdg pick">★ 门控</span> ':''}<b>${esc(r.label)}</b></td>`+
+        list.map(r=>{
+          const showActive=r.isProdActive&&(!isMeta||hardVetoOn);
+          const showHistExp=isMeta&&!hardVetoOn&&(r.isProdActive||r.key==='prod_p12_lgb42');
+          const bdgHtml=showActive?'<span class="bdg pick">★ 门控</span> ':(showHistExp?'<span class="bdg">历史硬过滤实验</span> ':'');
+          return `<tr${showActive?' style="background:rgba(46,189,133,.08)"':''}>`+
+            `<td>${bdgHtml}<b>${esc(r.label)}</b></td>`+
             `<td>${r.n}${r.retainPct!=null?` <small class="mut">(${r.retainPct.toFixed(0)}%)</small>`:''}</td>`+
             `<td>${r.winRate!=null?r.winRate.toFixed(1)+'%':'—'}</td>`+
             `<td class="${cls(r.meanR)}"><b>${r.meanR!=null?(r.meanR>=0?'+':'')+r.meanR.toFixed(3)+'R':'—'}</b></td>`+
@@ -309,8 +325,8 @@
             `<td>${r.pf!=null?r.pf.toFixed(2):'—'}</td>`+
             `<td class="${fin(r.tStat)&&Math.abs(r.tStat)>=1.96?(r.tStat>0?'up':'down'):'mut'}">${r.tStat!=null?(r.tStat>=0?'+':'')+r.tStat.toFixed(2):'—'}</td>`+
             `<td class="${cls(r.rejectedMeanR)}">${r.rejectedN>0&&r.rejectedMeanR!=null?(r.rejectedMeanR>=0?'+':'')+r.rejectedMeanR.toFixed(3)+'R ('+r.rejectedN+'笔)':'—'}</td>`+
-          `</tr>`
-        ).join('')+
+          `</tr>`;
+        }).join('')+
         `</tbody></table></div>`;
     };
     const renderMetaExtras=(blk)=>{
@@ -337,7 +353,7 @@
     };
     const abSection=renderAblationTbl('④',d.avwapVpAblation)+
       renderAblationTbl('⑤',d.microOrderflowAblation)+
-      renderAblationTbl('⑥',d.metaLabelAblation)+
+      renderAblationTbl('⑥',d.metaLabelAblation,{isMeta:true})+
       renderMetaExtras(d.metaLabelAblation);
 
     const stamp=d.generatedAt?new Date(d.generatedAt).toISOString().slice(0,16).replace('T',' ')+' UTC':'';

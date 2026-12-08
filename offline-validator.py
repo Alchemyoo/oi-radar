@@ -688,7 +688,13 @@ def summarize_bundle_provenance(bundles):
             'd': [[k, round(px_d[k], 8), round(oi_d[k], 4)] for k in d_keys],
             'h': [
                 [
-                    int(r[0]), round(float(r[4]), 8), round(float(oi_h.get(int(r[0]) + HOUR_MS, 0.0)), 6),
+                    int(r[0]),
+                    round(float(r[1]), 8),
+                    round(float(r[2]), 8),
+                    round(float(r[3]), 8),
+                    round(float(r[4]), 8),
+                    round(float(r[5]), 6),
+                    round(float(oi_h.get(int(r[0]) + HOUR_MS, 0.0)), 6),
                     round(float(r[6]), 4) if len(r) > 6 and r[6] is not None else None,
                     int(r[7]) if len(r) > 7 and r[7] is not None else None,
                     round(float(r[8]), 4) if len(r) > 8 and r[8] is not None else None,
@@ -1339,6 +1345,41 @@ def eval_serialized_lr(model_lr, x_vec):
     return prob, logit, float(model_lr['intercept']), contribs
 
 
+def fit_safe_median_imputer(X_tr):
+    """M1：防整列 NaN 缩维（12→11 维）的定长中位数插补器；缺失整列回填 0.0 且始终保持列数严格不变。"""
+    from sklearn.impute import SimpleImputer
+    X_arr = np.asarray(X_tr, dtype=float)
+    n_cols = X_arr.shape[1]
+    try:
+        imp = SimpleImputer(strategy='median', keep_empty_features=True)
+    except TypeError:
+        imp = SimpleImputer(strategy='median')
+    X_imp = imp.fit_transform(X_arr)
+    stats = np.asarray(imp.statistics_, dtype=float)
+    if stats.shape[0] != n_cols or X_imp.shape[1] != n_cols:
+        full_stats = np.zeros(n_cols, dtype=float)
+        for j in range(n_cols):
+            col = X_arr[:, j]
+            fin_col = col[np.isfinite(col)]
+            full_stats[j] = float(np.median(fin_col)) if fin_col.size else 0.0
+        imp.statistics_ = full_stats
+        X_imp = np.where(np.isfinite(X_arr), X_arr, full_stats[None, :])
+    else:
+        nan_mask = ~np.isfinite(stats)
+        if np.any(nan_mask):
+            stats = np.where(nan_mask, 0.0, stats)
+            imp.statistics_ = stats
+            X_imp = np.where(np.isfinite(X_imp), X_imp, 0.0)
+    return imp, X_imp
+
+
+def transform_safe_median_imputer(imp, X_te):
+    """与 fit_safe_median_imputer 配对的定长变换器，确保测试集维度与统计量严格对齐。"""
+    X_arr = np.asarray(X_te, dtype=float)
+    stats = np.asarray(imp.statistics_, dtype=float)
+    return np.where(np.isfinite(X_arr), X_arr, stats[None, :])
+
+
 def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct=0.10):
     """路线三：三重障碍元标签（Triple-Barrier Meta-Labeling）严格零前视 Purged OOF + 历史完结滚动前推实证，
     同步训练并导出浅树单调约束 LightGBM 与 L2 逻辑回归对照模型产物。
@@ -1488,9 +1529,8 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
 
     def fit_pair(tr_idx):
         sw = compute_uniqueness_weights(t_open[tr_idx], t_close[tr_idx], r[tr_idx])
-        imp = SimpleImputer(strategy='median')
+        imp, X_tr_imp = fit_safe_median_imputer(X[tr_idx])
         sc = StandardScaler()
-        X_tr_imp = imp.fit_transform(X[tr_idx])
         X_tr_sc = sc.fit_transform(X_tr_imp)
         lr = LogisticRegression(C=0.15, max_iter=500, random_state=42)
         lr.fit(X_tr_sc, y[tr_idx], sample_weight=sw)
@@ -1518,7 +1558,7 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
         tr = np.where((t_close <= t_s) | (t_open >= t_max_c + embargo_ms))[0]
         purged_per_fold.append(int(n - len(te) - len(tr)))
         (imp, sc, lr), clf = fit_pair(tr)
-        oof_lr[te] = lr.predict_proba(sc.transform(imp.transform(X[te])))[:, 1]
+        oof_lr[te] = lr.predict_proba(sc.transform(transform_safe_median_imputer(imp, X[te])))[:, 1]
         oof_lgb[te] = clf.predict_proba(X[te])[:, 1]
 
     # 2. Strictly Past-Only Expanding Walk-Forward (严格满足 max(train.t_close) <= min(test.t_open))
@@ -1535,7 +1575,7 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
             continue
         assert int(np.max(t_close[tr])) <= t_cut
         (imp, sc, lr), clf = fit_pair(tr)
-        wf_lr[te] = lr.predict_proba(sc.transform(imp.transform(X[te])))[:, 1]
+        wf_lr[te] = lr.predict_proba(sc.transform(transform_safe_median_imputer(imp, X[te])))[:, 1]
         wf_lgb[te] = clf.predict_proba(X[te])[:, 1]
 
     wf_valid = np.isfinite(wf_lr) & np.isfinite(wf_lgb)
@@ -1578,8 +1618,9 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
         ('primary_base', '0. 主模型基线：顺势 EMA20 回踩（无元标签与二级过滤）', lambda e: True, False),
         ('lr_oof_50', '1. 对照基线：L2 逻辑回归元标签（Purged OOF P_lr ≥ 0.50 · 线性超平面）', lambda e: e['oof_lr'] >= 0.50, False),
         ('lgb_oof_50', '2. 单模型过滤：LightGBM 元标签（Purged OOF P_lgb ≥ 0.50 · 浅树单调约束）', lambda e: e['oof_lgb'] >= 0.50, False),
-        ('prod_p12_lgb42', '3. 路线一/二硬门禁 × LightGBM 尾部劣质单剔除（P_lgb ≥ 0.42 生产联立）', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.42, True),
-        ('prod_p12_lgb53', '4. └─ 其中：路线一/二通过 × LightGBM 高确信优选层（P_lgb ≥ 0.53）', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.53, False),
+        ('p12_only', '3. 路线一/二边际对照：仅 AVWAP+VP+5m 订单流通过（不叠元标签硬过滤）', lambda e: e['p2_ok'], False),
+        ('prod_p12_lgb42', '4. 离线硬过滤实验：路线一/二 × LightGBM (P_lgb ≥ 0.42 · 仅历史实验对照，非当前默认软提示模式)', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.42, False),
+        ('prod_p12_lgb53', '5. └─ 其中：路线一/二通过 × LightGBM 高确信优选层（P_lgb ≥ 0.53）', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.53, False),
     ]
     ab_rows = []
     for key_r, lbl_r, pred_r, active_r in row_defs:

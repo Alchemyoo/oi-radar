@@ -81,8 +81,8 @@ test('validation.json：大样本实证数据结构完整、扣费净均值与�
   a.ok(Number.isFinite(mlDiag.oofMetrics.lightgbm.brierScore)&&mlDiag.oofMetrics.lightgbm.brierScore>0&&mlDiag.oofMetrics.lightgbm.brierScore<1,'Purged OOF LightGBM Brier 须为有限正值');
   a.ok(Number.isFinite(mlDiag.oofMetrics.logisticRegression.brierScore)&&mlDiag.oofMetrics.logisticRegression.brierScore>0&&mlDiag.oofMetrics.logisticRegression.brierScore<1,'Purged OOF LR Brier 须为有限正值');
   const mlRows=v.metaLabelAblation.rows;
-  a.equal(mlRows.length,5);
-  const mlBase=mlRows[0],mlProd=mlRows.find(r=>r.isProdActive);
+  a.ok(mlRows.length>=5);
+  const mlBase=mlRows[0],mlProd=mlRows.find(r=>r.key==='prod_p12_lgb42');
   a.equal(mlBase.key,'primary_base');
   a.ok(mlBase.n>=200);
   a.ok(mlProd&&mlProd.key==='prod_p12_lgb42');
@@ -382,4 +382,55 @@ print(json.dumps({
       a.ok(Math.abs(jsLr.contribs[j]-pyCase.lr[3][j])<1e-12,`${tag}.lr.contrib[${j}]`);
     }
   }
+});
+
+test('验收闭环 M1 / M2 / M3：整列NaN插补保12维不缩维、1h O/H/L/v 变更必改 datasetSha256、软提示模式取消历史硬过滤★门控并补 P12-only 边际对照',()=>{
+  const {execFileSync}=require('node:child_process');
+  let py='python';
+  for(const cmd of ['python','python3']){
+    try{execFileSync(cmd,['--version'],{stdio:'ignore'});py=cmd;break}catch(e){}
+  }
+  const pyM12=`
+import importlib.util, sys, numpy as np
+from pathlib import Path
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+spec = importlib.util.spec_from_file_location('ov', Path(sys.argv[1]) / 'offline-validator.py')
+ov = importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
+
+# M1：第 12 列整列 NaN 时，fit_safe_median_imputer 必须保持 12 维，LR 导出 12 维系数零 IndexError
+rng = np.random.default_rng(42)
+X = rng.normal(size=(40, 12))
+X[:, 11] = np.nan
+y = np.array([0, 1] * 20)
+imp, X_imp = ov.fit_safe_median_imputer(X)
+assert X_imp.shape == (40, 12), f'expected (40, 12), got {X_imp.shape}'
+assert len(imp.statistics_) == 12 and np.all(np.isfinite(imp.statistics_))
+X_te_imp = ov.transform_safe_median_imputer(imp, X[:5])
+assert X_te_imp.shape == (5, 12) and np.all(np.isfinite(X_te_imp))
+sc = StandardScaler(); X_sc = sc.fit_transform(X_imp)
+lr = LogisticRegression(C=0.15, max_iter=500, random_state=42).fit(X_sc, y)
+assert lr.coef_.shape == (1, 12) and len(sc.mean_) == 12 and len(sc.scale_) == 12
+
+# M2：仅扰动 1h open / high / low / volume 时，datasetSha256 必须逐一变化
+mk_b = lambda o,h,l,v: [{'sym': 'BTCUSDT', 'px_d': {0: 100.0}, 'oi_d': {0: 1000.0}, 'bars_1h': [(0, o, h, l, 100.0, v, 1000.0, 20, 550.0)], 'oi_h': {3600000: 50.0}, 'bars_5m': {}}]
+base_sha = ov.summarize_bundle_provenance(mk_b(100.0, 101.0, 99.0, 10.0))['datasetSha256']
+assert ov.summarize_bundle_provenance(mk_b(100.5, 101.0, 99.0, 10.0))['datasetSha256'] != base_sha, '1h open 变更须改变指纹'
+assert ov.summarize_bundle_provenance(mk_b(100.0, 105.0, 99.0, 10.0))['datasetSha256'] != base_sha, '1h high 变更须改变指纹'
+assert ov.summarize_bundle_provenance(mk_b(100.0, 101.0, 95.0, 10.0))['datasetSha256'] != base_sha, '1h low 变更须改变指纹'
+assert ov.summarize_bundle_provenance(mk_b(100.0, 101.0, 99.0, 25.0))['datasetSha256'] != base_sha, '1h volume 变更须改变指纹'
+print('M1_M2_OK')
+`;
+  a.equal(execFileSync(py,['-B','-c',pyM12,__dirname],{encoding:'utf8'}).trim(),'M1_M2_OK');
+
+  /* M3：源码新增 p12_only 边际对照行；前端在默认软提示模式下不得对历史硬过滤行标 ★ 门控，且显示软提示声明与 P12-only 基线 */
+  const pySrc=fs.readFileSync(path.join(__dirname,'offline-validator.py'),'utf8');
+  a.match(pySrc,/'p12_only'/,'offline-validator.py 须包含 P12-only 边际对照行');
+  const v=JSON.parse(fs.readFileSync(path.join(__dirname,'validation.json'),'utf8'));
+  const htmlSoft=ValidationView.buildValidationHtml(v);
+  const sec6=htmlSoft.slice(htmlSoft.indexOf('⑥'));
+  a.ok(!sec6.includes('★ 门控'),'默认软提示模式下，路线三历史硬过滤行不得再标 ★ 门控');
+  a.match(sec6,/历史硬过滤实验/,'须明确标示为历史硬过滤实验');
+  a.match(sec6,/参考 \/ 0\.5R 半仓软提示模式/,'须明确披露当前默认软提示模式边界');
+  a.match(sec6,/P12-only/,'即使加载旧基线 JSON 也须展示 P12-only 边际对照');
 });

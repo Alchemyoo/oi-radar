@@ -438,7 +438,7 @@ input[type=number]{text-align:right}
 <script src="rolling-oi.js?v=20261007-rolling1"></script>
 <script src="rolling-scan.js?v=20261125-rs2"></script>
 <script src="whale.js?v=20261206-acc1"></script>
-<script src="stock.js?v=20261208-snap1"></script>
+<script src="stock.js?v=20261208-acc5"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
 <script src="live-liq.js?v=20261207-acc3"></script>
 <script src="cg.js?v=20261115-cg33"></script>
@@ -449,9 +449,9 @@ input[type=number]{text-align:right}
 <script src="ledger-replay.js?v=20261206-v3cred"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
 <script src="orderflow.js?v=20261208-of2"></script>
-<script src="meta-label.js?v=20261208-ml2"></script>
-<script src="decision.js?v=20261208-10x2"></script>
-<script src="validation-view.js?v=20261207-ml1"></script>
+<script src="meta-label.js?v=20261208-acc5"></script>
+<script src="decision.js?v=20261208-acc5"></script>
+<script src="validation-view.js?v=20261208-acc5"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -565,7 +565,11 @@ function resolveSnapshotUrl(url){
 }
 function abortActiveRequests(){for(const ctl of activeRequests)ctl.abort()}
 function fetchX(url,as,timeout,scope){
+  const totalMs=timeout||20000;
+  const deadlineAt=Date.now()+totalMs;
   const runOne=(targetUrl)=>{
+    const rem=deadlineAt-Date.now();
+    if(rem<=0)return Promise.reject(Object.assign(new Error('请求超时'),{name:'TimeoutError'}));
     let origin='local';
     try{origin=new URL(targetUrl,typeof location!=='undefined'?location.href:'https://alchemyoo.github.io/oi-radar/').origin}catch(e){}
     const cooldowns=fetchX.cooldowns||(fetchX.cooldowns=new Map()),binance=origin==='https://www.binance.com';
@@ -574,7 +578,7 @@ function fetchX(url,as,timeout,scope){
     const ctl=new AbortController();activeRequests.add(ctl);
     let timedOut=false;
     const deadline=new Promise((resolve,reject)=>ctl.signal.addEventListener('abort',()=>reject(Object.assign(new Error(timedOut?'请求超时':'Request aborted'),{name:timedOut?'TimeoutError':'AbortError'})),{once:true}));
-    const t=setTimeout(()=>{timedOut=true;ctl.abort()},timeout||20000),cancel=()=>ctl.abort();
+    const t=setTimeout(()=>{timedOut=true;ctl.abort()},rem),cancel=()=>ctl.abort();
     if(scope?.signal?.aborted)cancel();else if(scope?.signal)scope.signal.addEventListener('abort',cancel,{once:true});
     let request;
     try{request=ctl.signal.aborted?Promise.reject(Object.assign(new Error('Request aborted'),{name:'AbortError'})):fetch(targetUrl,{signal:ctl.signal,...(scope?.cache?{cache:scope.cache}:{})})}catch(e){request=Promise.reject(e)}
@@ -594,10 +598,18 @@ function fetchX(url,as,timeout,scope){
   };
   const dataUrl=(as==='json'&&typeof resolveSnapshotUrl==='function')?resolveSnapshotUrl(url):null;
   if(!dataUrl)return runOne(url);
-  /* 线上优先读取独立 data 分支实时快照（零 main 冲突）；若 data 分支未初始化或暂不可达则无缝回退同源基线文件 */
+  /* 线上优先读取独立 data 分支实时快照（零 main 冲突）；与同源回退共享同一个总 deadline，绝不使超时翻倍 */
   return runOne(dataUrl).catch(err=>{
-    if(err&&err.name==='AbortError')throw err;
-    return runOne(url);
+    if(err&&(err.name==='AbortError'||err.name==='TimeoutError'))throw err;
+    if(deadlineAt-Date.now()<=0)throw err;
+    return runOne(url).catch(fbErr=>{
+      if(fbErr&&(fbErr.name==='AbortError'||fbErr.name==='TimeoutError'))throw fbErr;
+      const combined=new Error(`data分支(${err?.message||err})与同源回退(${fbErr?.message||fbErr})均失败`);
+      combined.status=fbErr?.status||err?.status;
+      combined.primaryError=err;
+      combined.fallbackError=fbErr;
+      throw combined;
+    });
   });
 }
 const jget=(u,to,scope)=>fetchX(u,'json',to,scope);
@@ -673,6 +685,7 @@ function fetchDay(sym,day){                       /* → Promise<rows>，失败�
   return pr;
 }
 const API='https://www.binance.com';
+globalThis.API=API;
 async function loadSyms(force=false){
   const d=await reusePublic('symbols',15*60*1000,()=>jget(API+'/fapi/v1/exchangeInfo',30000),force);
   const trading=(d.symbols||[]).filter(s=>s.status==='TRADING'&&s.quoteAsset==='USDT');
