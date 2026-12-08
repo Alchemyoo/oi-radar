@@ -498,6 +498,18 @@
     saveResearchEvents();
     return rec;
   }
+  function getSelfReviewAnalysis(){
+    const sr=typeof LedgerSelfReview!=='undefined'?LedgerSelfReview:(root&&root.LedgerSelfReview?root.LedgerSelfReview:null);
+    if(!sr||typeof sr.analyze!=='function')return null;
+    return sr.analyze({
+      activeAndMain:DECIDE.ledger.slice(),
+      archived:loadArchivedLedger(),
+      counterfactual:DECIDE.counterfactualLedger.slice(),
+      researchEligibleEvents:DECIDE.researchEvents.slice(),
+      policySha256:currentPolicySha256(),
+      freezeEpoch:DECIDE.freezeEpoch
+    });
+  }
   function exportFullLedgerJson(){
     const sum=ledgerSummary();
     const payload={
@@ -508,6 +520,7 @@
       freezeEpoch:DECIDE.freezeEpoch,
       capacityPolicy:{active:'unbounded_lossless',mainTerminalMax:MAX_TERMINAL_LEDGER,archiveTerminalMax:MAX_ARCHIVED_LEDGER,counterfactualTerminalMax:MAX_COUNTERFACTUAL_TERMINAL,researchEventsMax:MAX_RESEARCH_EVENTS},
       summary:sum,
+      selfReview:getSelfReviewAnalysis(),
       cohorts:sum.cohorts||[],
       activeAndMain:DECIDE.ledger.slice(),
       archived:loadArchivedLedger(),
@@ -3454,6 +3467,10 @@
       }
       h+=`</tbody></table></div>`;
     }
+    const srCore=typeof LedgerSelfReview!=='undefined'?LedgerSelfReview:(root&&root.LedgerSelfReview?root.LedgerSelfReview:null);
+    if(srCore&&typeof srCore.buildPanelHtml==='function'){
+      h+=srCore.buildPanelHtml(getSelfReviewAnalysis());
+    }
     h+=`</div></details>`;
     return h;
   }
@@ -3706,6 +3723,15 @@
     if(audBtn)audBtn.onclick=()=>auditLedgerTrades(true);
     const expBtn=$('#dcExportLedger');
     if(expBtn)expBtn.onclick=()=>exportFullLedgerJson();
+    const srCopyBtn=$('#dcCopySelfReview');
+    if(srCopyBtn)srCopyBtn.onclick=()=>{
+      const srCore=typeof LedgerSelfReview!=='undefined'?LedgerSelfReview:(root&&root.LedgerSelfReview?root.LedgerSelfReview:null);
+      const ana=getSelfReviewAnalysis();
+      if(!srCore||!ana){toast('自我纠错模块暂不可用');return}
+      const md=srCore.buildMarkdownReport(ana);
+      if(navigator.clipboard?.writeText)navigator.clipboard.writeText(md).then(()=>toast('已复制影子账本自我纠错复盘包（可直接贴给 AI 开展下一轮精准迭代）')).catch(()=>toast(md.slice(0,180)+'…'));
+      else toast('已生成自我纠错复盘包');
+    };
     const clrBtn=$('#dcClearClosed');
     if(clrBtn)clrBtn.onclick=()=>{
       DECIDE.ledger=DECIDE.ledger.filter(t=>t.status==='open'||t.status==='pending');
@@ -3870,4 +3896,5 @@
   root.refinePlansWithMicroOrderFlow=refinePlansWithMicroOrderFlow;
   root.refinePlansWithMetaLabel=refinePlansWithMetaLabel;
   root.exportFullLedgerJson=exportFullLedgerJson;
+  root.getSelfReviewAnalysis=getSelfReviewAnalysis;
 })(typeof globalThis!=='undefined'?globalThis:window);

@@ -1868,3 +1868,74 @@ print(json.dumps({
   a.equal(pyRes.zeroVerdict,'未证实改善','CI 含 0 时必须诚实输出未证实改善');
   a.ok(Math.abs(pyRes.constB[0]-2/3)<1e-3,'past-only 常数基准仅使用 t_close<=t_open 的历史标签');
 });
+
+test('影子账本自我纠错引擎 (LedgerSelfReview)：防过拟合样本门禁、踏空/快扫止损/战法/反事实归因、UTC日块Bootstrap与CLI复盘',()=>{
+  const {execFileSync}=require('node:child_process');
+  const os=require('node:os');
+  const SelfReview=require('./ledger-self-review.js');
+  const DAY=86400000,H=3600000,T0=Date.UTC(2026,11,8,0,0,0);
+
+  /* 1) 早期实盘分布（1 笔已结 + 2 笔 10x 限价踏空 + 3 笔在途）：必须锁定观察期禁止调参，但精准捕捉 10x 限价踏空 */
+  const earlyPayload={
+    policySha256:'pol_cur_01',freezeEpoch:T0,
+    activeAndMain:[
+      {id:'t1',sym:'XLMUSDT',base:'XLM',side:'long',execMode:'market',leverage:10,sizingMode:'fixed_margin',marginUsd:500,unitRiskAtFill:92,riskUsd:92,entry:0.12278,sl:0.12062,tp1:0.12489,status:'be_win',realizedR:0.65,replayVersion:1,auditComplete:true,openedAt:T0,closedAt:T0+3*H,policySha256:'pol_cur_01',tag:'顺势回踩闭线确认'},
+      {id:'t2',sym:'PIEVERSEUSDT',base:'PIEVERSE',side:'long',execMode:'limit',leverage:10,sizingMode:'fixed_margin',marginUsd:500,entry:4.1277,sl:3.9773,tp1:4.3100,status:'cancelled',replayVersion:1,auditComplete:true,openedAt:T0+H,note:'未成交先达TP1，已自动撤单',policySha256:'pol_cur_01'},
+      {id:'t3',sym:'XMRUSDT',base:'XMR',side:'long',execMode:'limit',leverage:10,sizingMode:'fixed_margin',marginUsd:500,entry:318.0,sl:305.81,tp1:336.61,status:'cancelled',replayVersion:1,auditComplete:true,openedAt:T0+H,note:'未成交先达TP1，已自动撤单',policySha256:'pol_cur_01'},
+      {id:'t4',sym:'XAUUSDT',base:'XAU',side:'long',execMode:'limit',leverage:5,sizingMode:'fixed_margin',marginUsd:500,unitRiskAtFill:21,entry:3780.37,sl:3752.02,tp1:3814.83,status:'open',filledAt:T0+2*H,floatR:0.24,replayVersion:1,openedAt:T0+H,policySha256:'pol_cur_01'},
+      {id:'t5',sym:'TRUMPUSDT',base:'TRUMP',side:'long',execMode:'market',leverage:5,sizingMode:'fixed_margin',marginUsd:500,unitRiskAtFill:79,entry:0.761,sl:0.73768,tp1:0.783,status:'open',filledAt:T0+2*H,floatR:-0.44,replayVersion:1,openedAt:T0+2*H,policySha256:'pol_cur_01'}
+    ]
+  };
+  const rEarly=SelfReview.analyze(earlyPayload);
+  a.equal(rEarly.readiness.stage,'collecting','仅 1 笔已结必须处于观察积累期');
+  a.equal(rEarly.readiness.canMutateStrategy,false,'未满 30 笔严禁放行自动/盲目调参');
+  a.equal(rEarly.executionAudit.limitCancelledCnt,2);
+  a.ok(rEarly.findings.some(f=>f.id==='LIMIT_TP1_MISS_HIGH'&&f.evidence.includes('PIEVERSE(10x)')&&f.evidence.includes('XMR(10x)')),'须精准捕捉 10x 限价踏空标的');
+  const htmlEarly=SelfReview.buildPanelHtml(rEarly);
+  a.match(htmlEarly,/影子账本自我纠错体检/);
+  a.match(htmlEarly,/dcCopySelfReview/);
+
+  /* 2) 满 32 笔跨 4 个独立 UTC 日块：解锁 actionable 阶段，检测快扫噪声止损、弱势战法、反事实误杀与 CLI 报告 */
+  const matureList=[];
+  for(let i=0;i<32;i++){
+    const dayOff=Math.floor(i/8)*DAY;
+    const isWeakTag=i<8;
+    const isSl=isWeakTag?(i<6):(i%4===0);
+    matureList.push({
+      id:'m_'+i,sym:isWeakTag?'MEMEUSDT':'BTCUSDT',base:isWeakTag?'MEME':'BTC',
+      side:'long',execMode:'market',style:'swing',leverage:5,sizingMode:'fixed_margin',marginUsd:500,
+      unitRiskAtFill:80,riskUsd:80,entry:100,sl:97,tp1:103,
+      status:isSl?'sl_loss':(i%2===0?'be_win':'tp2_win'),
+      realizedR:isSl?-1.0:(i%2===0?0.6:1.4),
+      replayVersion:1,auditComplete:true,
+      openedAt:T0+dayOff+H,filledAt:T0+dayOff+H,
+      closedAt:T0+dayOff+H+(isSl?30*60000:8*H), /* 全部止损在 30min 内被快扫 */
+      policySha256:'pol_mature_02',
+      tag:isWeakTag?'高噪市价追多':'顺势回踩闭线确认'
+    });
+  }
+  const cfList=Array.from({length:6},(_,i)=>({
+    id:'cf_'+i,sym:'ETHUSDT',base:'ETH',side:'long',status:'tp2_win',realizedR:1.1,
+    unitRiskAtFill:80,riskUsd:80,replayVersion:1,auditComplete:true,openedAt:T0+i*H,closedAt:T0+(i+5)*H
+  }));
+  const maturePayload={policySha256:'pol_mature_02',freezeEpoch:T0,activeAndMain:matureList,counterfactual:cfList};
+  const rMature=SelfReview.analyze(maturePayload);
+  a.equal(rMature.readiness.stage,'actionable','满 32 笔且覆盖 4 个独立 UTC 日块应进入可执行迭代期');
+  a.equal(rMature.readiness.canMutateStrategy,true);
+  a.equal(rMature.readiness.uniqueUtcDaysCurrent,4);
+  a.ok(rMature.findings.some(f=>f.id==='FAST_NOISE_STOP'),'短时 30min 快扫止损占比 100% 必须触发 FAST_NOISE_STOP 预警');
+  a.ok(rMature.findings.some(f=>f.id==='WEAK_TAG_高噪市价追多'),'均值显著为负的弱势战法必须被精准点名');
+  a.ok(rMature.findings.some(f=>f.id==='STATE_GATE_OVERBLOCKING'),'反事实被拦样本高正期望必须触发误杀提醒');
+  a.ok(Number.isFinite(rMature.bootstrapCurrent.ciLow)&&Number.isFinite(rMature.bootstrapCurrent.ciHigh));
+
+  const tmpFile=path.join(os.tmpdir(),`oi-self-review-${Date.now()}.json`);
+  try{
+    fs.writeFileSync(tmpFile,JSON.stringify(maturePayload),'utf8');
+    const cliMd=execFileSync(process.execPath,[path.join(__dirname,'tools','review_ledger.js'),tmpFile],{encoding:'utf8'});
+    a.match(cliMd,/OI Radar 影子账本自我纠错复盘包/);
+    a.match(cliMd,/FAST_NOISE_STOP/);
+    a.match(cliMd,/WEAK_TAG_高噪市价追多/);
+  }finally{
+    try{fs.unlinkSync(tmpFile)}catch(e){}
+  }
+});
