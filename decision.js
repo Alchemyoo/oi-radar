@@ -837,7 +837,7 @@
       val,
       receivedAt:(val&&typeof val==='object'&&fin(val._receivedAt)&&val._receivedAt>0)?val._receivedAt:Date.now()
     }));
-    const [capRows,cgRes,whaleData,gexSnap,tickTimed,premTimed,bookTimed]=await Promise.all([
+    const [capRows,cgRes,whaleData,gexSnap,tickTimed,premTimed,bookTimed,exInfo]=await Promise.all([
       typeof capEnsureQuiet==='function'?capEnsureQuiet():Promise.resolve(null),
       (typeof CG!=='undefined'&&CG.rows&&CG.snapT>0&&Date.now()-CG.snapT<=7200000)?Promise.resolve({coins:CG.rows,generatedAt:CG.snapT}):jget('cg-snapshot.json',10000).catch(()=>null),
       typeof whaleEnsureQuiet==='function'?whaleEnsureQuiet():Promise.resolve(null),
@@ -846,11 +846,19 @@
       timed(typeof reusePublic==='function'?reusePublic('tickers',5000,()=>jget(API+'/fapi/v1/ticker/24hr',25000)):jget(API+'/fapi/v1/ticker/24hr',25000)),
       timed((typeof reusePublic==='function'?reusePublic('premiumIndex',5000,()=>jget(API+'/fapi/v1/premiumIndex',25000)):jget(API+'/fapi/v1/premiumIndex',25000)).catch(()=>[])),
       timed(jget(API+'/fapi/v1/ticker/bookTicker',25000).catch(()=>[])),
+      (typeof reusePublic==='function'?reusePublic('fapiExInfo',300000,()=>jget(API+'/fapi/v1/exchangeInfo',15000)):jget(API+'/fapi/v1/exchangeInfo',15000)).catch(()=>null),
       loadBenchmarks()
     ]);
     const tickArr=tickTimed.val,tickReceivedAt=tickTimed.receivedAt;
     const premArr=premTimed.val,premReceivedAt=premTimed.receivedAt;
     const bookArr=bookTimed.val,bookReceivedAt=bookTimed.receivedAt;
+    const nonTradingSyms=new Set();
+    if(exInfo&&Array.isArray(exInfo.symbols)){
+      for(const s of exInfo.symbols){
+        const st=s&&(s.status||s.contractStatus);
+        if(s&&s.symbol&&st&&st!=='TRADING')nonTradingSyms.add(s.symbol);
+      }
+    }
     const cgTime=Number(cgRes?.generatedAt),sourceNow=Date.now();
     const cgFresh=Number.isFinite(cgTime)&&cgTime>0&&cgTime<=sourceNow+60000&&sourceNow-cgTime<=7200000;
     if(cgFresh&&Array.isArray(cgRes.coins)&&typeof CG!=='undefined'){CG.rows=cgRes.coins;CG.snapT=cgTime;if(cgRes.levels&&Object.keys(cgRes.levels).length)CG.levels=cgRes.levels}
@@ -937,6 +945,8 @@
     const all=[];
     for(const [sym,tk] of tickMap.entries()){
       if(!(tk.px>0))continue;
+      /* 交易所停牌/待交割/下架合约（如 SNXXUSDT 处于 TRADING_HALT）无实时 bookTicker 挂单，须在初筛前直接剔除，防止误报「标的缺少盘口」 */
+      if(nonTradingSyms.has(sym))continue;
       const isSk=typeof isTradFiSymbol==='function'&&isTradFiSymbol(sym);
       if(DECIDE.scope==='crypto'&&isSk)continue;
       if(DECIDE.scope==='stock'&&!isSk)continue;
@@ -947,7 +957,11 @@
       if(!isCore&&(tk.vol||0)<minVol)continue;
 
       const bk=bookMap.get(sym)||null;
-      if(!bk){DECIDE.universeGaps++;continue}
+      if(!bk){
+        /* 兜底：若 bookTicker 接口整体健康（bookMap 非空），但个别美股休市或标的 24hr 成交时间戳已冻结超 10 分钟（交易所临时停盘而 exchangeInfo 缓存未刷新），静默跳过不计入盘口缺失故障 */
+        if(bookMap.size>0&&((isSk&&stockSess.code!=='regular')||(fin(tk.sourceAt)&&sourceNow-tk.sourceAt>600000)))continue;
+        DECIDE.universeGaps++;continue;
+      }
       const spreadPct=bk.spreadPct;
       /* 硬性流动性门禁：买卖一价点差 >0.22% 的高滑点品种直接初筛淘汰 */
       if(spreadPct>0.22)continue;
@@ -2567,7 +2581,7 @@
               `<span class="mut" style="font-size:12px">${esc(p.name!==p.base?p.name:'')}</span>`+
               `${mktTag}`+
               `<span class="dc-setup-tag">${esc(p.tag)}</span>`+
-              (p.microFlow&&p.microFlow.badge?`<span class="dc-setup-tag" style="${p.microFlow.highConviction?'border-color:rgba(46,189,133,.5);color:var(--up)':(p.microFlow.delayedFromMarket?'border-color:rgba(240,185,11,.55);color:var(--acc)':'')}" title="路线二：5m+1m 已收盘细粒度真实成交订单流评估">${esc(p.microFlow.badge)}</span>`:'')+
+              (p.microFlow&&p.microFlow.badge?`<span class="dc-setup-tag" style="${p.microFlow.highConviction?'border-color:rgba(46,189,133,.5);color:var(--up)':((p.microFlow.delayedFromMarket||p.microFlow.grade==='watch_5m_limit')?'border-color:rgba(240,185,11,.55);color:var(--acc)':'')}" title="路线二：5m+1m 已收盘细粒度真实成交订单流评估">${esc(p.microFlow.badge)}</span>`:'')+
               (p.metaLabel&&p.metaLabel.badge?`<span class="dc-setup-tag" style="${p.metaLabel.grade==='high_conviction'?'border-color:rgba(46,189,133,.55);color:var(--up)':(p.metaLabel.halfRiskRecommend?'border-color:rgba(240,185,11,.55);color:var(--acc)':'')}" title="路线三：浅树单调约束 LightGBM 元标签开仓概率 vs L2 逻辑回归线性基线对照">${esc(p.metaLabel.badge)}</span>`:'')+
               `${slotBadge}`+
             `</div>`+

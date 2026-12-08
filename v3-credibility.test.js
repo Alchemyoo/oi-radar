@@ -626,3 +626,104 @@ test('防山顶追多与右侧冲顶力竭反手回调空三步闭环：拦截 >
   a.equal(mlOut.plans[0].metaLabel.verified,false);
   a.match(mlOut.plans[0].metaLabel.badge,/反转战法仅参考/);
 });
+
+test('停牌合约（TRADING_HALT）免误报盘口缺失与 5m 订单流对未成交回踩限价单（limit）免自相矛盾误杀契约',async()=>{
+  const IV5=300000,IV1=60000,NOW=Date.UTC(2026,11,8,2,20,0);
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  /* Part A: gatherUniverse 过滤 exchangeInfo 中 status !== TRADING 的停牌合约（如 SNXXUSDT TRADING_HALT），同时对真实在交易却缺盘口的标的保留 universeGaps 报警 */
+  let includeActiveMissingBook=false;
+  const decSrc=fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__testFix={gatherUniverse,setBenchLoader:fn=>{loadBenchmarks=fn}};root.DECIDE=DECIDE;'
+  );
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    encodeURIComponent,OrderFlowCore,SmcCore,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:()=>null,setItem:()=>{}},
+    $:()=>null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String,
+    capEnsureQuiet:async()=>[],whaleEnsureQuiet:async()=>null,
+    GexState:{loadQuiet:async()=>null,freshOf:()=>null},
+    isTradFiSymbol:s=>s==='SNXXUSDT',
+    stockMarketSession:()=>({badge:'24/5夜盘',code:'regular'}),
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async(url)=>{
+      if(url.includes('/fapi/v1/exchangeInfo')){
+        return {symbols:[
+          {symbol:'BTCUSDT',status:'TRADING',contractType:'PERPETUAL'},
+          {symbol:'ETHUSDT',status:'TRADING',contractType:'PERPETUAL'},
+          {symbol:'SNXXUSDT',status:'TRADING_HALT',contractType:'TRADIFI_PERPETUAL'},
+          {symbol:'LOSTUSDT',status:'TRADING',contractType:'PERPETUAL'}
+        ]};
+      }
+      if(url.includes('/fapi/v1/ticker/24hr')){
+        const arr=[
+          {symbol:'BTCUSDT',lastPrice:'98000',priceChangePercent:'1.2',quoteVolume:'900000000',closeTime:String(NOW-1000)},
+          {symbol:'ETHUSDT',lastPrice:'3600',priceChangePercent:'0.8',quoteVolume:'500000000',closeTime:String(NOW-1000)},
+          {symbol:'SNXXUSDT',lastPrice:'42.5',priceChangePercent:'0.0',quoteVolume:'293100000',closeTime:String(NOW-3600000)}
+        ];
+        if(includeActiveMissingBook){
+          arr.push({symbol:'LOSTUSDT',lastPrice:'12.0',priceChangePercent:'2.1',quoteVolume:'85000000',closeTime:String(NOW-1000)});
+        }
+        return arr;
+      }
+      if(url.includes('/fapi/v1/ticker/bookTicker')){
+        return [
+          {symbol:'BTCUSDT',bidPrice:'97999',askPrice:'98001',time:NOW-500},
+          {symbol:'ETHUSDT',bidPrice:'3599.8',askPrice:'3600.2',time:NOW-500}
+        ];
+      }
+      if(url.includes('/fapi/v1/klines')){
+        const is5m=url.includes('interval=5m');
+        const iv=is5m?IV5:IV1,tot=is5m?40:65,startT=NOW-tot*iv;
+        return Array.from({length:tot},(_,i)=>{
+          const t=startT+i*iv,endT=t+iv-1;
+          /* 构造做空方案遇到 5m 短线反抽买盘 (tail3Delta > +22% 且站上微观 VWAP => 对空单构成 f5.trap = bleedTrap) */
+          if(is5m&&i>=37){
+            const q=450000,delta=115000,tbq=(q+delta)/2;
+            return [t,100.0,101.4,99.9,101.2,q/101.2,endT,q,150,0,tbq];
+          }
+          const q=is5m?200000:45000,delta=is5m?-12000:-2000,tbq=(q+delta)/2;
+          return [t,100.2,100.5,99.7,100.0,q/100.0,endT,q,90,0,tbq];
+        });
+      }
+      return [];
+    }
+  });
+  vm.runInContext(decSrc,ctx);
+  ctx.__testFix.setBenchLoader(async()=>{ctx.DECIDE.benchData={crypto:{usable:true},stock:{usable:true}}});
+
+  ctx.DECIDE.universeGaps=0;
+  const rowsClean=await ctx.__testFix.gatherUniverse();
+  a.equal(ctx.DECIDE.universeGaps,0,'交易所 TRADING_HALT 停牌标的缺少 bookTicker 不得误触发 universeGaps');
+  a.ok(!rowsClean.some(r=>r.sym==='SNXXUSDT'),'停牌标的必须从候选池彻底剔除');
+
+  includeActiveMissingBook=true;
+  ctx.DECIDE.universeGaps=0;
+  await ctx.__testFix.gatherUniverse();
+  a.equal(ctx.DECIDE.universeGaps,1,'真实 TRADING 活跃交易标的缺失盘口时仍须诚实累计 universeGaps');
+
+  /* Part B: 同一 5m 短线反抽订单流下，现价追空（market）必须硬否决，而上方等待反抽到位的限价空单（limit）必须保留并标 watch_5m_limit */
+  const baseShort={
+    isStock:false,side:'short',tier:'S',score:89,estExpR:0.25,wf:{n:5,wr:72,avgR:0.28},
+    close:101.2,sl:104.5,tp1:98.4,tp2:95.0,atr:1.4,
+    stopPct:0.025,tp1Pct:0.032,tp2Pct:0.065,costPct:0.08,netRR1:1.15,netRR2:2.4,
+    reasons:['主跌结构延续'],invalidNote:'突破失效'
+  };
+  const ofRes=await ctx.refinePlansWithMicroOrderFlow([
+    {...baseShort,sym:'MKTSHORTUSDT',base:'MKTSHORT',name:'MKTSHORT',execMode:'market',tag:'顺势破位追空',entry:101.2},
+    {...baseShort,sym:'LIMSHORTUSDT',base:'LIMSHORT',name:'LIMSHORT',execMode:'limit',tag:'主跌反抽压力高空',entry:102.6}
+  ]);
+  a.equal(ofRes.vetoed,1,'现价市价空单遇到 5m 强反抽假承接仍须硬性一票否决');
+  a.equal(ofRes.plans.length,1,'远端等待反抽承接的限价挂单严禁在反抽途中被自相矛盾误杀');
+  const kept=ofRes.plans[0];
+  a.equal(kept.sym,'LIMSHORTUSDT');
+  a.equal(kept.execMode,'limit');
+  a.equal(kept.microFlow.grade,'watch_5m_limit');
+  a.equal(kept.microFlow.badge,'⏳ 5m回撤·维持挂单');
+  a.equal(kept.score,86,'5m 短线逆向回撤进行中的挂单温和扣减 3 分而不误删');
+});

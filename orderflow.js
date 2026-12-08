@@ -322,8 +322,19 @@
         reason:'近端已成交订单流字段缺失、无成交或时效超限，微观层未验证（不作剔除或升档依据）'
       };
     }
-    /* 1. 5m 结构级假承接陷阱：硬性一票否决（离线实证该子集均 R = -0.071R） */
+    /* 1. 5m 结构级假承接陷阱：现价追单（market）硬性一票否决（离线实证现价入场子集均 R = -0.071R）；
+       但若原方案本身即为远端回踩/反抽限价挂单（context==='plan' && execMode==='limit'），价格向挂单价回归途中出现 5m 短线逆向流属于挂单触发前的正常回撤过程，严禁自相矛盾将未成交挂单误杀。 */
     if(f5&&f5.trap){
+      const isPlanLimit=opts.context==='plan'&&opts.execMode==='limit';
+      if(isPlanLimit){
+        return {
+          usable:true,verified:true,hardVeto:false,delayMarketToLimit:false,scoreDelta:-3,highConviction:false,
+          grade:'watch_5m_limit',
+          badge:'⏳ 5m回撤·维持挂单',
+          reason:`5m短线逆向波动进行中（${f5.trapReasons.join('；')}），维持原回踩限价挂单等待到位承接（忌提前追市价）`,
+          flow5m:f5,flow1m:f1
+        };
+      }
       return {
         usable:true,verified:true,hardVeto:true,delayMarketToLimit:false,scoreDelta:-15,highConviction:false,
         grade:'trap_5m',
