@@ -603,6 +603,8 @@ test('防山顶追多与右侧冲顶力竭反手回调空三步闭环：拦截 >
   });
   vm.runInContext(decSrc,ctx);
   ctx.DECIDE.style='swing';
+  /* 宽止损 (4%) 山顶力竭反手空原型测试在 risk_budget 模式下校验方向与结构触发逻辑（等额 500U×10x <=100U 另有独立精准止损专测） */
+  ctx.DECIDE.sizingMode='risk_budget';
 
   const wfOk={n:8,wr:68.0,tp1Rate:75,avgR:0.26,shrunkR:0.21,limPass:true,limAvgR:0.14,limFillRate:0.85,pass:true};
   const hSmc=SmcCore.analyze(closed4h,{sLen:8});
@@ -807,7 +809,7 @@ test('P0 风控闭环、15s入账报价自刷新、缺 tbq 防伪与 data 分支
   const slowPlan={
     sym:'BTCUSDT',base:'BTC',name:'BTC',isStock:false,macroBucket:'CRYPTO_BETA',
     side:'long',execMode:'market',tier:'S',tag:'顺势回踩确认',score:90,estExpR:0.25,
-    close:98000,entry:98000,sl:96000,tp1:100000,tp2:103000,stopPct:2000/98000,costPct:0.08,riskScale:1.0,
+    close:98000,entry:98000,sl:96700,tp1:99600,tp2:101500,stopPct:1300/98000,costPct:0.08,riskScale:1.0,
     priceSource:'markPrice',quoteSourceAt:NOW-25000,quoteReceivedAt:NOW-25000,quoteAt:NOW-25000,planCreatedAt:NOW-25000
   };
   a.equal(ctx.__p0.trackPlanInLedger(slowPlan,true),false,'未刷新前 >15s 过期报价正确被门禁拦截');
@@ -1312,4 +1314,106 @@ print('G2_PY_OK')
   }finally{
     fs.rmSync(tmp,{recursive:true,force:true});
   }
+});
+
+test('精准止损引擎（500U×10x 硬控单笔实亏 ≤100U）：硬限换算、狙击挂单保留真结构止损、高噪插针币自动淘汰、刷新漂移超限拒入账与作战室告警',async()=>{
+  const H=3600000,NOW=Date.UTC(2026,11,8,5,30,0);
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  const decSrc=fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__sl={fixedMarginRiskBudget,effectiveMaxStopPct,precisionStopProfile,detectDirectionalSetup,refreshFinalPlansQuotes,trackPlanInLedger,calcSizing};root.DECIDE=DECIDE;'
+  );
+  let premMock=[],bookMock=[];
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    encodeURIComponent,SmcCore,OrderFlowCore,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:()=>null,setItem:()=>{}},
+    $:()=>null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String,
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async(url)=>{
+      if(url.includes('/fapi/v1/premiumIndex'))return premMock;
+      if(url.includes('/fapi/v1/ticker/bookTicker'))return bookMock;
+      return [];
+    }
+  });
+  vm.runInContext(decSrc,ctx);
+
+  /* 1) 默认配置与数学换算：500U × 10x = $5000，止损上限 $100，扣 0.10% 成本后允许价差 <= 1.89%，含费实亏 <= $99.5 <= $100 */
+  a.equal(ctx.DECIDE.sizingMode,'fixed_margin');
+  a.equal(ctx.DECIDE.accountUsd,500);
+  a.equal(ctx.DECIDE.orderLev,10);
+  a.equal(ctx.DECIDE.maxLossUsd,100);
+  const maxSp=ctx.__sl.effectiveMaxStopPct(true,false,0.0010);
+  a.ok(Math.abs(maxSp-0.0189)<1e-9,`500U×10x 扣0.10%费后最大允许价差须为 1.89%，实际 ${maxSp}`);
+  a.ok(5000*(maxSp+0.0010)<=100.0,'按最大允许价差核算含费实亏必须严格 <= $100');
+
+  /* 2) 精准狙击挂单优化：结构止损距离 2.35% (>1.89%) 但标的 ATR≈1.1% 具备呼吸空间 -> 自动转限价狙击挂单保留真结构 SL 且实亏 <= $100 */
+  const wfOk={n:10,wr:70,tp1Rate:78,avgR:0.28,shrunkR:0.22,limPass:true,limAvgR:0.16,limFillRate:0.85,pass:true};
+  ctx.DECIDE.style='swing';
+  ctx.DECIDE.benchData={crypto:{usable:true,bull:true,bear:false,topExhaust:false,shockDump:false,shockPump:false,bDeltaPct:3.0}};
+  const closed4h=Array.from({length:60},(_,i)=>{
+    const c=100+i*0.5;
+    return {t:i*4*H,endT:(i+1)*4*H-1,o:c-0.3,h:c+0.6,l:c-0.5,c,v:12000,q:1200000,tbq:760000,delta:320000};
+  });
+  const closed1hSniper=Array.from({length:120},(_,i)=>{
+    const base=i<112?(100+i*0.20+(i%3===0?-0.5:0.3)):(122.4+(i%2===0?-0.4:0.2));
+    if(i===118){
+      /* 前一根回踩 EMA20 留下真实结构低点 120.2，距现价 122.8 约 2.29% (>1.89% 硬限) */
+      return {t:i*H,endT:(i+1)*H-1,o:122.1,h:122.4,l:120.2,c:121.8,v:8000,q:950000,tbq:480000,delta:10000};
+    }
+    if(i===119){
+      return {t:i*H,endT:(i+1)*H-1,o:121.9,h:123.0,l:121.7,c:122.8,v:9500,q:1150000,tbq:760000,delta:370000};
+    }
+    return {t:i*H,endT:(i+1)*H-1,o:base-(i%2===0?-0.35:0.30),h:base+0.55,l:base-0.55,c:base,v:6000,q:720000,tbq:430000,delta:140000};
+  });
+  const pxS=closed1hSniper.at(-1).c;
+  const metaS={sym:'SNIPERUSDT',base:'SNIPER',name:'SNIPER',isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:'SNIPERUSDT',px:pxS,quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,priceSource:'markPrice',chg24:4.2,excess24:2.5,vol24:600e6,spreadPct:0.02,fr:0.0001};
+  const sniperPlan=ctx.__sl.detectDirectionalSetup('long',metaS,closed1hSniper,closed4h,null,{t:120*H,c:pxS},SmcCore.analyze(closed4h,{sLen:8}),SmcCore.analyze(closed1hSniper,{sLen:10}),wfOk,0.0010);
+  a.ok(sniperPlan,'温和波动标的略宽于 1.89% 的结构止损应通过精准狙击挂单优化通过');
+  a.equal(sniperPlan.execMode,'limit','必须转为回踩狙击限价单，严禁现价盲追导致实亏超 $100');
+  a.ok(sniperPlan.entry<pxS,'多单狙击挂单入场价必须优于现价');
+  const szS=ctx.__sl.calcSizing(sniperPlan);
+  a.ok(szS.effectiveRiskUsd<=100.01,`狙击挂单 10x 含费实亏必须 <= $100，实际 $${szS.effectiveRiskUsd.toFixed(2)}`);
+  a.ok(sniperPlan.reasons.some(r=>r.includes('精准止损狙击挂单')),'须在理由中清晰披露精准狙击挂单优化');
+
+  /* 3) 高噪插针币自动淘汰：1h ATR 约 4.0% 的剧烈波动币（0.85×ATR=3.4% > 1.89%）必须被硬过滤 */
+  const closed1hNoisy=Array.from({length:120},(_,i)=>{
+    const base=100+i*0.18;
+    const o=base-1.5,h=base+2.5,l=base-2.5,c=i===119?base+1.8:base;
+    return {t:i*H,endT:(i+1)*H-1,o,h,l,c,v:6000,q:720000,tbq:460000,delta:200000};
+  });
+  const pxN=closed1hNoisy.at(-1).c;
+  const noisyPlan=ctx.__sl.detectDirectionalSetup('long',{...metaS,sym:'NOISYUSDT',base:'NOISY',px:pxN},closed1hNoisy,closed4h,null,{t:120*H,c:pxN},SmcCore.analyze(closed4h,{sLen:8}),SmcCore.analyze(closed1hNoisy,{sLen:10}),wfOk,0.0010);
+  a.equal(noisyPlan,null,'1h 单柱波动 4%+ 的高噪插针币在 <=$100 硬限下必须直接淘汰');
+
+  /* 4) 阶段 4 刷新漂移超 $100 硬限必须立即拒绝入账 */
+  premMock=[{symbol:'DRIFTUSDT',markPrice:'100.45',time:NOW-100}];
+  bookMock=[{symbol:'DRIFTUSDT',bidPrice:'100.44',askPrice:'100.46',time:NOW-100}];
+  const driftPlan={
+    sym:'DRIFTUSDT',base:'DRIFT',name:'DRIFT',isStock:false,macroBucket:'CRYPTO_BETA',
+    side:'long',execMode:'market',tier:'S',tag:'顺势回踩确认',score:88,estExpR:0.25,atr:1.2,
+    close:100,entry:100,sl:98.35,tp1:102.5,tp2:105,stopPct:0.0165,tp1Pct:0.025,tp2Pct:0.05,costPct:0.10,netRR1:1.37,netRR2:2.8,riskScale:1.0,
+    priceSource:'markPrice',quoteSourceAt:NOW-20000,quoteReceivedAt:NOW-20000,quoteAt:NOW-20000,planCreatedAt:NOW-20000
+  };
+  await ctx.__sl.refreshFinalPlansQuotes([driftPlan]);
+  a.equal(driftPlan._quoteInvalid,true,'现价漂移后导致 10x 含费实亏达 ~$109.5 > $100 时必须淘汰');
+  a.equal(ctx.__sl.trackPlanInLedger(driftPlan,true),false);
+
+  /* 5) smc.js 单币作战室：超 $100 显示红警；自动取点严格控制在 <= $100 内 */
+  const rkBody={innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]};
+  const sCtx=vm.createContext({
+    console,Date:MockDate,Map,Set,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,
+    localStorage:{getItem:()=>null,setItem:()=>{}},$:sel=>sel==='#riskBody'?rkBody:null,$$:()=>[],
+    fC:v=>String(Math.round(v)),fN:(v,d)=>Number(v).toFixed(d||2),toast:()=>{},
+    DECIDE:{sizingMode:'fixed_margin',accountUsd:500,maxLossUsd:100,riskUsd:100,feePct:0.08}
+  });
+  vm.runInContext(fs.readFileSync(__dirname+'/smc.js','utf8'),sCtx);
+  Object.assign(sCtx.SmcState.RISK,{sym:'SOLUSDT',side:'long',sizingMode:'fixed_margin',entry:'100',sl:'97.0',tp:'106',accountUsd:500,maxLossUsd:100,feePct:0.08,planCtx:null});
+  sCtx.SmcState.riskRender();
+  a.match(rkBody.innerHTML,/超出单笔止损上限.*\$154.*\$100/,'作战室止损 3%（10x实亏 $154 > $100）必须触发红色超限告警');
 });

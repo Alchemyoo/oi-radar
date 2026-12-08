@@ -930,7 +930,7 @@ test('J / 20261207-1741 生产验收十二项全量回归门禁 (P1-01/02 + P2-0
     const basePlan={
       sym:'TESTUSDT',base:'TEST',name:'TEST',isStock:false,side:'long',execMode:'market',tier:'A',
       tag:'顺势回踩确认',score:75,estExpR:0.24,wf:{n:4,wr:75,avgR:0.32},
-      close:100.4,entry:100.4,sl:97.8,tp1:102.6,tp2:106,atr:1.4,costPct:0.08,
+      close:100.4,entry:100.4,sl:98.8,tp1:102.6,tp2:106,atr:1.1,costPct:0.08,
       reasons:['主信号触发'],invalidNote:'原始铁律',...over
     };
     return h.c.refinePlansWithMicroOrderFlow([basePlan]);
