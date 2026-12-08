@@ -52,10 +52,10 @@ function mkPlan(extra={}){
 const flushMicro=async()=>{for(let i=0;i<10;i++)await Promise.resolve()};
 
 test('A/P1-2 & P1-5：跨页面风控仓位预算、半仓系数、杠杆上限与 oif_risk_cfg 存储完全一致',()=>{
-  /* 1. 0.5R 半仓计划传入单币作战室后，名义仓位与实担风险完全一致，绝不翻倍越权 */
+  /* 1. 以损定仓模式：0.5R 半仓计划传入单币作战室后，名义仓位与实担风险完全一致，绝不翻倍越权 */
   const h=makeDecisionHost();
   vm.runInContext(fs.readFileSync(path.join(ROOT,'smc.js'),'utf8'),h.c);
-  h.s.accountUsd=5000;h.s.riskUsd=100;
+  h.s.sizingMode='risk_budget';h.s.accountUsd=5000;h.s.riskUsd=100;
   const pHalf=mkPlan({riskScale:0.5,estExpR:0.2});
   const expectedHalf=h.t.calcSizing(pHalf);
   h.t.decideOpenInCockpit(pHalf,[pHalf]);
@@ -86,7 +86,7 @@ test('A/P1-2 & P1-5：跨页面风控仓位预算、半仓系数、杠杆上限�
 
 test('B/P1-6 & 完整性门禁：杠杆封顶后账户 R 与美元盈亏同尺度，缺失 realizedR 不得认证完成',()=>{
   const h=makeDecisionHost();
-  h.s.accountUsd=100;h.s.riskUsd=100; // 1 账户 R = $100
+  h.s.sizingMode='risk_budget';h.s.accountUsd=100;h.s.riskUsd=100; // 1 账户 R = $100
   h.t.trackPlanInLedger(mkPlan(),false);
   const tr=h.s.ledger[0];
   a.ok(Math.abs(tr.riskUsd-11.0)<1e-9);

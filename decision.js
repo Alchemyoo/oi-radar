@@ -43,8 +43,9 @@
     style:'swing',      /* swing (4h+1h) | intraday (1h+15m) */
     sideFilter:'all',   /* all | s_tier | market | long | short */
     showAll:false,
-    accountUsd:5000,
+    accountUsd:500,
     riskUsd:100,
+    sizingMode:'fixed_margin', /* fixed_margin (默认：每笔固定按 accountUsd × 10x 等额同杠杆开仓，直观对照收益与胜率) | risk_budget (以损定仓) */
     orderLev:10,        /* 全站统一按 10x 杠杆核算保证金、ROE 与逐仓防爆仓止损上限 (<=7.0%) */
     maxLevCrypto:10,
     maxLevStock:10,
@@ -80,9 +81,10 @@
   try{
     const rk=JSON.parse(localStorage.getItem('oif_risk_cfg')||'null');
     if(rk){
-      if(Number.isFinite(+rk.accountUsd)&&+rk.accountUsd>=100)DECIDE.accountUsd=+rk.accountUsd;
+      if(Number.isFinite(+rk.accountUsd)&&+rk.accountUsd>=10)DECIDE.accountUsd=+rk.accountUsd;
       if(Number.isFinite(+rk.riskUsd)&&+rk.riskUsd>0)DECIDE.riskUsd=+rk.riskUsd;
       if(Number.isFinite(+rk.feePct)&&+rk.feePct>=0)DECIDE.feePct=+rk.feePct;
+      if(rk.sizingMode==='fixed_margin'||rk.sizingMode==='risk_budget')DECIDE.sizingMode=rk.sizingMode;
     }
     const lg=JSON.parse(localStorage.getItem(LEDGER_KEY)||'[]');
     if(Array.isArray(lg))DECIDE.ledger=lg;
@@ -97,12 +99,13 @@
   function saveRiskCfg(){
     try{
       const prev=JSON.parse(localStorage.getItem('oif_risk_cfg')||'{}')||{};
-      const next={...prev,accountUsd:DECIDE.accountUsd,riskUsd:DECIDE.riskUsd,feePct:DECIDE.feePct};
+      const next={...prev,accountUsd:DECIDE.accountUsd,riskUsd:DECIDE.riskUsd,feePct:DECIDE.feePct,sizingMode:DECIDE.sizingMode};
       localStorage.setItem('oif_risk_cfg',JSON.stringify(next));
       if(typeof SmcState!=='undefined'&&SmcState.RISK){
         SmcState.RISK.accountUsd=DECIDE.accountUsd;
         SmcState.RISK.riskUsd=DECIDE.riskUsd;
         SmcState.RISK.feePct=DECIDE.feePct;
+        SmcState.RISK.sizingMode=DECIDE.sizingMode;
       }
     }catch(e){}
   }
@@ -1940,7 +1943,8 @@
       macroBucket:bucket,style:DECIDE.style,replayVersion:1,maxHoldMs,auditComplete:false,tag:plan.tag,strategyVersion:plan.strategyVersion||'legacy-v8',
       side:plan.side,execMode:plan.execMode,tier:plan.tier,auto:!!isAutoShadow,
       entry:plan.entry,sl:plan.sl,tp1:plan.tp1,tp2:plan.tp2,
-      costPct:plan.costPct,baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale||1,
+      costPct:plan.costPct,sizingMode:sz.sizingMode||DECIDE.sizingMode,marginUsd:sz.margin10x,leverage:sz.leverage||10,
+      baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale||1,
       effectiveAccountScale:sz.effectiveAccountScale,riskUsd:sz.effectiveRiskUsd,
       accountUsdAtOpen:sz.acct,capped:!!sz.capped,notional:sz.notional,
       signalAt:fin(plan.signalAt)?plan.signalAt:null,
@@ -2379,24 +2383,38 @@
     }
   }
 
-  /* 阶段 5：10x 杠杆防爆仓算仓器（与 SmcCore.calcPositionSizing 统一计算模型，含 10x 保证金、逐仓强平参考价、10x 封顶与 0.5R 半仓保护） */
+  /* 阶段 5：10x 杠杆算仓器（默认 fixed_margin 等额本金×10x，亦支持一键切换 risk_budget 以损定仓） */
   function calcSizing(plan){
     const lev=DECIDE.orderLev||10;
+    const sMode=DECIDE.sizingMode==='risk_budget'?'risk_budget':'fixed_margin';
     if(typeof SmcCore!=='undefined'&&typeof SmcCore.calcPositionSizing==='function'){
       const shared=SmcCore.calcPositionSizing({
-        accountUsd:DECIDE.accountUsd,baseRiskUsd:DECIDE.riskUsd,riskScale:plan.riskScale||1.0,side:plan.side,
+        sizingMode:sMode,marginUsd:DECIDE.accountUsd,accountUsd:DECIDE.accountUsd,baseRiskUsd:DECIDE.riskUsd,riskScale:plan.riskScale||1.0,side:plan.side,
         entry:plan.entry,sl:plan.sl,stopPct:plan.stopPct,leverage:lev,
         costPct:(plan.costPct!=null?plan.costPct:0.10),
         isStock:!!plan.isStock,maxLevCrypto:DECIDE.maxLevCrypto,maxLevStock:DECIDE.maxLevStock,applyCap:true
       });
       if(shared)return shared;
     }
+    const costFrac=(plan.costPct!=null?plan.costPct:0.10)/100;
+    const unitLoss=plan.stopPct+costFrac;
+    const liqDistPct=Math.max(0.01,(1/lev)-0.008);
+    const isLong=plan.side==='long';
+    const liqPrice=isLong?Math.max(0,plan.entry*(1-liqDistPct)):plan.entry*(1+liqDistPct);
+    const stopRoePct=plan.stopPct*lev*100;
+    const unitLossRoePct=unitLoss*lev*100;
+    if(sMode==='fixed_margin'){
+      const marginUsd=Math.max(10,parseFloat(DECIDE.accountUsd)||500);
+      const notional=marginUsd*lev;
+      const effectiveRiskUsd=notional*unitLoss;
+      const effectiveAccountScale=effectiveRiskUsd/marginUsd;
+      const qty=notional/plan.entry;
+      return {sizingMode:sMode,acct:marginUsd,marginUsd,baseRiskUsd:marginUsd,riskUsd:effectiveRiskUsd,scale:1.0,effectiveRiskUsd,effectiveAccountScale,notional,rawNotional:notional,capped:false,leverage:lev,maxLev:lev,realLev:lev,qty,margin10x:marginUsd,marginPctOfAcct:100,liqDistPct,liqPrice,stopRoePct,unitLossRoePct,margin5x:notional/5};
+    }
     const acct=Math.max(100,parseFloat(DECIDE.accountUsd)||5000);
     const baseRiskUsd=Math.max(1,parseFloat(DECIDE.riskUsd)||100);
     const scale=plan.riskScale||1.0;
     const riskUsd=Math.max(0.5,baseRiskUsd*scale);
-    const costFrac=(plan.costPct!=null?plan.costPct:0.10)/100;
-    const unitLoss=plan.stopPct+costFrac;
     const rawNotional=riskUsd/unitLoss;
     const maxLev=(plan.isStock?DECIDE.maxLevStock:DECIDE.maxLevCrypto)*scale;
     const capNotional=acct*maxLev;
@@ -2408,11 +2426,7 @@
     const realLev=notional/acct;
     const margin10x=notional/lev;
     const marginPctOfAcct=margin10x/acct*100;
-    const liqDistPct=Math.max(0.01,(1/lev)-0.008);
-    const isLong=plan.side==='long';
-    const liqPrice=isLong?Math.max(0,plan.entry*(1-liqDistPct)):plan.entry*(1+liqDistPct);
-    const stopRoePct=plan.stopPct*lev*100;
-    return {acct,baseRiskUsd,riskUsd,scale,effectiveRiskUsd,effectiveAccountScale,notional,rawNotional,capped,leverage:lev,maxLev,realLev,qty,margin10x,marginPctOfAcct,liqDistPct,liqPrice,stopRoePct,margin5x:notional/5};
+    return {sizingMode:sMode,acct,marginUsd:margin10x,baseRiskUsd,riskUsd,scale,effectiveRiskUsd,effectiveAccountScale,notional,rawNotional,capped,leverage:lev,maxLev,realLev,qty,margin10x,marginPctOfAcct,liqDistPct,liqPrice,stopRoePct,unitLossRoePct,margin5x:notional/5};
   }
 
   function decideOpenInCockpit(plan,allShown){
@@ -2429,16 +2443,19 @@
         R.tp=fmtScale(plan.tp1,plan.entry);
         R.tp2=fmtScale(plan.tp2,plan.entry);
         R.accountUsd=sz.acct;
+        R.sizingMode=sz.sizingMode||DECIDE.sizingMode;
         R.riskScale=sz.scale;
-        R.riskUsd=sz.baseRiskUsd;
+        R.riskUsd=sz.sizingMode==='fixed_margin'?DECIDE.riskUsd:sz.baseRiskUsd;
         R.planCtx={
-          sym:plan.sym,accountUsd:sz.acct,baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale,leverage:sz.leverage||10,
+          sym:plan.sym,sizingMode:sz.sizingMode||DECIDE.sizingMode,accountUsd:sz.acct,baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale,leverage:sz.leverage||10,
           costPct:(plan.costPct!=null?plan.costPct:0.10),stopPct:plan.stopPct,
           entryNum:plan.entry,slNum:plan.sl,tpNum:plan.tp1,
           isStock:!!plan.isStock,maxLevCrypto:DECIDE.maxLevCrypto,maxLevStock:DECIDE.maxLevStock
         };
         const expTxt=fin(plan.estExpR)?plan.estExpR.toFixed(2):'—';
-        R.note=`来自v8高胜率总台「${plan.tag}」(10x杠杆 · 期望+${expTxt}R · 仓位系数${sz.scale}R${sz.capped?' · '+sz.maxLev+'x杠杆封顶':''} · TP2=${fmtScale(plan.tp2,plan.entry)})`;
+        R.note=sz.sizingMode==='fixed_margin'
+          ?`来自v8决策总台「${plan.tag}」(等额 $${Math.round(sz.margin10x)}×10x=$${Math.round(sz.notional)} · 期望+${expTxt}R · TP2=${fmtScale(plan.tp2,plan.entry)})`
+          :`来自v8高胜率总台「${plan.tag}」(10x杠杆 · 期望+${expTxt}R · 仓位系数${sz.scale}R${sz.capped?' · '+sz.maxLev+'x杠杆封顶':''} · TP2=${fmtScale(plan.tp2,plan.entry)})`;
       }
     }
     if(typeof S!=='undefined'&&S.tac)S.tac.tf=ltfIv;
@@ -2447,17 +2464,21 @@
   }
 
   function decideCopyPlan(plan){
-    const sz=calcSizing(plan),ref=plan.entry,lev=sz.leverage||10;
+    const sz=calcSizing(plan),ref=plan.entry,lev=sz.leverage||10,isFixed=sz.sizingMode==='fixed_margin';
     const tp1PctLabel=Math.round(TP1_WEIGHT*100),remPctLabel=Math.round(REM_WEIGHT*100);
     const dir=plan.side==='long'?'【做多 LONG】':'【做空 SHORT】';
     const mode=plan.execMode==='market'?'⚡现价执行':'⏳限价挂单(勿追单)';
     const liqStr=fmtScale(sz.liqPrice,ref);
-    const txt=`[${plan.tier}级·${lev}x杠杆] ${dir}${plan.sym} (${plan.name}) · ${mode} · 评分${plan.score} · 期望+${plan.estExpR.toFixed(2)}R/笔\n`+
+    const costFrac=(plan.costPct!=null?plan.costPct:0.10)/100;
+    const tp1Usd=Math.max(0,sz.notional*TP1_WEIGHT*(plan.tp1Pct-costFrac));
+    const tp2Usd=Math.max(0,sz.notional*(TP1_WEIGHT*(plan.tp1Pct-costFrac)+REM_WEIGHT*(plan.tp2Pct-costFrac)));
+    const slUsd=Math.round(sz.effectiveRiskUsd);
+    const txt=`[${plan.tier}级·${isFixed?`等额$${Math.round(sz.margin10x)}×${lev}x`:`${lev}x杠杆`}] ${dir}${plan.sym} (${plan.name}) · ${mode} · 评分${plan.score} · 期望+${plan.estExpR.toFixed(2)}R/笔\n`+
       `📍 入场：${fmtScale(plan.entry,ref)}（现价 ${fmtScale(plan.close,ref)} · 点差 ${plan.spreadPct.toFixed(3)}%）\n`+
-      `🛑 硬止损：${fmtScale(plan.sl,ref)}（-${(plan.stopPct*100).toFixed(2)}% / ${lev}x回撤-${(plan.stopPct*lev*100).toFixed(0)}% · ${plan.slReason}）\n`+
-      `🎯 止盈TP1：${fmtScale(plan.tp1,ref)}（+${(plan.tp1Pct*100).toFixed(2)}% / ${lev}x收益+${(plan.tp1Pct*lev*100).toFixed(0)}% · 净${plan.netRR1.toFixed(2)}R · 平${tp1PctLabel}%推保本）\n`+
-      `🚀 止盈TP2：${fmtScale(plan.tp2,ref)}（+${(plan.tp2Pct*100).toFixed(2)}% / ${lev}x收益+${(plan.tp2Pct*lev*100).toFixed(0)}% · 净${plan.netRR2.toFixed(2)}R · 余${remPctLabel}%尾仓）\n`+
-      `💰 ${lev}x仓位（本金$${Math.round(sz.acct)} / 实担风险$${Math.round(sz.effectiveRiskUsd)}）：${lev}x保证金 $${Math.round(sz.margin10x)} (占本金${sz.marginPctOfAcct.toFixed(1)}%) → ${lev}x名义仓位 $${Math.round(sz.notional)}（约 ${sz.qty.toPrecision(4)} ${plan.base} · 账户总敞口 ${sz.realLev.toFixed(2)}x · ${lev}x逐仓预估强平 ${liqStr}）\n`+
+      `🛑 硬止损：${fmtScale(plan.sl,ref)}（-${(plan.stopPct*100).toFixed(2)}% / ${lev}x回撤-${(plan.stopPct*lev*100).toFixed(0)}% · 实亏-$${slUsd} · ${plan.slReason}）\n`+
+      `🎯 止盈TP1：${fmtScale(plan.tp1,ref)}（+${(plan.tp1Pct*100).toFixed(2)}% / ${lev}x收益+${(plan.tp1Pct*lev*100).toFixed(0)}% · 平${tp1PctLabel}%落袋+$${Math.round(tp1Usd)} · 净${plan.netRR1.toFixed(2)}R）\n`+
+      `🚀 止盈TP2：${fmtScale(plan.tp2,ref)}（+${(plan.tp2Pct*100).toFixed(2)}% / ${lev}x收益+${(plan.tp2Pct*lev*100).toFixed(0)}% · 全胜+$${Math.round(tp2Usd)} · 净${plan.netRR2.toFixed(2)}R）\n`+
+      `💰 ${lev}x仓位：每笔本金 $${Math.round(sz.margin10x)} × ${lev}x → 名义仓位 $${Math.round(sz.notional)}（约 ${sz.qty.toPrecision(4)} ${plan.base} · ${lev}x逐仓预估强平 ${liqStr}）\n`+
       `⚠️ 铁律：${plan.invalidNote}`;
     if(navigator.clipboard?.writeText)navigator.clipboard.writeText(txt).then(()=>toast(`已复制 ${lev}x 杠杆完整下单与风控指令`)).catch(()=>toast(txt));
     else toast(txt);
@@ -2532,7 +2553,13 @@
         const [stTxt,stCls]=stMap[t.status]||[esc(t.status),'mut'];
         const rRaw=(t.status==='open')?t.floatR:t.realizedR;
         const rVal=(fin(rRaw))?(rRaw*ledgerRiskScale(t)):null;
-        const rStr=rVal!=null?`${rVal>=0?'+':''}${Number(rVal).toFixed(2)}R (${rRaw>=0?'+$':'-$'}${Math.abs(Math.round(rRaw*(t.riskUsd||100)))})`:'—';
+        const usdVal=(fin(rRaw))?(rRaw*(fin(t.riskUsd)&&t.riskUsd>0?t.riskUsd:100)):null;
+        const isFixedRec=t.sizingMode==='fixed_margin'&&fin(t.marginUsd)&&t.marginUsd>0;
+        const rStr=usdVal!=null
+          ?(isFixedRec
+            ?`${usdVal>=0?'+$':'-$'}${Math.abs(Math.round(usdVal))} (${(usdVal/t.marginUsd*100)>=0?'+':''}${(usdVal/t.marginUsd*100).toFixed(1)}%)`
+            :`${rVal>=0?'+':''}${Number(rVal).toFixed(2)}R (${usdVal>=0?'+$':'-$'}${Math.abs(Math.round(usdVal))})`)
+          :'—';
         const rCls=rVal>0?'up':(rVal<0?'down':'mut');
         const canQuarantine=(t.status==='open'||t.status==='pending')&&(t.auditError||t.replayVersion!==1);
         h+=`<tr>`+
@@ -2571,6 +2598,8 @@
     const cntShort=DECIDE.plans.filter(p=>p.side==='short').length;
     const cntMkt=DECIDE.plans.filter(p=>p.execMode==='market').length;
     const upStr=DECIDE.updatedAt?new Date(DECIDE.updatedAt).toTimeString().slice(0,8):'待扫描';
+    const isFixedMode=DECIDE.sizingMode!=='risk_budget';
+    const fixedNotional=Math.max(10,parseFloat(DECIDE.accountUsd)||500)*(DECIDE.orderLev||10);
     const riskPctOfAcct=(DECIDE.riskUsd/Math.max(100,DECIDE.accountUsd))*100;
 
     let html='';
@@ -2580,9 +2609,9 @@
     if(DECIDE.storageErr){
       html+=`<div class="banner on warn" style="margin-bottom:9px">⚠️ ${esc(DECIDE.storageErr)}</div>`;
     }
-    if(riskPctOfAcct>=5){
+    if(!isFixedMode&&riskPctOfAcct>=5){
       html+=`<div class="banner on err" style="margin-bottom:9px;font-weight:600">🚨 高风险定损警告：当前单笔定损 ($${DECIDE.riskUsd}) 占账户本金 ($${DECIDE.accountUsd}) 高达 <b>${riskPctOfAcct.toFixed(1)}%</b>！连损 3~5 笔即触发大幅回撤，强烈建议立即调回 <b>1%～2%</b>（约 $${Math.round(DECIDE.accountUsd*0.01)}～$${Math.round(DECIDE.accountUsd*0.02)}）。</div>`;
-    }else if(riskPctOfAcct>2.5){
+    }else if(!isFixedMode&&riskPctOfAcct>2.5){
       html+=`<div class="banner on warn" style="margin-bottom:9px">⚠️ 仓位风险提示：你当前单笔定损 ($${DECIDE.riskUsd}) 占账户本金 ($${DECIDE.accountUsd}) 高达 <b>${riskPctOfAcct.toFixed(1)}%</b>！长期稳定复利强烈建议将单笔定损调至本金的 <b>1%～2%</b>（约 $${Math.round(DECIDE.accountUsd*0.01)}～$${Math.round(DECIDE.accountUsd*0.02)}）。</div>`;
     }
 
@@ -2621,13 +2650,19 @@
           `<button type="button" data-dc-sd="long" class="${DECIDE.sideFilter==='long'?'on':''}">🟢 做多 (${cntLong})</button>`+
           `<button type="button" data-dc-sd="short" class="${DECIDE.sideFilter==='short'?'on':''}">🔴 做空 (${cntShort})</button>`+
         `</div>`+
-        `<div class="row" style="gap:5px">`+
-          `<span class="mut">账户本金</span>`+
-          `<input id="dcAcctUsd" type="number" min="100" step="500" value="${DECIDE.accountUsd}" style="width:76px;padding:5px 7px;font-size:13px" title="用于限制最大杠杆，防止窄止损算仓过大导致爆仓">`+
-          `<span class="mut">U · 单笔定损</span>`+
-          `<input id="dcRiskUsd" type="number" min="5" step="10" value="${DECIDE.riskUsd}" style="width:66px;padding:5px 7px;font-size:13px${riskPctOfAcct>=5?';border-color:rgba(246,70,93,.8);color:var(--dn)':(riskPctOfAcct>2.5?';border-color:rgba(240,185,11,.75);color:var(--acc)':'')}" title="建议设为账户本金的 1%~2%">`+
-          `<span class="dc-setup-tag" style="margin:0;${riskPctOfAcct>=5?'border-color:rgba(246,70,93,.7);color:var(--dn);font-weight:700':(riskPctOfAcct>2.5?'border-color:rgba(240,185,11,.6);color:var(--acc)':'border-color:rgba(46,189,133,.4);color:var(--up)')}" title="单笔满额止损占账户总本金比例（建议 1%~2%）">${riskPctOfAcct.toFixed(1)}%本金</span>`+
-          `<span class="dc-setup-tag" style="margin:0;border-color:rgba(240,185,11,.55);color:var(--acc);font-weight:700" title="全部开单建议统一基于交易所 10x 杠杆核算保证金与 ROE，并硬控最大止损 <=7.0% 位于 10x 逐仓强平线（约9.2%）内侧">⚡ 10x杠杆基准</span>`+
+        `<div class="row" style="gap:5px;flex-wrap:wrap">`+
+          `<div class="seg" style="margin-right:2px">`+
+            `<button type="button" data-dc-sm="fixed_margin" class="${isFixedMode?'on':''}" title="每笔建议统一用同等本金 × 10x 杠杆开仓，直观对照每单真实盈亏与胜率">⚡ 等额×10x</button>`+
+            `<button type="button" data-dc-sm="risk_budget" class="${!isFixedMode?'on':''}" title="按单笔固定止损金额反推名义仓位">以损定仓</button>`+
+          `</div>`+
+          `<span class="mut">${isFixedMode?'每笔本金':'账户本金'}</span>`+
+          `<input id="dcAcctUsd" type="number" min="${isFixedMode?10:100}" step="${isFixedMode?100:500}" value="${DECIDE.accountUsd}" style="width:74px;padding:5px 7px;font-size:13px" title="${isFixedMode?'每笔订单固定投入的保证金金额，统一乘以 10x 杠杆核算开仓与收益':'用于限制最大杠杆，防止窄止损算仓过大导致爆仓'}">`+
+          (isFixedMode
+            ?`<span class="dc-setup-tag" style="margin:0;border-color:rgba(240,185,11,.6);color:var(--acc);font-weight:700" title="每张开单建议均按 $${DECIDE.accountUsd} 本金 × 10x 杠杆 = 固定 $${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)} 名义仓位核算真实盈亏与胜率">U × 10x = 固定开仓 $${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)}</span>`
+            :`<span class="mut">U · 单笔定损</span>`+
+             `<input id="dcRiskUsd" type="number" min="5" step="10" value="${DECIDE.riskUsd}" style="width:66px;padding:5px 7px;font-size:13px${riskPctOfAcct>=5?';border-color:rgba(246,70,93,.8);color:var(--dn)':(riskPctOfAcct>2.5?';border-color:rgba(240,185,11,.75);color:var(--acc)':'')}" title="建议设为账户本金的 1%~2%">`+
+             `<span class="dc-setup-tag" style="margin:0;${riskPctOfAcct>=5?'border-color:rgba(246,70,93,.7);color:var(--dn);font-weight:700':(riskPctOfAcct>2.5?'border-color:rgba(240,185,11,.6);color:var(--acc)':'border-color:rgba(46,189,133,.4);color:var(--up)')}" title="单笔满额止损占账户总本金比例（建议 1%~2%）">${riskPctOfAcct.toFixed(1)}%本金</span>`+
+             `<span class="dc-setup-tag" style="margin:0;border-color:rgba(240,185,11,.55);color:var(--acc);font-weight:700" title="全部开单建议统一基于交易所 10x 杠杆核算保证金与 ROE，并硬控最大止损 <=7.0% 位于 10x 逐仓强平线（约9.2%）内侧">⚡ 10x杠杆基准</span>`)+
           `<span class="mut">· ${upStr}${DECIDE.rejected?` (拦截低质/高滑点 ${DECIDE.rejected} 个${DECIDE.vetoedChop?`，回测否决 ${DECIDE.vetoedChop} 个`:''}${DECIDE.microVetoed?`，5m假承接拦截 ${DECIDE.microVetoed} 个`:''}${DECIDE.metaVetoed?`，LGB元标签拦截 ${DECIDE.metaVetoed} 个`:''})`:''}${DECIDE.microDelayed?` · 1m逆流转挂单 ${DECIDE.microDelayed} 个`:''}${DECIDE.stateBlocked?` · 高波/趋势门控 ${DECIDE.stateBlocked} 个`:''}</span>`+
         `</div>`+
       `</div>`+
@@ -2651,13 +2686,21 @@
       shown.forEach((p,idx)=>{
         const isLong=p.side==='long',ref=p.entry;
         const sz=calcSizing(p);
+        const costFracCard=(p.costPct!=null?p.costPct:0.10)/100;
+        const slUsdCard=Math.round(sz.effectiveRiskUsd);
+        const tp1UsdCard=Math.round(Math.max(0,sz.notional*TP1_WEIGHT*(p.tp1Pct-costFracCard)));
+        const tp2UsdCard=Math.round(Math.max(0,sz.notional*(TP1_WEIGHT*(p.tp1Pct-costFracCard)+REM_WEIGHT*(p.tp2Pct-costFracCard))));
         const distFromNow=(p.entry/p.close-1)*100;
         const badgeCls=isLong?(p.execMode==='market'?'dc-b-long':'dc-b-long-lim'):(p.execMode==='market'?'dc-b-short':'dc-b-short-lim');
         const badgeTxt=(isLong?'做多 LONG':'做空 SHORT')+' · '+(p.execMode==='market'?'⚡ 现价可入':'⏳ 确认挂单');
         const tierBadge=p.tier==='S'?`<span class="dc-tier-s">🔥 S级主战</span>`:`<span class="dc-tier-a">🎯 A级严选</span>`;
-        const slotBadge=p.slotRank>0
-          ?(p.indepLeader?`<span class="dc-slot-ok" title="右侧反转拐头（滞后4h均线尚未金叉）或独立宽止损龙头，已自动降为0.5R半仓并缩小实际杠杆控制波动回撤">⚡ 右侧/独立半仓 (0.5R)</span>`:(p.riskScale<1?`<span class="dc-slot-ok" title="与第1单属同一宏观Beta因子（如MSTR/COIN与加密币），已自动缩减至0.5R半仓防共振回撤">⚖️ 同因子半仓槽位 (0.5R)</span>`:`<span class="dc-slot-ok" title="独立宏观因子首选满额槽位 (1.0R)">✅ 主力满额槽位 (1.0R)</span>`))
-          :`<span class="dc-slot-sub" title="同宏观方向已有2张更高分单，严禁叠加第3单">👀 同向备选观察</span>`;
+        const slotBadge=sz.sizingMode==='fixed_margin'
+          ?(p.slotRank>0
+            ?(p.indepLeader?`<span class="dc-slot-ok" title="右侧拐头/独立信号；当前为等额本金×10x对照模式，统一按 $${Math.round(sz.margin10x)} × 10x 核算收益与胜率">⚡ 右侧信号 · 等额10x</span>`:`<span class="dc-slot-ok" title="当前为等额本金×10x对照模式，每笔统一按 $${Math.round(sz.margin10x)} × 10x = $${fC(sz.notional)} 名义仓位核算收益与胜率">✅ 等额 $${Math.round(sz.margin10x)}×10x</span>`)
+            :`<span class="dc-slot-sub" title="同宏观方向已有2张更高分单；当前仍按等额 $${Math.round(sz.margin10x)}×10x 展示以方便统一对比收益">👀 同向备选 · 等额10x</span>`)
+          :(p.slotRank>0
+            ?(p.indepLeader?`<span class="dc-slot-ok" title="右侧反转拐头（滞后4h均线尚未金叉）或独立宽止损龙头，已自动降为0.5R半仓并缩小实际杠杆控制波动回撤">⚡ 右侧/独立半仓 (0.5R)</span>`:(p.riskScale<1?`<span class="dc-slot-ok" title="与第1单属同一宏观Beta因子（如MSTR/COIN与加密币），已自动缩减至0.5R半仓防共振回撤">⚖️ 同因子半仓槽位 (0.5R)</span>`:`<span class="dc-slot-ok" title="独立宏观因子首选满额槽位 (1.0R)">✅ 主力满额槽位 (1.0R)</span>`))
+            :`<span class="dc-slot-sub" title="同宏观方向已有2张更高分单，严禁叠加第3单">👀 同向备选观察</span>`);
         const mktTag=p.isStock?`<span class="bdg-sk">${esc(p.sectorName.replace(/^[^\s]+\s/,''))}</span>`:`<span class="dc-tag-crypto">加密永续</span>`;
         const enStr=fmtScale(p.entry,ref),slStr=fmtScale(p.sl,ref),tp1Str=fmtScale(p.tp1,ref),tp2Str=fmtScale(p.tp2,ref),curStr=fmtScale(p.close,ref);
         const tracked=DECIDE.ledger.some(t=>t.sym===p.sym&&isLiveActiveTrade(t));
@@ -2691,23 +2734,25 @@
             `</div>`+
             `<div class="dc-lv sl" data-copy="${slStr}" title="点击复制止损价（严格位于 10x 逐仓强平安全区内）">`+
               `<span>🛑 硬止损 SL (10x安全内侧 ≤7%)</span>`+
-              `<b>${slStr} <em>-${(p.stopPct*100).toFixed(2)}% (10x -${(p.stopPct*(sz.leverage||10)*100).toFixed(0)}%)</em></b>`+
+              `<b>${slStr} <em>-${(p.stopPct*100).toFixed(2)}% (10x -${(p.stopPct*(sz.leverage||10)*100).toFixed(0)}% · -$${slUsdCard})</em></b>`+
               `<small>${esc(p.slReason)}</small>`+
             `</div>`+
             `<div class="dc-lv tp1" data-copy="${tp1Str}" title="点击复制第一止盈价">`+
               `<span>🎯 止盈 TP1 (平${Math.round(TP1_WEIGHT*100)}%推保本)</span>`+
-              `<b>${tp1Str} <em>+${(p.tp1Pct*100).toFixed(2)}% (10x +${(p.tp1Pct*(sz.leverage||10)*100).toFixed(0)}%) · 净${p.netRR1.toFixed(2)}R</em></b>`+
-              `<small>${esc(p.tp1Src)}</small>`+
+              `<b>${tp1Str} <em>+${(p.tp1Pct*100).toFixed(2)}% (10x +${(p.tp1Pct*(sz.leverage||10)*100).toFixed(0)}% · 落袋+$${tp1UsdCard})</em></b>`+
+              `<small>${esc(p.tp1Src)} · 净${p.netRR1.toFixed(2)}R</small>`+
             `</div>`+
             `<div class="dc-lv tp2" data-copy="${tp2Str}" title="点击复制第二止盈价">`+
               `<span>🚀 止盈 TP2 (余${Math.round(REM_WEIGHT*100)}%博趋势)</span>`+
-              `<b>${tp2Str} <em>+${(p.tp2Pct*100).toFixed(2)}% (10x +${(p.tp2Pct*(sz.leverage||10)*100).toFixed(0)}%) · 净${p.netRR2.toFixed(2)}R</em></b>`+
-              `<small>${esc(p.tp2Src)}</small>`+
+              `<b>${tp2Str} <em>+${(p.tp2Pct*100).toFixed(2)}% (10x +${(p.tp2Pct*(sz.leverage||10)*100).toFixed(0)}% · 全胜+$${tp2UsdCard})</em></b>`+
+              `<small>${esc(p.tp2Src)} · 净${p.netRR2.toFixed(2)}R</small>`+
             `</div>`+
           `</div>`+
 
           `<div class="dc-sizing">`+
-            `<span>💰 <b>10x 杠杆算仓</b>（本金 $${fC(sz.acct)} · 实担风险 $${Math.round(sz.effectiveRiskUsd)}）：<b>10x 保证金 <em style="color:var(--acc);font-style:normal">$${fC(sz.margin10x)}</em></b> (${sz.marginPctOfAcct.toFixed(1)}%本金) → 10x 名义开仓 <b style="color:var(--acc)">$${fC(sz.notional)}</b>（约 <b>${fN(sz.qty,sz.qty>=10?1:4)}</b> ${esc(p.base)} · 总敞口 ${sz.realLev.toFixed(2)}x · 10x逐仓预估强平 <b>${fmtScale(sz.liqPrice,ref)}</b>${sz.capped?` · <em style="color:#ffd479;font-style:normal">已触发${sz.maxLev}x安全封顶</em>`:''}）</span>`+
+            (sz.sizingMode==='fixed_margin'
+              ?`<span>💰 <b>固定等额 10x 开仓</b>（单笔本金 <b style="color:var(--acc)">$${fC(sz.margin10x)}</b> × <b>10x</b>）：名义仓位 <b style="color:var(--acc)">$${fC(sz.notional)}</b>（约 <b>${fN(sz.qty,sz.qty>=10?1:4)}</b> ${esc(p.base)} · 止损实亏 <b class="down">-$${slUsdCard}</b> · TP1落袋 <b class="up">+$${tp1UsdCard}</b> · 全胜TP2 <b class="up">+$${tp2UsdCard}</b> · 10x逐仓强平≈<b>${fmtScale(sz.liqPrice,ref)}</b>）</span>`
+              :`<span>💰 <b>10x 杠杆算仓</b>（本金 $${fC(sz.acct)} · 实担风险 $${slUsdCard}）：<b>10x 保证金 <em style="color:var(--acc);font-style:normal">$${fC(sz.margin10x)}</em></b> (${sz.marginPctOfAcct.toFixed(1)}%本金) → 10x 名义开仓 <b style="color:var(--acc)">$${fC(sz.notional)}</b>（约 <b>${fN(sz.qty,sz.qty>=10?1:4)}</b> ${esc(p.base)} · 总敞口 ${sz.realLev.toFixed(2)}x · 10x逐仓预估强平 <b>${fmtScale(sz.liqPrice,ref)}</b>${sz.capped?` · <em style="color:#ffd479;font-style:normal">已触发${sz.maxLev}x安全封顶</em>`:''}）</span>`)+
             `<span class="mut">CVD ${pct(p.cvd4Pct,1)}${p.microFlow&&fin(p.microFlow.tail3DeltaPct)?` · 5m尾Delta ${pct(p.microFlow.tail3DeltaPct,1)}`:''} · ADX ${p.adx.toFixed(0)}${fin(p.avwap)?` · AVWAP ${fmtScale(p.avwap,ref)}`:''}${fin(p.vpPoc)?` · POC ${fmtScale(p.vpPoc,ref)}`:''} · ${wfTxt}</span>`+
           `</div>`+
 
@@ -2796,10 +2841,12 @@
       }
       decideRender();
     };
+    host.querySelectorAll('[data-dc-sm]').forEach(b=>b.onclick=()=>{DECIDE.sizingMode=b.dataset.dcSm;saveRiskCfg();decideRender()});
     const acInp=$('#dcAcctUsd');
     if(acInp)acInp.onchange=()=>{
       const v=parseFloat(acInp.value);
-      if(v>=100){DECIDE.accountUsd=v;saveRiskCfg();decideRender()}
+      const minV=DECIDE.sizingMode==='fixed_margin'?10:100;
+      if(v>=minV){DECIDE.accountUsd=v;saveRiskCfg();decideRender()}
     };
     const rkInp=$('#dcRiskUsd');
     if(rkInp)rkInp.onchange=()=>{

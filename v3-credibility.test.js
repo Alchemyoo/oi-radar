@@ -919,8 +919,48 @@ test('10x 杠杆开单统一基准：10x 保证金/ROE/预估强平核算、10x 
     DECIDE:{accountUsd:5000,riskUsd:100,feePct:0.08}
   });
   vm.runInContext(fs.readFileSync(__dirname+'/smc.js','utf8'),sCtx);
-  Object.assign(sCtx.SmcState.RISK,{sym:'SOLUSDT',side:'long',entry:'100',sl:'91.5',tp:'115',accountUsd:5000,riskUsd:100,riskScale:1,feePct:0.08,planCtx:null});
+  Object.assign(sCtx.SmcState.RISK,{sym:'SOLUSDT',side:'long',sizingMode:'risk_budget',entry:'100',sl:'91.5',tp:'115',accountUsd:5000,riskUsd:100,riskScale:1,feePct:0.08,planCtx:null});
   sCtx.SmcState.riskRender();
   a.match(rkBody.innerHTML,/10x 逐仓强平预警/,'止损距离 8.5% 必须触发红色 10x 逐仓强平预警');
   a.match(rkBody.innerHTML,/10x 所需保证金 \/ 预估强平/,'作战室须明确展示 10x 所需保证金与预估强平价');
+});
+
+test('等额本金×10x 默认模式：不同止损宽度与不同槽位统一按 $500×10x=$5000 名义仓位核算真实美元盈亏、胜率与 PF',()=>{
+  const decSrc=fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__eq={calcSizing,trackPlanInLedger,ledgerSummary};root.DECIDE=DECIDE;'
+  );
+  const dCtx=vm.createContext({
+    console,Date,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    SmcCore,OrderFlowCore,localStorage:{getItem:()=>null,setItem:()=>{}},
+    $:()=>null,document:{hidden:false},navigator:{},API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String
+  });
+  vm.runInContext(decSrc,dCtx);
+
+  /* 默认即为 fixed_margin 模式，默认每笔本金 $500 × 10x = $5000 */
+  a.equal(dCtx.DECIDE.sizingMode,'fixed_margin','默认须启用等额本金×10x模式');
+  a.equal(dCtx.DECIDE.accountUsd,500,'默认单笔本金为 500U');
+
+  const pA={sym:'SOLUSDT',base:'SOL',name:'SOL',isStock:false,side:'short',execMode:'limit',tier:'S',tag:'主跌反抽压力高空',entry:100,sl:103,tp1:97,tp2:93,close:99,stopPct:0.03,tp1Pct:0.03,tp2Pct:0.07,costPct:0.10,riskScale:1.0,estExpR:0.25};
+  const pB={sym:'ALGOUSDT',base:'ALGO',name:'ALGO',isStock:false,side:'short',execMode:'limit',tier:'A',tag:'主跌反抽压力高空',entry:0.1,sl:0.106,tp1:0.095,tp2:0.088,close:0.099,stopPct:0.06,tp1Pct:0.05,tp2Pct:0.12,costPct:0.10,riskScale:0.5,estExpR:0.20};
+  const szA=dCtx.__eq.calcSizing(pA);
+  const szB=dCtx.__eq.calcSizing(pB);
+  a.equal(szA.notional,5000,'A 币 (3% 止损) 固定名义仓位 $500×10x = $5000');
+  a.equal(szB.notional,5000,'B 币 (6% 止损且原 0.5R 槽位) 同样固定 $500×10x = $5000，确保同金额同杠杆对照');
+  a.equal(szA.margin10x,500);a.equal(szB.margin10x,500);
+  a.ok(Math.abs(szA.effectiveRiskUsd-5000*0.031)<1e-9,'3% 止损+0.1% 费 => 打止损实亏 $155');
+  a.ok(Math.abs(szB.effectiveRiskUsd-5000*0.061)<1e-9,'6% 止损+0.1% 费 => 打止损实亏 $305');
+
+  /* 验证影子账本按真实 $500×10x 美元盈亏与 PF 精确核算 */
+  dCtx.__eq.trackPlanInLedger(pA,false);
+  dCtx.__eq.trackPlanInLedger(pB,false);
+  const [recB,recA]=dCtx.DECIDE.ledger;
+  /* A 币全胜（假设 realizedR = +1.0 -> 赚 $155），B 币打止损（realizedR = -1.0 -> 亏 $305） */
+  Object.assign(recA,{status:'tp2_win',realizedR:1.0,auditComplete:true,closedAt:Date.now()});
+  Object.assign(recB,{status:'sl_loss',realizedR:-1.0,auditComplete:true,closedAt:Date.now()});
+  const sum=dCtx.__eq.ledgerSummary();
+  a.equal(sum.wr,50,'1 赢 1 亏胜率精确为 50%');
+  a.ok(Math.abs(sum.totUsd-(155-305))<1e-6,'累计美元净盈亏严格等于 +$155 - $305 = -$150');
+  a.ok(Math.abs(sum.totR-(-150/500))<1e-6,'累计本金单位回报率精确等于 -$150 / $500 = -0.30R (-30%)');
+  a.ok(Math.abs(sum.pf-(155/305))<1e-6,'PF 精确等于美元总盈利 $155 / 美元总亏损 $305');
 });
