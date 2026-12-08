@@ -1501,3 +1501,119 @@ test('策略提示单全自动加入影子信号账本：S/A 级现价与挂单�
   await ctx.__auto.decideScan(true);
   a.equal(ctx.DECIDE.ledger.length,3,'关闭自动入账 (off) 后不再自动写入新信号');
 });
+
+test('可调杠杆引擎 (3x / 5x / 10x / 20x)：不同杠杆下严格守住 $100 止损上限、5x/3x 解锁波段结构单、账本标明杠杆且作战室双向联动',()=>{
+  const H=3600000,NOW=Date.UTC(2026,11,8,6,0,0);
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  const decSrc=fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__lv={effectiveMaxStopPct,precisionStopProfile,detectDirectionalSetup,calcSizing,trackPlanInLedger,decideRender,saveRiskCfg};root.DECIDE=DECIDE;'
+  );
+  const hostEl={innerHTML:'',querySelectorAll:()=>[],querySelector:()=>null};
+  const store=new Map();
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    encodeURIComponent,SmcCore,OrderFlowCore,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v)},
+    $:sel=>sel==='#decideHost'?hostEl:null,document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:v=>String(Math.round(v)),fN:(v,d)=>Number(v).toFixed(d||2)
+  });
+  vm.runInContext(decSrc,ctx);
+
+  /* 1) 各杠杆下最大允许止损价差与 $100 硬顶数学一致性校验（500U 本金，0.10% 成本） */
+  const expectCaps=[
+    [10,0.0189,5000],
+    [5,0.0389,2500],
+    [3,100/1500-0.0010-0.0001,1500],
+    [2,0.0700,1000],
+    [20,0.0089,10000]
+  ];
+  for(const [lv,expStop,expNotional] of expectCaps){
+    ctx.DECIDE.orderLev=lv;ctx.DECIDE.maxLevCrypto=lv;ctx.DECIDE.maxLevStock=lv;
+    const sp=ctx.__lv.effectiveMaxStopPct(true,false,0.0010);
+    a.ok(Math.abs(sp-expStop)<1e-6,`${lv}x 杠杆允许最大止损应为 ${(expStop*100).toFixed(2)}%，实际 ${(sp*100).toFixed(2)}%`);
+    a.ok(expNotional*(sp+0.0010)<=100.01,`${lv}x 杠杆按最大止损含费实亏必须 <= $100`);
+  }
+
+  /* 2) 中等波幅 1h 波段结构（ATR≈1.8%，结构止损约 3.2%）：10x 下超 $100 被拒，切至 5x / 3x 自动放行且单笔实亏严格 <= $100 */
+  const wfOk={n:10,wr:70,tp1Rate:78,avgR:0.28,shrunkR:0.22,limPass:true,limAvgR:0.16,limFillRate:0.85,pass:true};
+  ctx.DECIDE.style='swing';
+  ctx.DECIDE.benchData={crypto:{usable:true,bull:true,bear:false,topExhaust:false,shockDump:false,shockPump:false,bDeltaPct:3.0}};
+  const closed4h=Array.from({length:60},(_,i)=>{
+    const c=100+i*0.6;
+    return {t:i*4*H,endT:(i+1)*4*H-1,o:c-0.4,h:c+0.9,l:c-0.8,c,v:12000,q:1200000,tbq:760000,delta:320000};
+  });
+  const closed1hMidVol=Array.from({length:120},(_,i)=>{
+    const base=i<112?(100+i*0.52+(i%3===0?-0.7:0.45)):(158.2+(i-112)*0.30+(i%2===0?-0.6:0.45));
+    if(i===118){
+      /* 中等波动山寨（1h ATR≈2.5%）：0.85×ATR≈2.15% 超出 10x 1.89% 止损硬限，但完全符合 5x (≤3.89%) 与 3x (≤6.56%) */
+      return {t:i*H,endT:(i+1)*H-1,o:159.2,h:160.2,l:155.2,c:158.6,v:8000,q:1150000,tbq:600000,delta:50000};
+    }
+    if(i===119){
+      return {t:i*H,endT:(i+1)*H-1,o:158.7,h:161.4,l:158.4,c:160.8,v:9800,q:1450000,tbq:980000,delta:510000};
+    }
+    return {t:i*H,endT:(i+1)*H-1,o:base-(i%2===0?-0.5:0.45),h:base+2.05,l:base-2.05,c:base,v:6500,q:920000,tbq:550000,delta:180000};
+  });
+  const pxM=closed1hMidVol.at(-1).c;
+  const metaM={sym:'MIDVOLUSDT',base:'MIDVOL',name:'MIDVOL',isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:'MIDVOLUSDT',px:pxM,quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,priceSource:'markPrice',chg24:5.5,excess24:3.2,vol24:500e6,spreadPct:0.02,fr:0.0001};
+  const htfSmc=SmcCore.analyze(closed4h,{sLen:8}),ltfSmc=SmcCore.analyze(closed1hMidVol,{sLen:10});
+
+  ctx.DECIDE.orderLev=10;ctx.DECIDE.maxLevCrypto=10;ctx.DECIDE.maxLevStock=10;
+  const plan10x=ctx.__lv.detectDirectionalSetup('long',metaM,closed1hMidVol,closed4h,null,{t:120*H,c:pxM},htfSmc,ltfSmc,wfOk,0.0010);
+  a.equal(plan10x,null,'10x 杠杆配 $100 上限时，ATR~1.8% / 止损>3% 的波段结构必须被拒');
+
+  ctx.DECIDE.orderLev=5;ctx.DECIDE.maxLevCrypto=5;ctx.DECIDE.maxLevStock=5;
+  const plan5x=ctx.__lv.detectDirectionalSetup('long',metaM,closed1hMidVol,closed4h,null,{t:120*H,c:pxM},htfSmc,ltfSmc,wfOk,0.0010);
+  a.ok(plan5x,'调低至 5x 杠杆（允许 ≤3.89% 止损）后，中等波幅波段结构单应顺利解锁');
+  const sz5x=ctx.__lv.calcSizing(plan5x);
+  a.equal(sz5x.leverage,5);
+  a.equal(sz5x.notional,2500);
+  a.ok(sz5x.effectiveRiskUsd<=100.01,`5x 杠杆单笔含费实亏必须 <= $100，实际 $${sz5x.effectiveRiskUsd.toFixed(2)}`);
+
+  ctx.DECIDE.plans=[plan5x];
+  ctx.__lv.trackPlanInLedger(plan5x,true);
+  ctx.__lv.decideRender();
+  a.equal(ctx.DECIDE.ledger[0].leverage,5,'影子账本须冻结该单开仓杠杆 5x');
+  a.match(hostEl.innerHTML,/等额×5x.*精准≤3\.89%/,'决策总台工具栏须动态展示 5x 与 ≤3.89% 精准止损');
+  a.match(hostEl.innerHTML,/5x (市|限)/,'影子账本行须明确展示该笔记录的杠杆倍数');
+
+  ctx.DECIDE.orderLev=3;ctx.DECIDE.maxLevCrypto=3;ctx.DECIDE.maxLevStock=3;
+  const plan3x=ctx.__lv.detectDirectionalSetup('long',metaM,closed1hMidVol,closed4h,null,{t:120*H,c:pxM},htfSmc,ltfSmc,wfOk,0.0010);
+  a.ok(plan3x,'调低至 3x 杠杆（允许 ≤6.56% 止损）后，波段结构单应完整放行');
+  const sz3x=ctx.__lv.calcSizing(plan3x);
+  a.equal(sz3x.leverage,3);
+  a.equal(sz3x.notional,1500);
+  a.ok(sz3x.effectiveRiskUsd<=100.01,`3x 杠杆单笔含费实亏必须 <= $100，实际 $${sz3x.effectiveRiskUsd.toFixed(2)}`);
+
+  /* 3) smc.js 单币作战室：同一 3.0% 止损从 10x 切换至 5x / 3x，实亏从 $154 降至 $77 / $46，自动消除超限红警并持久化 orderLev */
+  const rkBody={innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]};
+  const sStore=new Map();
+  const sDecide={sizingMode:'fixed_margin',accountUsd:500,maxLossUsd:100,orderLev:10,maxLevCrypto:10,maxLevStock:10,riskUsd:100,feePct:0.08};
+  const sCtx=vm.createContext({
+    console,Date:MockDate,Map,Set,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,
+    localStorage:{getItem:k=>sStore.get(k)||null,setItem:(k,v)=>sStore.set(k,v)},$:sel=>sel==='#riskBody'?rkBody:null,$$:()=>[],
+    fC:v=>String(Math.round(v)),fN:(v,d)=>Number(v).toFixed(d||2),toast:()=>{},
+    DECIDE:sDecide
+  });
+  vm.runInContext(fs.readFileSync(__dirname+'/smc.js','utf8'),sCtx);
+  Object.assign(sCtx.SmcState.RISK,{sym:'SOLUSDT',side:'long',sizingMode:'fixed_margin',entry:'100',sl:'97.0',tp:'106',accountUsd:500,maxLossUsd:100,leverage:10,feePct:0.08,planCtx:null});
+  sCtx.SmcState.riskRender();
+  a.match(rkBody.innerHTML,/超出单笔止损上限.*10x.*\$154/);
+
+  sCtx.SmcState.RISK.leverage=5;
+  sCtx.riskSaveCfg();
+  sCtx.SmcState.riskRender();
+  a.equal(sDecide.orderLev,5,'作战室调整杠杆为 5x 须双向同步至 DECIDE.orderLev');
+  a.equal(JSON.parse(sStore.get('oif_risk_cfg')).orderLev,5,'oif_risk_cfg 须持久化 orderLev=5');
+  a.doesNotMatch(rkBody.innerHTML,/超出单笔止损上限/,'5x 杠杆下 3.0% 止损实亏 $77 <= $100，红警必须消除');
+  a.match(rkBody.innerHTML,/5x 名义开仓.*\$2500/);
+
+  sCtx.SmcState.RISK.leverage=3;
+  sCtx.SmcState.riskRender();
+  a.match(rkBody.innerHTML,/3x 名义开仓.*\$1500/);
+  a.doesNotMatch(rkBody.innerHTML,/超出单笔止损上限/);
+});
