@@ -875,3 +875,52 @@ test('P0 风控闭环、15s入账报价自刷新、缺 tbq 防伪与 data 分支
   a.equal(rFallback.src,'main-fallback','若 data 分支暂返回 404，自动无缝回退至同源 main 基线快照');
   a.equal(calls.length,3);
 });
+
+test('10x 杠杆开单统一基准：10x 保证金/ROE/预估强平核算、10x 封顶、作战室 >=7.5% 强平预警与 <=7.0% 防爆仓止损硬红线',()=>{
+  /* 1) SmcCore.calcPositionSizing 10x 数学核算与半仓封顶校验 */
+  const szFull=SmcCore.calcPositionSizing({
+    accountUsd:5000,baseRiskUsd:100,riskScale:1.0,side:'short',
+    entry:60,sl:61.8,costPct:0.10,isStock:false
+  });
+  a.equal(szFull.leverage,10,'默认基准杠杆必须为 10x');
+  a.equal(szFull.maxLev,10,'满额槽位杠杆上限为 10x');
+  a.ok(Math.abs(szFull.margin10x-szFull.notional/10)<1e-9,'10x 保证金须严格等于名义仓位 / 10');
+  a.ok(Math.abs(szFull.stopRoePct-30)<1e-6,'3% 止损对应 10x 保证金回撤 30%');
+  a.ok(Math.abs(szFull.liqPrice-60*(1+0.092))<1e-6,'做空 10x 逐仓预估强平价位于入场价上方约 9.2%');
+
+  const szHalfCap=SmcCore.calcPositionSizing({
+    accountUsd:500,baseRiskUsd:200,riskScale:0.5,side:'long',
+    entry:100,sl:98.5,costPct:0.10,isStock:true
+  });
+  a.equal(szHalfCap.maxLev,5,'美股/加密半仓 (0.5R) 杠杆封顶统一为 5x（10x 保证金上限占本金 50%）');
+  a.equal(szHalfCap.capped,true);
+  a.equal(szHalfCap.notional,2500);
+  a.equal(szHalfCap.margin10x,250);
+
+  /* 2) decision.js 默认配置为 10x，且策略层绝不再放行 >7.0%（如旧版 12%）在 10x 逐仓必爆仓的宽止损 */
+  const decSrc=fs.readFileSync(__dirname+'/decision.js','utf8');
+  const dCtx=vm.createContext({
+    console,Date,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,
+    SmcCore,OrderFlowCore,localStorage:{getItem:()=>null,setItem:()=>{}},
+    $:()=>null,document:{hidden:false},navigator:{},API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String
+  });
+  vm.runInContext(decSrc,dCtx);
+  a.equal(dCtx.DECIDE.orderLev,10);
+  a.equal(dCtx.DECIDE.maxLevCrypto,10);
+  a.equal(dCtx.DECIDE.maxLevStock,10);
+  a.doesNotMatch(decSrc,/effMaxStop\s*=\s*indLeader\s*\?\s*0\.12|effMaxStopPct\s*=\s*indLeaderLong\s*\?\s*0\.12|\(livePx-sl\)\/livePx<=0\.12/,'严禁残留 12% 宽止损豁免（10x 逐仓必先爆仓后止损）');
+
+  /* 3) smc.js 单币作战室展示 10x 保证金与强平价，且止损 >=7.5% 时触发红色 10x 强平预警 */
+  const rkBody={innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]};
+  const sCtx=vm.createContext({
+    console,Date,Map,Set,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,
+    localStorage:{getItem:()=>null,setItem:()=>{}},$:sel=>sel==='#riskBody'?rkBody:null,$$:()=>[],
+    fC:v=>String(Math.round(v)),fN:(v,d)=>Number(v).toFixed(d||2),toast:()=>{},
+    DECIDE:{accountUsd:5000,riskUsd:100,feePct:0.08}
+  });
+  vm.runInContext(fs.readFileSync(__dirname+'/smc.js','utf8'),sCtx);
+  Object.assign(sCtx.SmcState.RISK,{sym:'SOLUSDT',side:'long',entry:'100',sl:'91.5',tp:'115',accountUsd:5000,riskUsd:100,riskScale:1,feePct:0.08,planCtx:null});
+  sCtx.SmcState.riskRender();
+  a.match(rkBody.innerHTML,/10x 逐仓强平预警/,'止损距离 8.5% 必须触发红色 10x 逐仓强平预警');
+  a.match(rkBody.innerHTML,/10x 所需保证金 \/ 预估强平/,'作战室须明确展示 10x 所需保证金与预估强平价');
+});

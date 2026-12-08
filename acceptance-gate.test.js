@@ -63,16 +63,17 @@ test('A/P1-2 & P1-5：跨页面风控仓位预算、半仓系数、杠杆上限�
   a.ok(Math.abs(actualHalf.riskUsd-expectedHalf.effectiveRiskUsd)<1e-9,'0.5R 实担风险严格等于 $50');
   a.ok(Math.abs(actualHalf.notional-expectedHalf.notional)<1e-6,'0.5R 名义仓位与决策页完全一致');
 
-  /* 2. 小本金触发 5x 杠杆上限时，作战室同样遵守 $500 封顶与 $5.50 实担风险 */
+  /* 2. 小本金触发 10x 杠杆上限时，作战室同样遵守 $1000 封顶与 $11.00 实担风险 */
   h.s.accountUsd=100;h.s.riskUsd=100;
   const pCap=mkPlan({riskScale:1.0});
   const expectedCap=h.t.calcSizing(pCap);
-  a.equal(expectedCap.notional,500);
-  a.ok(Math.abs(expectedCap.effectiveRiskUsd-5.5)<1e-9);
+  a.equal(expectedCap.notional,1000);
+  a.equal(expectedCap.margin10x,100);
+  a.ok(Math.abs(expectedCap.effectiveRiskUsd-11.0)<1e-9);
   h.t.decideOpenInCockpit(pCap,[pCap]);
   const actualCap=h.c.SmcState.riskCalc();
-  a.equal(actualCap.notional,500);
-  a.ok(Math.abs(actualCap.riskUsd-5.5)<1e-9);
+  a.equal(actualCap.notional,1000);
+  a.ok(Math.abs(actualCap.riskUsd-11.0)<1e-9);
 
   /* 3. smc.js riskSaveCfg 绝不抹除 localStorage 中的 accountUsd */
   h.storage.set('oif_risk_cfg',JSON.stringify({accountUsd:1000,riskUsd:100,feePct:0.08}));
@@ -88,11 +89,11 @@ test('B/P1-6 & 完整性门禁：杠杆封顶后账户 R 与美元盈亏同尺�
   h.s.accountUsd=100;h.s.riskUsd=100; // 1 账户 R = $100
   h.t.trackPlanInLedger(mkPlan(),false);
   const tr=h.s.ledger[0];
-  a.ok(Math.abs(tr.riskUsd-5.5)<1e-9);
+  a.ok(Math.abs(tr.riskUsd-11.0)<1e-9);
   Object.assign(tr,{status:'sl_loss',realizedR:-1,auditComplete:true,closedAt:Date.now()});
   const sum=h.t.ledgerSummary();
-  a.ok(Math.abs(sum.totUsd-(-5.5))<1e-9);
-  a.ok(Math.abs(sum.totR-(sum.totUsd/h.s.riskUsd))<1e-9,'账户净 R 必须等于 -$5.5 / $100 = -0.055R');
+  a.ok(Math.abs(sum.totUsd-(-11.0))<1e-9);
+  a.ok(Math.abs(sum.totR-(sum.totUsd/h.s.riskUsd))<1e-9,'账户净 R 必须等于 -$11.0 / $100 = -0.11R');
   a.equal(sum.circuitTripped,false,'亏损 $5.5 远未达 -$200 (-2R) 单日回撤红线');
 
   /* MISSING_R_CERTIFIED：realizedR 为 null 的异常记录绝不计入 30 笔前向验证完成数 */

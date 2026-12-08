@@ -306,7 +306,7 @@ const SmcCore=(function(){
       chanStopNow:chanDir[last]===1?chanLo[last]:chanHi[last]
     };
   }
-  /* 统一跨页面仓位与杠杆封顶核算函数（decision.js 与单币作战室共用同一风控预算语义） */
+  /* 统一跨页面 10x 杠杆仓位、保证金、逐仓强平参考与杠杆封顶核算函数（decision.js 与单币作战室共用同一风控预算语义） */
   function calcPositionSizing(opts){
     opts=opts||{};
     const acct=Math.max(100,parseFloat(opts.accountUsd)||5000);
@@ -320,7 +320,8 @@ const SmcCore=(function(){
     const unitLoss=stopPct+costFrac;
     if(!(unitLoss>0))return null;
     const rawNotional=plannedRiskUsd/unitLoss;
-    const baseMaxLev=opts.isStock?(parseFloat(opts.maxLevStock)||4):(parseFloat(opts.maxLevCrypto)||5);
+    const leverage=(Number.isFinite(+opts.leverage)&&+opts.leverage>=1)?+opts.leverage:10;
+    const baseMaxLev=opts.isStock?(parseFloat(opts.maxLevStock)||10):(parseFloat(opts.maxLevCrypto)||10);
     const maxLev=baseMaxLev*scale;
     const capNotional=acct*maxLev;
     const applyCap=opts.applyCap!==false;
@@ -330,9 +331,16 @@ const SmcCore=(function(){
     const effectiveAccountScale=effectiveRiskUsd/baseRiskUsd;
     const qty=notional/en;
     const realLev=notional/acct;
+    const margin10x=notional/leverage;
+    const marginPctOfAcct=margin10x/acct*100;
+    const liqDistPct=Math.max(0.01,(1/leverage)-0.008); /* 10x 逐仓预估强平距离 ≈ 9.2%（扣 ~0.8% MMR + 手续费缓冲） */
+    const isLong=(opts.side==='long'||(opts.side!=='short'&&sl<en));
+    const liqPrice=isLong?Math.max(0,en*(1-liqDistPct)):en*(1+liqDistPct);
+    const stopRoePct=stopPct*leverage*100;
     return {
       acct,baseRiskUsd,riskUsd:plannedRiskUsd,scale,effectiveRiskUsd,effectiveAccountScale,
-      stopPct,costFrac,unitLoss,notional,rawNotional,capped,maxLev,realLev,qty,margin5x:notional/5
+      stopPct,costFrac,unitLoss,notional,rawNotional,capped,leverage,maxLev,realLev,qty,
+      margin10x,marginPctOfAcct,liqDistPct,liqPrice,stopRoePct,margin5x:notional/5
     };
   }
   /* 零前视波段锚定 AVWAP：严格仅在摆动高低点完全确认后 (i >= cand + sLen) 才切换锚点，保证任意前缀截断 100% 恒等 */
@@ -766,9 +774,9 @@ function riskCalc(){
   const acct=pCtx?pCtx.accountUsd:((typeof DECIDE!=='undefined'&&Number.isFinite(+DECIDE.accountUsd)&&+DECIDE.accountUsd>=100)?+DECIDE.accountUsd:Math.max(100,+RISK.accountUsd||5000));
   const scale=pCtx?pCtx.riskScale:(+RISK.riskScale>0?+RISK.riskScale:1);
   const sz=SmcCore.calcPositionSizing({
-    accountUsd:acct,baseRiskUsd:baseRisk,riskScale:scale,
-    entry:en,sl,stopPct:pCtx?pCtx.stopPct:null,costPct:costPctVal,
-    isStock:isSk,maxLevCrypto:pCtx?.maxLevCrypto||5,maxLevStock:pCtx?.maxLevStock||4,applyCap:true
+    accountUsd:acct,baseRiskUsd:baseRisk,riskScale:scale,side:RISK.side,
+    entry:en,sl,stopPct:pCtx?pCtx.stopPct:null,costPct:costPctVal,leverage:pCtx?.leverage||10,
+    isStock:isSk,maxLevCrypto:pCtx?.maxLevCrypto||10,maxLevStock:pCtx?.maxLevStock||10,applyCap:true
   });
   if(!sz)return null;
   const stopDistPct=sz.stopPct;
@@ -778,11 +786,13 @@ function riskCalc(){
   const unitLossPct=sz.unitLoss;
   const netGainPct=tpDistPct!=null?Math.max(0,tpDistPct-feePct):null;
   const netRR=netGainPct!=null&&unitLossPct>0?netGainPct/unitLossPct:null;
+  const tpRoePct=tpDistPct!=null?tpDistPct*sz.leverage*100:null;
   return {
     en,sl,tp,accountUsd:sz.acct,baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale,
     plannedRiskUsd:sz.riskUsd,riskUsd:sz.effectiveRiskUsd,feePct,
-    validSide,stopDistPct,tpDistPct,grossRR,netRR,
-    notional:sz.notional,rawNotional:sz.rawNotional,capped:sz.capped,maxLev:sz.maxLev,realLev:sz.realLev,qty:sz.qty
+    validSide,stopDistPct,tpDistPct,grossRR,netRR,leverage:sz.leverage,
+    notional:sz.notional,rawNotional:sz.rawNotional,capped:sz.capped,maxLev:sz.maxLev,realLev:sz.realLev,qty:sz.qty,
+    margin10x:sz.margin10x,marginPctOfAcct:sz.marginPctOfAcct,liqPrice:sz.liqPrice,stopRoePct:sz.stopRoePct,tpRoePct
   };
 }
 
@@ -804,14 +814,16 @@ function riskRender(){
       const pctWarn=riskPct>=5
         ?'<div class="banner on err" style="margin:6px 0;font-weight:600">🚨 高风险定损警告：当前单笔实担风险 $'+c.riskUsd.toFixed(0)+' 占本金 ($'+Math.round(acctNow)+') 高达 <b>'+riskPct.toFixed(1)+'%</b>！建议降至 1%～2%。</div>'
         :(riskPct>2.5?'<div class="banner on warn" style="margin:6px 0">⚠️ 风险占比偏高：当前单笔实担风险占本金 <b>'+riskPct.toFixed(1)+'%</b>（建议 1%～2%）。</div>':'');
+      const liqWarn=c.stopDistPct>=0.075?'<div class="banner on err" style="margin:6px 0;font-weight:600">🚨 10x 逐仓强平预警：当前止损距离 <b>-'+(c.stopDistPct*100).toFixed(2)+'%</b>（10x回撤 -'+c.stopRoePct.toFixed(0)+'%）已逼近/超过 10x 逐仓强平线（约 9.2%），极易先爆仓后止损！请将止损收窄至 7.0% 以内。</div>':'';
       const warn=c.netRR!=null&&c.netRR<1.5?'<div class="banner on warn" style="margin:6px 0">提示：扣除双边手续费后净盈亏比仅 <b>'+c.netRR.toFixed(2)+'R</b>（&lt;1.5R），直接追单性价比偏低，可考虑点选上方 OB/FVG 中轴挂回踩限价单优化入场价。</div>':'';
       const capWarn=(c.capped||c.riskScale<1)?'<div class="banner on warn" style="margin:6px 0">风控约束已生效：'+(c.riskScale<1?'仓位系数 <b>'+c.riskScale+'R</b> · ':'')+(c.capped?'触发账户 <b>'+c.maxLev+'x</b> 杠杆上限（本金 $'+Math.round(c.accountUsd)+'）· ':'')+'实际承担风险 <b>$'+c.riskUsd.toFixed(2)+'</b>。</div>':'';
-      resHtml=pctWarn+capWarn+warn+
+      const liqStr=c.liqPrice>0?fN(c.liqPrice,c.en>=100?2:(c.en>=1?4:6)):'—';
+      resHtml=liqWarn+pctWarn+capWarn+warn+
         '<div class="rk-grid">'+
-          '<div class="rk-kpi"><span>止损距离</span><b class="down">-'+(c.stopDistPct*100).toFixed(2)+'%</b><small>含双边费+点差 '+(c.feePct*100).toFixed(2)+'%</small></div>'+
-          '<div class="rk-kpi"><span>目标空间 / 净R:R</span><b class="'+rrCls+'">'+(c.tpDistPct!=null?'+'+(c.tpDistPct*100).toFixed(2)+'%':'—')+' · '+(c.netRR!=null?c.netRR.toFixed(2)+'R':'—')+'</b><small>毛R:R '+(c.grossRR!=null?c.grossRR.toFixed(2)+'R':'—')+'</small></div>'+
-          '<div class="rk-kpi"><span>建议名义仓位</span><b style="color:var(--acc)">$'+fC(c.notional)+'</b><small>实担 $'+Math.round(c.riskUsd)+' · 约 '+fN(c.qty,c.qty>=10?1:4)+' '+sym.replace(/USDT$/,'')+'</small></div>'+
-          '<div class="rk-kpi"><span>实际杠杆 / 保证金</span><b>'+c.realLev.toFixed(2)+'x · 10x $'+fC(c.notional/10)+'</b><small>本金 $'+fC(c.accountUsd)+' · 5x $'+fC(c.notional/5)+'</small></div>'+
+          '<div class="rk-kpi"><span>止损距离 (10x回撤)</span><b class="down">-'+(c.stopDistPct*100).toFixed(2)+'% · -'+c.stopRoePct.toFixed(0)+'%</b><small>含双边费+点差 '+(c.feePct*100).toFixed(2)+'%</small></div>'+
+          '<div class="rk-kpi"><span>目标空间 (10x收益) / 净R:R</span><b class="'+rrCls+'">'+(c.tpDistPct!=null?'+'+(c.tpDistPct*100).toFixed(2)+'% (+'+c.tpRoePct.toFixed(0)+'%)':'—')+' · '+(c.netRR!=null?c.netRR.toFixed(2)+'R':'—')+'</b><small>毛R:R '+(c.grossRR!=null?c.grossRR.toFixed(2)+'R':'—')+'</small></div>'+
+          '<div class="rk-kpi"><span>10x 名义开仓</span><b style="color:var(--acc)">$'+fC(c.notional)+'</b><small>实担 $'+Math.round(c.riskUsd)+' · 约 '+fN(c.qty,c.qty>=10?1:4)+' '+sym.replace(/USDT$/,'')+'</small></div>'+
+          '<div class="rk-kpi"><span>10x 所需保证金 / 预估强平</span><b style="color:var(--acc)">$'+fC(c.margin10x)+' ('+c.marginPctOfAcct.toFixed(1)+'%)</b><small>总敞口 '+c.realLev.toFixed(2)+'x · 10x强平≈'+liqStr+'</small></div>'+
         '</div>';
     }
   }
@@ -877,7 +889,8 @@ function riskRender(){
   if(copyBtn)copyBtn.onclick=()=>{
     const k=riskCalc();
     if(!k||!k.validSide){toast('请先确认有效入场与止损价');return}
-    const txt=`[${sym} ${RISK.side==='long'?'做多':'做空'}计划] 入场 ${k.en} | 止损 ${k.sl} (-${(k.stopDistPct*100).toFixed(2)}%) | 目标 ${k.tp||'—'} (${k.netRR!=null?'净'+k.netRR.toFixed(2)+'R':'—'}) | 定损 $${k.riskUsd} → 建议名义仓位 $${Math.round(k.notional)} (${k.qty.toPrecision(4)} 币)`;
+    const liqStr=k.liqPrice>0?fN(k.liqPrice,k.en>=100?2:(k.en>=1?4:6)):'—';
+    const txt=`[${sym} ${RISK.side==='long'?'做多':'做空'} · 10x杠杆计划] 入场 ${k.en} | 止损 ${k.sl} (-${(k.stopDistPct*100).toFixed(2)}% / 10x -${k.stopRoePct.toFixed(0)}%) | 目标 ${k.tp||'—'} (${k.netRR!=null?'净'+k.netRR.toFixed(2)+'R':'—'}) | 10x保证金 $${Math.round(k.margin10x)} → 10x名义仓位 $${Math.round(k.notional)} (${k.qty.toPrecision(4)} 币 · 实担风险 $${Math.round(k.riskUsd)} · 10x强平参考 ${liqStr})`;
     if(navigator.clipboard?.writeText)navigator.clipboard.writeText(txt).then(()=>toast('已复制交易计划')).catch(()=>toast(txt));
     else toast(txt);
   };
