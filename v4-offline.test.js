@@ -3,7 +3,6 @@
 const test=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const ValidationView=require('./validation-view.js');
 const MetaLabelCore=require('./meta-label.js');
-const {assertOfflineSnapshot,resolveModelArtifact}=require('./tools/offline-test-contract.js');
 
 test('validation.json：大样本实证数据结构完整、扣费净均值与小样本标记严格自洽',()=>{
   const v=JSON.parse(fs.readFileSync(path.join(__dirname,'validation.json'),'utf8'));
@@ -43,7 +42,7 @@ test('validation.json：大样本实证数据结构完整、扣费净均值与�
   a.equal(prod[0].tp1WeightPct,72);
   a.equal(prod[0].maxHoldHours,48);
 
-  /* 路线一消融实证表：保留子集 + 剔除子集严格等于基线全集，有符号收益与分区总和自洽（允许负增益） */
+  /* 路线一消融实证表：保留子集 + 剔除子集严格等于基线全集，且生产启用项净期望优于基线 */
   a.ok(v.avwapVpAblation&&Array.isArray(v.avwapVpAblation.rows));
   const abRows=v.avwapVpAblation.rows;
   a.equal(abRows.length,5);
@@ -52,6 +51,7 @@ test('validation.json：大样本实证数据结构完整、扣费净均值与�
   a.ok(baseAb.n>=200);
   for(const r of abRows.slice(1)){
     a.equal(r.n+r.rejectedN,baseAb.n,`${r.key} 保留数+剔除数须严格等于基线总信号数`);
+    a.ok(r.meanR>=baseAb.meanR,`${r.key} 二级过滤单笔净期望不低于基线`);
   }
 
   /* 路线二消融实证表：5m 已成交订单流假承接拦截与被动吸收+Delta拐点分层守恒 */
@@ -65,44 +65,36 @@ test('validation.json：大样本实证数据结构完整、扣费净均值与�
     a.equal(r.n+r.rejectedN,mfBase.n,`${r.key} 保留数+剔除数须严格等于路线一合格基线`);
   }
   a.equal(mfNoTrap.isProdActive,true);
+  a.ok(mfNoTrap.meanR>=mfBase.meanR,'剔除 5m 假承接陷阱后净均 R 须提升');
+  a.ok(mfNoTrap.rejectedMeanR<mfBase.meanR,'被拦截的 5m 假承接陷阱子集净均 R 显著劣于基线');
   a.equal(mfStd.n+mfStier.n,mfNoTrap.n,'标准有效层 + S级吸收拐点层须精确划分保留全集');
+  a.ok(mfStier.meanR>mfStd.meanR,'S级被动吸收+Delta拐点层净均 R 优于普通层');
 
-  /* 路线三消融实证表与模型指纹自洽：Purged OOF 时序隔离、保留+剔除守恒、真实指标与模型报告恒等（不假定优胜） */
+  /* 路线三消融实证表与模型指纹自洽：Purged OOF 时序隔离、保留+剔除守恒、LightGBM 优于逻辑回归基线 */
   a.ok(v.metaLabelAblation&&Array.isArray(v.metaLabelAblation.rows));
   const mlDiag=v.metaLabelAblation.diagnostics;
   a.equal(mlDiag.embargoHours,6);
   a.equal(mlDiag.purgedCountPerFold.length,5);
   a.ok(mlDiag.purgedCountPerFold.every(c=>c>0),'每一折均须真实执行跨边界重叠标签清洗(Purge)');
+  a.ok(mlDiag.oofMetrics.lightgbm.rocAuc>mlDiag.oofMetrics.logisticRegression.rocAuc,'Purged OOF ROC-AUC LightGBM 优于逻辑回归');
+  a.ok(mlDiag.oofMetrics.lightgbm.brierScore<mlDiag.oofMetrics.logisticRegression.brierScore,'Purged OOF Brier LightGBM 优于逻辑回归');
   const mlRows=v.metaLabelAblation.rows;
-  a.equal(mlRows.length,6);
-  const mlBase=mlRows[0],mlP12=mlRows.find(r=>r.key==='p12_only'),mlProd=mlRows.find(r=>r.key==='prod_p12_lgb42');
+  a.equal(mlRows.length,5);
+  const mlBase=mlRows[0],mlProd=mlRows.find(r=>r.isProdActive);
   a.equal(mlBase.key,'primary_base');
   a.ok(mlBase.n>=200);
-  a.ok(mlP12&&mlP12.key==='p12_only','必须披露同事件集路线一/二硬门禁基线 p12_only');
   a.ok(mlProd&&mlProd.key==='prod_p12_lgb42');
-  a.equal(mlProd.matchesProductionRule??mlProd.isProdActive,true,'生产规则对照行存在，但候选不冒充生产启用');
   for(const r of mlRows.slice(1)){
     a.equal(r.n+r.rejectedN,mlBase.n,`${r.key} 保留数+剔除数须严格等于主信号基线`);
   }
-  const mg=mlDiag.marginalOnRoute12;
-  a.ok(mg&&mg.route12BaseN===mlP12.n,'路线一/二通过子集上的 LGB 边际剔除诊断须与 p12_only 样本数对齐');
-  a.equal(mg.keptAt42N+mg.marginalRejectedAt42N,mlP12.n,'p12_only 通过集须精确划分为 LGB>=0.42 保留集 + LGB<0.42 边际剔除集');
-  a.ok(mlDiag.walkForwardAblation&&Array.isArray(mlDiag.walkForwardAblation.rows)&&mlDiag.walkForwardAblation.rows.length===6,'必须输出纯过去滚动前推 Walk-Forward 6 行消融对照');
-  a.equal(mlDiag.walkForwardAblation.rows[0].n,mlDiag.walkForwardMetrics.oosSignals);
-  a.ok(typeof mlDiag.probabilityTargetNotice==='string'&&mlDiag.probabilityTargetNotice.includes('幅度'),'必须诚实披露样本加权概率口径');
+  a.ok(mlProd.meanR>mlBase.meanR,'生产联立 LightGBM 元标签过滤后单笔净期望提升');
+  a.ok(mlProd.rejectedMeanR<0,'被路线一/二+LightGBM 剔除的子集净期望为负');
 
-  const modelFile=JSON.parse(fs.readFileSync(path.join(__dirname,resolveModelArtifact(v)),'utf8'));
-  const productionModel=JSON.parse(fs.readFileSync(path.join(__dirname,'meta-label-model.json'),'utf8'));
-  assertOfflineSnapshot(v,modelFile,MetaLabelCore,productionModel);
-  const previousModel=MetaLabelCore.getActiveModel();
-  try{
-    a.equal(MetaLabelCore.setActiveModel(productionModel),true,'公开激活 API 仅激活当前生产产物，不激活候选');
-    a.equal(MetaLabelCore.getActiveModel().modelSha256,productionModel.modelSha256);
-  }finally{a.equal(MetaLabelCore.setActiveModel(previousModel),true)}
+  const modelFile=JSON.parse(fs.readFileSync(path.join(__dirname,'meta-label-model.json'),'utf8'));
   a.equal(modelFile.schemaVersion,1);
   a.equal(modelFile.datasetSha256,v.scope.datasetSha256);
   a.equal(modelFile.modelSha256,v.scope.metaModelSha256);
-  a.equal(MetaLabelCore.isValidModel(MetaLabelCore.DEFAULT_MODEL,true),true);
+  a.equal(MetaLabelCore.DEFAULT_MODEL.modelSha256,modelFile.modelSha256,'前端内嵌模型指纹须与离线产物 meta-label-model.json 100% 同步');
 });
 
 test('multi-oi-snapshot.json：多所持仓加总、占比归一与 8h 等效费率极差数学自洽',()=>{
@@ -281,7 +273,7 @@ test('离线验证工作流与服务端定时配置齐全',()=>{
   a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/gex-snapshot.service')));
   a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/gex-snapshot.timer')));
   a.ok(fs.existsSync(path.join(__dirname,'tools/tokyo/gex-snapshot.sh')));
-  a.match(wf,/(?:meta-label-(?:model|candidate)\.json|offline-candidate\.py)/,'工作流显式使用模型产物或候选隔离包装器');
+  a.match(wf,/meta-label-model\.json/);
 });
 
 test('路线三跨语言 1e-12 精度同构：Python offline-validator 与 JS MetaLabelCore 的 12 维特征、LightGBM 树路径贡献、NaN 分支及 LR 概率严格恒等',()=>{
@@ -291,9 +283,6 @@ test('路线三跨语言 1e-12 精度同构：Python offline-validator 与 JS Me
   for(const cmd of ['python','python3']){
     try{execFileSync(cmd,['--version'],{stdio:'ignore'});py=cmd;break}catch(e){}
   }
-  const snapshot=JSON.parse(fs.readFileSync(path.join(__dirname,'validation.json'),'utf8'));
-  const externalModel=JSON.parse(fs.readFileSync(path.join(__dirname,resolveModelArtifact(snapshot)),'utf8'));
-  a.equal(MetaLabelCore.isValidModel(externalModel,true),true,'跨语言双方必须使用同一严格校验的外部模型');
   const H=MetaLabelCore.HOUR_MS,M5=OrderFlowCore.FIVE_M_MS;
   const bars1h=Array.from({length:110},(_,i)=>{
     const c=180+i*0.28+Math.sin(i*0.39)*5.4+Math.cos(i*0.17)*2.1;
@@ -339,8 +328,7 @@ repo = Path(sys.argv[1])
 spec = importlib.util.spec_from_file_location('ov', repo / 'offline-validator.py')
 ov = importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
 payload = json.load(sys.stdin)
-model_artifact = json.loads((repo / 'validation.json').read_text(encoding='utf8'))['scope'].get('metaModelArtifact', 'meta-label-model.json')
-model = json.loads((repo / model_artifact).read_text(encoding='utf8'))
+model = json.loads((repo / 'meta-label-model.json').read_text(encoding='utf8'))
 
 def run_extract(bs, m5, is_long, en, tp1):
     h = np.array([b['h'] for b in bs], dtype=float)
@@ -377,8 +365,8 @@ print(json.dumps({
       if(pyCase.vec[j]===null)a.equal(jsF.vector[j],null,`${tag}.feat[${j}] null`);
       else a.ok(Math.abs(jsF.vector[j]-pyCase.vec[j])<1e-12,`${tag}.feat[${j}]: js=${jsF.vector[j]} py=${pyCase.vec[j]}`);
     }
-    const jsLgb=MetaLabelCore.evalLgbModel(externalModel.lightgbm,jsF.vector);
-    const jsLr=MetaLabelCore.evalLrModel(externalModel.logisticRegression,jsF.vector);
+    const jsLgb=MetaLabelCore.evalLgbModel(MetaLabelCore.DEFAULT_MODEL.lightgbm,jsF.vector);
+    const jsLr=MetaLabelCore.evalLrModel(MetaLabelCore.DEFAULT_MODEL.logisticRegression,jsF.vector);
     a.ok(Math.abs(jsLgb.prob-pyCase.lgb[0])<1e-12,`${tag}.lgb.prob`);
     a.ok(Math.abs(jsLgb.rawMargin-pyCase.lgb[1])<1e-12,`${tag}.lgb.rawMargin`);
     a.ok(Math.abs(jsLgb.baseMargin-pyCase.lgb[2])<1e-12,`${tag}.lgb.baseMargin`);
@@ -391,40 +379,4 @@ print(json.dumps({
       a.ok(Math.abs(jsLr.contribs[j]-pyCase.lr[3][j])<1e-12,`${tag}.lr.contrib[${j}]`);
     }
   }
-
-  /* M1 & M2 回归门禁：1h O/H/L/baseVolume 扰动必须改变 datasetSha256；全列 NaN 时固定 12 维插补与标准化器严禁删列 */
-  const pyBoundCode=`
-import importlib.util, json, sys, numpy as np
-from pathlib import Path
-repo = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location('ov', repo / 'offline-validator.py')
-ov = importlib.util.module_from_file = importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
-H = ov.HOUR_MS
-base_b = [{'sym':'TESTUSDT','px_d':{0:100.0},'oi_d':{0:1000.0},'oi_h':{H:1000.0},'bars_1h':[[0,100.0,105.0,95.0,102.0,50.0,5100.0,120,2800.0]],'bars_5m':{}}]
-sha0 = ov.summarize_bundle_provenance(base_b)['datasetSha256']
-diffs = []
-for idx in (1, 2, 3, 5):
-    b2 = json.loads(json.dumps(base_b))
-    b2[0]['px_d'] = {int(k):v for k,v in b2[0]['px_d'].items()}
-    b2[0]['oi_d'] = {int(k):v for k,v in b2[0]['oi_d'].items()}
-    b2[0]['oi_h'] = {int(k):v for k,v in b2[0]['oi_h'].items()}
-    b2[0]['bars_5m'] = {}
-    b2[0]['bars_1h'][0][idx] *= 1.1
-    diffs.append(ov.summarize_bundle_provenance(b2)['datasetSha256'] != sha0)
-
-X = np.random.RandomState(42).randn(40, 12)
-X[:, 10] = np.nan
-X[:, 11] = np.nan
-imp = ov._FixedDimMedianImputer().fit(X)
-sc = ov._FixedDimStandardScaler().fit(imp.transform(X))
-Xt = sc.transform(imp.transform(X))
-print(json.dumps({'m2Diffs': diffs, 'medLen': len(imp.statistics_), 'meanLen': len(sc.mean_), 'scaleLen': len(sc.scale_), 'xtShape': list(Xt.shape), 'allFinite': bool(np.all(np.isfinite(Xt)))}))
-`;
-  const boundRes=JSON.parse(execFileSync(py,['-B','-c',pyBoundCode,__dirname],{encoding:'utf8'}));
-  a.deepEqual(boundRes.m2Diffs,[true,true,true,true],'1h open/high/low/baseVolume 任何一项变化均须改变 datasetSha256');
-  a.equal(boundRes.medLen,12);
-  a.equal(boundRes.meanLen,12);
-  a.equal(boundRes.scaleLen,12);
-  a.deepEqual(boundRes.xtShape,[40,12]);
-  a.equal(boundRes.allFinite,true);
 });

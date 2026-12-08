@@ -128,11 +128,6 @@
     }
     return {records:out,archivedCnt};
   }
-  let mainStorageErr='',cfStorageErr='';
-  function syncStorageErr(){
-    DECIDE.storageErr=[mainStorageErr,cfStorageErr].filter(Boolean).join('；');
-  }
-
   function saveLedger(){
     const fullSnapshot=DECIDE.ledger.slice();
     const active=[],terminal=[];
@@ -160,36 +155,31 @@
         localStorage.setItem(LEDGER_ARCHIVE_KEY,JSON.stringify(deduped));
       }catch(arcErr){
         DECIDE.ledger=fullSnapshot;
-        mainStorageErr='本地归档库写入失败（存储空间不足）：已保留全部内存账本记录，请及时点击导出备份';
-        syncStorageErr();
+        DECIDE.storageErr='本地归档库写入失败（存储空间不足）：已保留全部内存账本记录，请及时点击导出备份';
         try{localStorage.setItem(LEDGER_KEY,JSON.stringify(fullSnapshot))}catch(eMain){}
-        if(typeof toast==='function')toast(mainStorageErr);
+        if(typeof toast==='function')toast(DECIDE.storageErr);
         return false;
       }
       const trimmed=fullSnapshot.filter(t=>keepSet.has(t));
       try{
         localStorage.setItem(LEDGER_KEY,JSON.stringify(trimmed));
         DECIDE.ledger=trimmed;
-        mainStorageErr='';
-        syncStorageErr();
+        DECIDE.storageErr='';
         return true;
       }catch(mainErr){
         DECIDE.ledger=fullSnapshot;
-        mainStorageErr='主账本持久化写入失败（存储空间不足）：已保留全部内存记录';
-        syncStorageErr();
-        if(typeof toast==='function')toast(mainStorageErr);
+        DECIDE.storageErr='主账本持久化写入失败（存储空间不足）：已保留全部内存记录';
+        if(typeof toast==='function')toast(DECIDE.storageErr);
         return false;
       }
     }
     try{
       localStorage.setItem(LEDGER_KEY,JSON.stringify(fullSnapshot));
-      mainStorageErr='';
-      syncStorageErr();
+      DECIDE.storageErr='';
       return true;
     }catch(e){
-      mainStorageErr='账本存储写入失败：'+(e&&e.message||e);
-      syncStorageErr();
-      if(typeof toast==='function')toast(mainStorageErr);
+      DECIDE.storageErr='账本存储写入失败：'+(e&&e.message||e);
+      if(typeof toast==='function')toast(DECIDE.storageErr);
       return false;
     }
   }
@@ -204,13 +194,9 @@
     try{
       localStorage.setItem(LEDGER_COUNTERFACTUAL_KEY,JSON.stringify(next));
       DECIDE.counterfactualLedger=next;
-      cfStorageErr='';
-      syncStorageErr();
       return true;
     }catch(e){
-      cfStorageErr='反事实纸面队列存储写入失败：'+(e&&e.message||e);
-      syncStorageErr();
-      if(typeof toast==='function')toast(cfStorageErr);
+      DECIDE.storageErr='反事实纸面队列存储写入失败：'+(e&&e.message||e);
       return false;
     }
   }
@@ -748,13 +734,6 @@
         const cvdRatio=cvd4/q4;
         const shockDump=ret4<=-1.6&&lc[li]<le20[li]&&cvdRatio<-0.04;
         const shockPump=ret4>=1.6&&lc[li]>le20[li]&&cvdRatio>0.04;
-        /* 改进1：识别 BTC 1h 冲顶巨量主动卖盘派发（即使现价仍高于滞后 EMA20，如 1h 净主动 Delta<=-10% 且收阴/长上影，30天仅占 2.1% 时段但市价追多均亏 -0.466R） */
-        const b1h=isSwing?lClosed[li]:hClosed[hi];
-        const b1hQ=(b1h&&fin(b1h.q)&&b1h.q>0)?b1h.q:0;
-        const b1hDeltaPct=(!isSk&&b1hQ>0&&fin(b1h.delta))?(b1h.delta/b1hQ*100):0;
-        const b1hRng=b1h?Math.max(1e-9,b1h.h-b1h.l):1;
-        const climaxDump=!isSk&&b1hQ>0&&b1hDeltaPct<=-10.0&&(b1h.c<b1h.o||(b1h.c-b1h.l)/b1hRng<=0.45);
-        const climaxPump=!isSk&&b1hQ>0&&lc[li]<le20[li]&&b1hDeltaPct>=10.0&&(b1h.c>b1h.o||(b1h.h-b1h.c)/b1hRng<=0.45);
         const h4Bull=hc[hi]>=he20[hi]||(lc[li]>le20[li]&&le20[li]>le50[li]&&hc[hi]>he50[hi]);
         const h4Bear=hc[hi]<=he20[hi]||hc[hi]<he50[hi];
         const strictBull=isSk?(lc[li]>=le20[li]):(isSwing?(lc[li]>le20[li]&&le20[li]>=le50[li]*0.995&&h4Bull):(lc[li]>le20[li]&&(lc[li]>le50[li]||hc[hi]>he20[hi])));
@@ -772,10 +751,10 @@
           recoveryBear:!!(!strictBear&&recoveryBear),
           htfBull:hc[hi]>he20[hi]&&he20[hi]>=he50[hi],
           htfBear:hc[hi]<he20[hi]&&he20[hi]<=he50[hi],
-          ret4,ret12,ret48,cvdRatio,b1hDeltaPct,climaxDump,climaxPump,shockDump,shockPump,closedBars:lClosed,closedHtf:hClosed
+          ret4,ret12,ret48,cvdRatio,shockDump,shockPump,closedBars:lClosed,closedHtf:hClosed
         };
       }catch(e){
-        return {usable:false,error:String(e.message||e),bull:false,bear:false,htfBull:false,htfBear:false,ret4:0,ret48:0,cvdRatio:0,b1hDeltaPct:0,climaxDump:false,climaxPump:false,shockDump:false,shockPump:false,closedBars:null,closedHtf:null};
+        return {usable:false,error:String(e.message||e),bull:false,bear:false,htfBull:false,htfBear:false,ret4:0,ret48:0,cvdRatio:0,shockDump:false,shockPump:false,closedBars:null,closedHtf:null};
       }
     };
     const [cB,sB]=await Promise.all([
@@ -862,10 +841,9 @@
     DECIDE.regime={
       crypto:{
         btcChg:btc.chg,ethChg:eth.chg,bias:cryptoBias,
-        shockDump:cBench.shockDump,shockPump:cBench.shockPump,climaxDump:!!cBench.climaxDump,climaxPump:!!cBench.climaxPump,
+        shockDump:cBench.shockDump,shockPump:cBench.shockPump,
         label:cBench.usable!==true?'BTC基准K线不可用 · 暂停方向判定'
              :cBench.shockDump?'🛡️ BTC 短线放量急跌熔断护盾开启（自动拦截逆势市价接飞刀做多）'
-             :cBench.climaxDump?`⚠️ BTC 1h 出现巨量主动卖盘派发 (Delta ${cBench.b1hDeltaPct.toFixed(1)}%) · 保留多头候选但已自动禁追市价，转为下方支撑低吸并撤除破位风险挂单`
              :cBench.shockPump?'🛡️ BTC 短线逼空急拉护盾开启（自动拦截逆势摸顶市价做空）'
              :cBench.htfBull?'大小周期共振多头排列（优先顺势做多强势龙头与扫损收回）'
              :cBench.recoveryBull?'📈 大盘右侧企稳主升（执行周期收复EMA50/吊灯翻多，放行主流顺势与回踩多单，逆4h均线自动配0.5R半仓护盾）'
@@ -1030,9 +1008,7 @@
     const e10=calcEmaSeries(closes,10),e20=calcEmaSeries(closes,20),e50=calcEmaSeries(closes,50);
     const atrArr=calcAtrSeries(closedLtf,14),adxArr=calcAdxSeries(closedLtf,14),rsiArr=calcRsiSeries(closes,14);
     const hc=closedHtf.map(b=>b.c),he10=calcEmaSeries(hc,10),he20=calcEmaSeries(hc,20),he50=calcEmaSeries(hc,50);
-    const hAdxArr=calcAdxSeries(closedHtf,14);
     const hi=closedHtf.length-1;
-    const htfAdx=fin(hAdxArr[hi])?hAdxArr[hi]:20;
     const canRs=(typeof SmcCore!=='undefined'&&typeof SmcCore.calcRegimeSwitch==='function');
     const rsData=(canRs&&n>=60)?SmcCore.calcRegimeSwitch(closedLtf):null;
     const hRs=(canRs&&closedHtf.length>=60)?SmcCore.calcRegimeSwitch(closedHtf):null;
@@ -1348,20 +1324,17 @@
       for(let k=lastIdx-8;k<=lastIdx;k++){if(closedLtf[k].l<swLo8)swLo8=closedLtf[k].l;if(closedLtf[k].h>swHi8)swHi8=closedLtf[k].h}
       if(isLong&&trendStrL&&lastB.c>e10[lastIdx]&&e10[lastIdx]>e20[lastIdx]&&e20[lastIdx]>e20[lastIdx-3]&&(e20[lastIdx]>e50[lastIdx]||(lastB.c>e50[lastIdx]&&rsData?.chanDir?.[lastIdx]===1))&&(cvd4Pct>=0||lastB.delta>0)&&rsiArr[lastIdx]>=50&&rsiArr[lastIdx]<=(indLeaderLong?76:74)){
         const useE50Flip=(lastB.c>e50[lastIdx]&&e50[lastIdx]>e10[lastIdx]&&e50[lastIdx]<livePx-atr*0.15);
-        /* 改进3A：淘汰胜率仅 49.7% 的浅层 EMA10 盲挂单，下移至 EMA15 (EMA10/20中轴) 与锚定 AVWAP 结构支撑带，增厚防插针安全垫 */
-        const midEmaL=(bench.climaxDump||bench.shockDump)?e20[lastIdx]:0.5*(e10[lastIdx]+e20[lastIdx]);
-        const avFloorL=(fin(avRef)&&avRef>=e20[lastIdx]*0.995&&avRef<livePx-atr*0.25)?Math.min(midEmaL,avRef):midEmaL;
-        const supRef=useE50Flip?e50[lastIdx]:avFloorL;
-        const pullPx=Math.min(supRef,livePx-atr*0.30);
-        if(pullPx>=e20[lastIdx]*0.993&&(livePx-pullPx)<=maxLimDistAbs){
+        const supRef=useE50Flip?e50[lastIdx]:e10[lastIdx];
+        const pullPx=Math.min(supRef,livePx-atr*0.20);
+        if(pullPx>=e20[lastIdx]*0.995&&(livePx-pullPx)<=maxLimDistAbs){
           const sl=Math.min(swLo8-atr*slBuf,pullPx-atr*slAtr,pullPx*(1-minStopPct));
           if(pullPx>sl&&(pullPx-sl)/pullPx<=effMaxStopPct){
             const halfProtect=rightSideHalfRisk||useCryptoBenchForSk||indLeaderLong;
-            const supLabel=useE50Flip?'EMA50突破回踩位':'EMA15/20与AVWAP结构支撑带';
+            const supLabel=useE50Flip?'EMA50突破回踩位':'EMA10顺势支撑带';
             archetype={
               tier:(wfStats.limPass&&wfStats.wr>=65&&!halfProtect)?'S':'A',
               tag:'主升回踩支撑低吸',execMode:'limit',entry:pullPx,sl,indep:halfProtect,
-              entryReason:`已突破进入主升通道（EMA10>EMA20 斜率向上），拒绝浅层半山腰接单，在 ${supLabel} (${fmtScale(pullPx,livePx)}) 预埋深层结构低吸单${halfProtect?'（配0.5R半仓护盾）':''}`,
+              entryReason:`已突破进入主升通道（EMA10>EMA20 斜率向上），拒绝高位盲目追涨，在 ${supLabel} (${fmtScale(pullPx,livePx)}) 预埋顺势回踩低吸单${halfProtect?'（配0.5R半仓护盾）':''}`,
               slReason:`跌破 8 根摆动低点 (${fmtScale(swLo8,pullPx)}) - ${slBuf}ATR 与 ${slAtr}ATR 宽保护`,
               baseScore:34
             };
@@ -1369,18 +1342,16 @@
         }
       }else if(!isLong&&trendStrS&&lastB.c<e10[lastIdx]&&e10[lastIdx]<e20[lastIdx]&&e20[lastIdx]<e20[lastIdx-3]&&(e20[lastIdx]<e50[lastIdx]||(lastB.c<e50[lastIdx]&&rsData?.chanDir?.[lastIdx]===-1))&&(cvd4Pct<=0||lastB.delta<0)&&rsiArr[lastIdx]<=50&&rsiArr[lastIdx]>=26){
         const useE50Flip=(lastB.c<e50[lastIdx]&&e50[lastIdx]<e10[lastIdx]&&e50[lastIdx]>livePx+atr*0.15);
-        const midEmaS=(bench.climaxPump||bench.shockPump)?e20[lastIdx]:0.5*(e10[lastIdx]+e20[lastIdx]);
-        const avCeilS=(fin(avRef)&&avRef<=e20[lastIdx]*1.005&&avRef>livePx+atr*0.25)?Math.max(midEmaS,avRef):midEmaS;
-        const resRef=useE50Flip?e50[lastIdx]:avCeilS;
-        const pullPx=Math.max(resRef,livePx+atr*0.30);
-        if(pullPx<=e20[lastIdx]*1.007&&(pullPx-livePx)<=maxLimDistAbs){
+        const resRef=useE50Flip?e50[lastIdx]:e10[lastIdx];
+        const pullPx=Math.max(resRef,livePx+atr*0.20);
+        if(pullPx<=e20[lastIdx]*1.005&&(pullPx-livePx)<=maxLimDistAbs){
           const sl=Math.max(swHi8+atr*slBuf,pullPx+atr*slAtr,pullPx*(1+minStopPct));
           if(sl>pullPx&&(sl-pullPx)/pullPx<=maxStopPct){
-            const supLabel=useE50Flip?'EMA50破位反抽位':'EMA15/20与AVWAP结构压力带';
+            const supLabel=useE50Flip?'EMA50破位反抽位':'EMA10顺势压力带';
             archetype={
               tier:(wfStats.limPass&&wfStats.wr>=65&&!rightSideHalfRisk)?'S':'A',
               tag:'主跌反抽压力高空',execMode:'limit',entry:pullPx,sl,indep:rightSideHalfRisk||useCryptoBenchForSk,
-              entryReason:`主跌通道运行中（EMA10<EMA20 斜率向下），拒绝浅层盲追，在 ${supLabel} (${fmtScale(pullPx,livePx)}) 预埋深层反抽高空单`,
+              entryReason:`主跌通道运行中（EMA10<EMA20 斜率向下），拒绝底部盲追，在 ${supLabel} (${fmtScale(pullPx,livePx)}) 预埋反抽高空单`,
               slReason:`突破 8 根摆动高点 (${fmtScale(swHi8,pullPx)}) + ${slBuf}ATR 与 ${slAtr}ATR 宽保护`,
               baseScore:34
             };
@@ -1390,36 +1361,6 @@
     }
 
     if(!archetype)return null;
-    /* 改进1 & 改进2（零砍单柔性转单）：不提高淘汰门槛、不减少候选信号数量；
-       仅当命中以下山顶追高场景时，自动将市价追入柔性降级为回踩 EMA20/AVWAP 结构支撑限价单：
-       1) BTC 1h 刚出现巨量主动卖盘派发 (climaxDump/shockDump，仅占 2.1% 时段)；
-       2) 短线拉离 EMA20 超过 1.55 ATR 且 RSI>65 过热延伸（如 DOGE +1.86ATR/RSI 67.5）；
-       3) 15m 日内模式下，其 1h 大周期 ADX<18 且 EMA20<EMA50 尚未成形，属末端弱势补涨（如 LINK 1h ADX=16.5）。 */
-    if(archetype.execMode==='market'){
-      const benchClimaxAgainst=(!isSk||isCryptoEq247)&&(isLong?(bench.climaxDump||bench.shockDump):(bench.climaxPump||bench.shockPump));
-      const overExtendedChase=(distE20Atr>(indLeaderLong?1.95:1.55))&&(isLong?rsiArr[lastIdx]>(indLeaderLong?69:65):rsiArr[lastIdx]<35);
-      const weakHtfLaggard=(!isSwing&&htfAdx<18&&(isLong?he20[hi]<he50[hi]:he20[hi]>he50[hi]));
-      if(benchClimaxAgainst||overExtendedChase||weakHtfLaggard){
-        const rawRisk=Math.abs(archetype.entry-archetype.sl);
-        const maxPullAllowed=Math.min(maxLimDistAbs,rawRisk*0.85);
-        let safeLim;
-        if(isLong){
-          const anchorL=fin(avRef)&&avRef<livePx-atr*0.25?Math.max(e20[lastIdx],avRef):e20[lastIdx]*1.003;
-          safeLim=Math.max(livePx-maxPullAllowed,archetype.sl+Math.max(atr*0.85,livePx*minStopPct),Math.min(livePx-atr*0.32,anchorL));
-        }else{
-          const anchorS=fin(avRef)&&avRef>livePx+atr*0.25?Math.min(e20[lastIdx],avRef):e20[lastIdx]*0.997;
-          safeLim=Math.min(livePx+maxPullAllowed,archetype.sl-Math.max(atr*0.85,livePx*minStopPct),Math.max(livePx+atr*0.32,anchorS));
-        }
-        if(isLong?(safeLim>archetype.sl&&safeLim<livePx):(safeLim<archetype.sl&&safeLim>livePx)){
-          const whyDelay=benchClimaxAgainst?`BTC 1h主动${isLong?'卖盘派发':'买盘逼空'} (${(bench.b1hDeltaPct||0).toFixed(1)}%)`
-            :(weakHtfLaggard?`1h趋势偏弱 (ADX ${htfAdx.toFixed(0)} 且均线未多头排列)`
-            :`短线拉离EMA20达 ${distE20Atr.toFixed(2)}ATR (RSI ${rsiArr[lastIdx].toFixed(0)})`);
-          archetype.execMode='limit';
-          archetype.entry=safeLim;
-          archetype.entryReason=`${archetype.entryReason}；触发防山顶追高保护（${whyDelay}），保留信号并已自动由市价追单转为回踩结构支撑限价单 (${fmtScale(safeLim,livePx)})`;
-        }
-      }
-    }
     if(archetype.execMode==='market'&&!hasFreshQuote)return null;
 
     const entry=archetype.entry,sl=archetype.sl,execMode=archetype.execMode;
@@ -1607,7 +1548,7 @@
     if(!(estExpR>=0.08))return null;
 
     const invalidNote=execMode==='limit'
-      ?`挂单有效窗口 8 根 K 线；若未成交前先触及 ${fmtScale(tp1,entry)} 或遇 BTC 1h 巨量主动${isLong?'卖盘破位(Delta≤-10%)':'买盘逼空(Delta≥+10%)'} 则立即撤单，严禁破位接飞刀`
+      ?`挂单有效窗口 8 根 K 线；若未成交而价格先触及 ${fmtScale(tp1,entry)} 则自动撤单，严禁追单`
       :`已按闭线确认触发；若破硬止损 ${fmtScale(sl,entry)} 无条件离场，达 TP1 立即平 ${Math.round(TP1_WEIGHT*100)}% 并将余仓止损移至保本价`;
 
     const indepLeader=!!(archetype.indep||stopPct>maxStopPct||(isLong&&!bench.bull&&meta.excess24>=8.0)||(isLong&&meta.fr!=null&&meta.fr>=0.00060));
@@ -2080,30 +2021,20 @@
       try{
         const nowMs=Date.now();
         const rawLtf=await decisionGet(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(p.sym)}&interval=${ltfIv}&limit=${ltfLim}`,12000).catch(()=>null);
-        const rawClosedLtf=mlCore.parseClosedBarsStrict(rawLtf,ltfMs,nowMs);
-        const rawLastEndT=rawClosedLtf.length?rawClosedLtf[rawClosedLtf.length-1].endT:null;
-        const closedLtf=p.isStock?stripFlatBars(rawClosedLtf,true):rawClosedLtf;
-        const expEnd=Math.floor(nowMs/ltfMs)*ltfMs-1;
+        let closedLtf=mlCore.parseClosedBarsStrict(rawLtf,ltfMs,nowMs);
+        if(p.isStock)closedLtf=stripFlatBars(closedLtf,true);
+        const expEnd=p.isStock?undefined:(Math.floor(nowMs/ltfMs)*ltfMs-1);
         const f5=(p.microFlow&&p.microFlow._flow5m)?p.microFlow._flow5m:null;
-        /* O2：元标签入口独立复核 5m 微观流时效 (<=615s 且非未来时间)，绝不盲信上游早期布尔标记 */
-        const f5MaxAgeMs=2*300000+15000;
-        const f5Fresh=!!(f5&&f5.usable===true&&(!fin(f5.asOf)||(f5.asOf<=nowMs+5000&&nowMs-f5.asOf<=f5MaxAgeMs)));
-        const microOk=!!(p.microFlow&&p.microFlow.usable&&p.microFlow.verified&&f5Fresh);
-        /* O1：明确模型资产域（仅加密永续）与战法域（仅顺势回踩/反抽固定障碍结构），域外与陈旧股票一律禁止标 verified 或硬否决/升 S */
-        const isNonPullback=(typeof p.tag==='string'&&p.tag.length>0&&!/(回踩|反抽)/.test(p.tag));
+        const microOk=!!(p.microFlow&&p.microFlow.usable&&p.microFlow.verified);
         const mlRes=mlCore.evaluateCandidate(closedLtf,p.side,{
           intervalMs:ltfMs,
           entry:p.entry,
           tp1:p.tp1,
-          flow5m:f5Fresh?f5:(f5?{...f5,usable:false,reason:'stale_5m_flow'}:null),
+          flow5m:f5,
           microVerified:microOk,
-          asOf:nowMs,
-          rawLastEndT,
+          asOf:p.isStock?undefined:nowMs,
           expectedClosedEnd:expEnd,
           isCrossTimeframe:!isSwing,
-          isStock:!!p.isStock,
-          isOutOfDomain:!!(p.isStock||isNonPullback),
-          setupTag:p.tag||null,
           context:'plan'
         });
         if(mlRes.usable&&mlRes.hardVeto){
@@ -2157,27 +2088,6 @@
     try{
       await auditLedgerTrades(false);
       const cands=await gatherUniverse();
-      /* 改进3B（防破位接飞刀动态撤单）：在最新已闭合 5m 账本复盘完成后，对仍未成交的 pending 加密限价挂单，
-         若此刻 BTC 刚触发 1h 巨量主动卖盘派发/急跌熔断 (climaxDump / shockDump)，在瀑布砸穿挂单价前自动保护性撤单 */
-      const cbNow=DECIDE.benchData&&DECIDE.benchData.crypto;
-      if(cbNow&&cbNow.usable){
-        let knifeCancelled=0;
-        const nowCancel=Date.now();
-        for(const t of DECIDE.ledger){
-          if(t&&t.status==='pending'&&t.execMode==='limit'&&!t.isStock){
-            if(t.side==='long'&&(cbNow.climaxDump||cbNow.shockDump)){
-              t.status='cancelled';t.closedAt=nowCancel;t.auditComplete=true;t.auditError=null;
-              t.note=`[防接飞刀自动撤单] BTC 1h巨量主动卖盘破位 (${(cbNow.b1hDeltaPct||0).toFixed(1)}%)，已在瀑布砸穿前撤除未成交低吸挂单`;
-              knifeCancelled++;
-            }else if(t.side==='short'&&(cbNow.climaxPump||cbNow.shockPump)){
-              t.status='cancelled';t.closedAt=nowCancel;t.auditComplete=true;t.auditError=null;
-              t.note=`[防逼空自动撤单] BTC 1h巨量主动买盘反扑 (+${(cbNow.b1hDeltaPct||0).toFixed(1)}%)，已撤除未成交高空挂单`;
-              knifeCancelled++;
-            }
-          }
-        }
-        if(knifeCancelled>0)saveLedger();
-      }
       DECIDE.progress={done:0,total:cands.length,phase:'闭线订单流与30天因果高胜率回测验真'};
       decideRender();
       let rawFound=[];

@@ -25,7 +25,6 @@ jobs:
       - name: Checkout main
         uses: actions/checkout@v4
         with:
-          ref: main
           fetch-depth: 1
 
       - name: Set up Node.js
@@ -44,17 +43,17 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -r requirements.txt
-          python3 -m py_compile multi-oi-collector.py offline-validator.py tools/gen_smc_golden.py tools/build_deploy_zip.py tools/snapshot-publish.py tools/offline-candidate.py
+          python3 -m py_compile multi-oi-collector.py offline-validator.py tools/gen_smc_golden.py tools/build_deploy_zip.py
 
       - name: Collect multi-venue OI snapshot
         run: |
           python3 multi-oi-collector.py --use-ccxt --output multi-oi-snapshot.json
 
-      - name: Run candidate-only vectorized offline validation
+      - name: Run vectorized offline validation
         env:
           UNIVERSE: ${{ inputs.universe || '30' }}
         run: |
-          python3 tools/offline-candidate.py --universe "$UNIVERSE"
+          python3 offline-validator.py --universe "$UNIVERSE" --output validation.json --model-output meta-label-model.json
 
       - name: Rebuild deploy ZIP and verify full regression and schema tests
         run: |
@@ -65,6 +64,14 @@ jobs:
 
       - name: Commit updated snapshots
         run: |
-          # Publish current research results and candidate weights only.
-          # Production meta-label-model.json and embedded fallback stay unchanged.
-          python3 tools/snapshot-publish.py --attempts 3 --candidate-only
+          git config user.name 'oi-radar-validator[bot]'
+          git config user.email 'oi-radar-validator[bot]@users.noreply.github.com'
+          git pull --rebase origin main
+          python3 tools/build_deploy_zip.py
+          git add multi-oi-snapshot.json validation.json meta-label-model.json oi-radar-deploy.zip
+          if git diff --cached --quiet; then
+            echo 'Snapshots unchanged; no commit needed.'
+          else
+            git commit -m "chore: refresh offline validation and multi-venue OI"
+            git push origin HEAD:main
+          fi

@@ -15,7 +15,7 @@ API = 'https://www.binance.com'
 DAY_MS = 86400 * 1000
 HOUR_MS = 3600 * 1000
 FIVE_M_MS = 300 * 1000
-ABLATION_SPEC_VERSION = 'avwap-vp-intersect-v2+micro-5m-strict-v2+meta-lgb-lr-v2'
+ABLATION_SPEC_VERSION = 'avwap-vp-intersect-v2+micro-5m-strict-v2+meta-lgb-lr-v1'
 META_FEATURE_SPEC = [
     {'key': 'atr_pct', 'label': '1h ATR波动占比%', 'mono': -1},
     {'key': 'atr_rank72', 'label': '72h波动分位秩', 'mono': -1},
@@ -688,13 +688,7 @@ def summarize_bundle_provenance(bundles):
             'd': [[k, round(px_d[k], 8), round(oi_d[k], 4)] for k in d_keys],
             'h': [
                 [
-                    int(r[0]),
-                    round(float(r[1]), 8),
-                    round(float(r[2]), 8),
-                    round(float(r[3]), 8),
-                    round(float(r[4]), 8),
-                    round(float(r[5]), 6) if len(r) > 5 and r[5] is not None else None,
-                    round(float(oi_h.get(int(r[0]) + HOUR_MS, 0.0)), 6),
+                    int(r[0]), round(float(r[4]), 8), round(float(oi_h.get(int(r[0]) + HOUR_MS, 0.0)), 6),
                     round(float(r[6]), 4) if len(r) > 6 and r[6] is not None else None,
                     int(r[7]) if len(r) > 7 and r[7] is not None else None,
                     round(float(r[8]), 4) if len(r) > 8 and r[8] is not None else None,
@@ -1345,156 +1339,15 @@ def eval_serialized_lr(model_lr, x_vec):
     return prob, logit, float(model_lr['intercept']), contribs
 
 
-class _FixedDimMedianImputer:
-    """固定维度中位数插补器：即使某特征列在训练折内 100% 为 NaN，也严格保留全部 D 列并以 0.0 兜底，
-    杜绝 SimpleImputer 默认丢弃全空列导致后续逻辑回归权重错位或越界。
-    """
-
-    def __init__(self):
-        self.statistics_ = None
-
-    def fit(self, X_arr):
-        arr = np.asarray(X_arr, dtype=float)
-        d = arr.shape[1]
-        meds = np.zeros(d, dtype=float)
-        for j in range(d):
-            col = arr[:, j]
-            fin = col[np.isfinite(col)]
-            meds[j] = float(np.median(fin)) if fin.size > 0 else 0.0
-        self.statistics_ = meds
-        return self
-
-    def transform(self, X_arr):
-        arr = np.asarray(X_arr, dtype=float).copy()
-        for j in range(arr.shape[1]):
-            mask = ~np.isfinite(arr[:, j])
-            if np.any(mask):
-                arr[mask, j] = self.statistics_[j]
-        return arr
-
-    def fit_transform(self, X_arr):
-        return self.fit(X_arr).transform(X_arr)
-
-
-class _FixedDimStandardScaler:
-    """固定维度标准化器：零方差或全常数列 scale_ 置 1.0，严格保留全部 D 列维度。"""
-
-    def __init__(self):
-        self.mean_ = None
-        self.scale_ = None
-
-    def fit(self, X_arr):
-        arr = np.asarray(X_arr, dtype=float)
-        self.mean_ = np.mean(arr, axis=0, dtype=float)
-        raw_sd = np.std(arr, axis=0, ddof=0, dtype=float)
-        self.scale_ = np.where(raw_sd > 1e-12, raw_sd, 1.0)
-        return self
-
-    def transform(self, X_arr):
-        arr = np.asarray(X_arr, dtype=float)
-        return (arr - self.mean_) / self.scale_
-
-    def fit_transform(self, X_arr):
-        return self.fit(X_arr).transform(X_arr)
-
-
-def _js_num_str(x):
-    """按 ECMAScript Number::toString 规范序列化有限浮点数，使跨语言 JSON SHA-256 逐字节一致。"""
-    xf = float(x)
-    if not math.isfinite(xf):
-        return 'null'
-    if xf == 0.0:
-        return '0'
-    neg = '-' if xf < 0.0 else ''
-    s = repr(abs(xf))
-    if 'e' in s or 'E' in s:
-        mant, exp_s = s.lower().split('e')
-        exp10 = int(exp_s)
-    else:
-        mant, exp10 = s, 0
-    if '.' in mant:
-        ip, fp = mant.split('.')
-        digits = (ip + fp).lstrip('0')
-        p = exp10 - len(fp)
-    else:
-        digits = mant.lstrip('0')
-        p = exp10
-    while len(digits) > 1 and digits.endswith('0'):
-        digits = digits[:-1]
-        p += 1
-    L = len(digits)
-    n = L + p
-    e = n - 1
-    if L <= n <= 21:
-        body = digits + ('0' * (n - L))
-    elif 0 < n <= 21:
-        body = digits[:n] + '.' + digits[n:]
-    elif -5 <= n <= 0:
-        body = '0.' + ('0' * (-n)) + digits
-    else:
-        m_str = digits[0] if L == 1 else (digits[0] + '.' + digits[1:])
-        body = f"{m_str}e{'+' + str(e) if e >= 0 else str(e)}"
-    return neg + body
-
-
-def _js_canonical_json(obj):
-    """递归按键名排序并采用与 JS JSON.stringify 完全一致的数值字面量输出紧凑 JSON。"""
-    if obj is None:
-        return 'null'
-    if isinstance(obj, bool):
-        return 'true' if obj else 'false'
-    if isinstance(obj, int):
-        return str(obj)
-    if isinstance(obj, float):
-        return _js_num_str(obj)
-    if isinstance(obj, str):
-        return json.dumps(obj, ensure_ascii=False, separators=(',', ':'))
-    if isinstance(obj, (list, tuple)):
-        return '[' + ','.join(_js_canonical_json(v) for v in obj) + ']'
-    if isinstance(obj, dict):
-        items = [
-            json.dumps(str(k), ensure_ascii=False, separators=(',', ':')) + ':' + _js_canonical_json(obj[k])
-            for k in sorted(obj.keys())
-        ]
-        return '{' + ','.join(items) + '}'
-    raise TypeError(f'Unsupported canonical JSON type: {type(obj)!r}')
-
-
-def _summarize_ablation_subset(pool, key_r, lbl_r, pred_r, active_r=False):
-    total_n = len(pool)
-    kept = np.array([e['r'] for e in pool if pred_r(e)], dtype=float)
-    rej = np.array([e['r'] for e in pool if not pred_r(e)], dtype=float)
-    nk = int(kept.size)
-    nr = int(rej.size)
-    wins_k = kept[kept > 0]
-    loss_k = kept[kept <= 0]
-    pf_k = float(np.sum(wins_k) / abs(np.sum(loss_k))) if (nk > 0 and loss_k.size > 0 and np.sum(loss_k) < 0) else None
-    se_k = float(np.std(kept, ddof=1) / math.sqrt(nk)) if nk > 1 else None
-    mr_k = float(np.mean(kept)) if nk else None
-    ts_k = (mr_k / se_k) if (mr_k is not None and se_k and se_k > 1e-12) else None
-    return {
-        'key': key_r,
-        'label': lbl_r,
-        'n': nk,
-        'retainPct': round(nk / total_n * 100.0, 1) if total_n > 0 else 0.0,
-        'winRate': round(float(np.mean(kept > 0) * 100.0), 1) if nk else None,
-        'meanR': round(mr_k, 3) if mr_k is not None else None,
-        'totR': round(float(np.sum(kept)), 2) if nk else 0.0,
-        'pf': round(pf_k, 2) if pf_k is not None else None,
-        'tStat': round(ts_k, 2) if ts_k is not None else None,
-        'rejectedN': nr,
-        'rejectedMeanR': round(float(np.mean(rej)), 3) if nr else None,
-        'isProdActive': active_r,
-    }
-
-
 def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct=0.10):
     """路线三：三重障碍元标签（Triple-Barrier Meta-Labeling）严格零前视 Purged OOF + 历史完结滚动前推实证，
     同步训练并导出浅树单调约束 LightGBM 与 L2 逻辑回归对照模型产物。
     """
     import lightgbm as lgb
+    from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
+    from sklearn.preprocessing import StandardScaler
 
     cost_frac = cost_pct / 100.0
     events = []
@@ -1635,8 +1488,8 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
 
     def fit_pair(tr_idx):
         sw = compute_uniqueness_weights(t_open[tr_idx], t_close[tr_idx], r[tr_idx])
-        imp = _FixedDimMedianImputer()
-        sc = _FixedDimStandardScaler()
+        imp = SimpleImputer(strategy='median')
+        sc = StandardScaler()
         X_tr_imp = imp.fit_transform(X[tr_idx])
         X_tr_sc = sc.fit_transform(X_tr_imp)
         lr = LogisticRegression(C=0.15, max_iter=500, random_state=42)
@@ -1671,7 +1524,6 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
     # 2. Strictly Past-Only Expanding Walk-Forward (严格满足 max(train.t_close) <= min(test.t_open))
     wf_lr = np.full(n, np.nan)
     wf_lgb = np.full(n, np.nan)
-    wf_prev = np.full(n, np.nan)
     warmup = int(n * 0.35)
     step = max(25, (n - warmup) // 8)
     for s_idx in range(warmup, n, step):
@@ -1685,77 +1537,14 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
         (imp, sc, lr), clf = fit_pair(tr)
         wf_lr[te] = lr.predict_proba(sc.transform(imp.transform(X[te])))[:, 1]
         wf_lgb[te] = clf.predict_proba(X[te])[:, 1]
-        wf_prev[te] = float(np.mean(y[tr]))
-
-    for idx_e, ev in enumerate(events):
-        ev['oof_lr'] = float(oof_lr[idx_e])
-        ev['oof_lgb'] = float(oof_lgb[idx_e])
-        ev['wf_lr'] = float(wf_lr[idx_e]) if np.isfinite(wf_lr[idx_e]) else None
-        ev['wf_lgb'] = float(wf_lgb[idx_e]) if np.isfinite(wf_lgb[idx_e]) else None
-
-    row_defs = [
-        ('primary_base', '0. 主模型基线：顺势 EMA20 回踩（无二级门禁与元标签过滤）', lambda e: True, False),
-        ('lr_oof_50', '1. 对照基线：L2 逻辑回归元标签（Purged OOF P_lr ≥ 0.50 · 线性超平面）', lambda e: e['oof_lr'] >= 0.50, False),
-        ('lgb_oof_50', '2. 单模型过滤：LightGBM 元标签（Purged OOF P_lgb ≥ 0.50 · 浅树单调约束）', lambda e: e['oof_lgb'] >= 0.50, False),
-        ('p12_only', '3. 同事件集路线一/二硬门禁基线（AVWAP+筹码+5m防陷阱 · 无元标签过滤）', lambda e: e['p2_ok'], False),
-        ('prod_p12_lgb42', '4. 路线一/二硬门禁 × LightGBM 尾部剔除（Purged OOF P_lgb ≥ 0.42 生产联立）', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.42, True),
-        ('prod_p12_lgb53', '5. └─ 其中：路线一/二通过 × LightGBM 高确信优选层（Purged OOF P_lgb ≥ 0.53）', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.53, False),
-    ]
-    ab_rows = [_summarize_ablation_subset(events, key_r, lbl_r, pred_r, active_r) for key_r, lbl_r, pred_r, active_r in row_defs]
-
-    # 路线一/二通过子集上的 LightGBM 边际剔除诊断（同事件集直接对照 p12_only -> prod_p12_lgb42 / lgb53）
-    p12_pool = [e for e in events if e['p2_ok']]
-    p12_kept42 = np.array([e['r'] for e in p12_pool if e['oof_lgb'] >= 0.42], dtype=float)
-    p12_rej42 = np.array([e['r'] for e in p12_pool if e['oof_lgb'] < 0.42], dtype=float)
-    p12_kept53 = np.array([e['r'] for e in p12_pool if e['oof_lgb'] >= 0.53], dtype=float)
-    p12_rej53 = np.array([e['r'] for e in p12_pool if e['oof_lgb'] < 0.53], dtype=float)
-    p12_all_r = np.array([e['r'] for e in p12_pool], dtype=float)
-    marginal_on_p12 = {
-        'route12BaseN': int(p12_all_r.size),
-        'route12WinRate': round(float(np.mean(p12_all_r > 0) * 100.0), 1) if p12_all_r.size else None,
-        'route12MeanR': round(float(np.mean(p12_all_r)), 3) if p12_all_r.size else None,
-        'route12TotR': round(float(np.sum(p12_all_r)), 2) if p12_all_r.size else 0.0,
-        'keptAt42N': int(p12_kept42.size),
-        'keptAt42WinRate': round(float(np.mean(p12_kept42 > 0) * 100.0), 1) if p12_kept42.size else None,
-        'keptAt42MeanR': round(float(np.mean(p12_kept42)), 3) if p12_kept42.size else None,
-        'keptAt42TotR': round(float(np.sum(p12_kept42)), 2) if p12_kept42.size else 0.0,
-        'marginalRejectedAt42N': int(p12_rej42.size),
-        'marginalRejectedAt42WinRate': round(float(np.mean(p12_rej42 > 0) * 100.0), 1) if p12_rej42.size else None,
-        'marginalRejectedAt42MeanR': round(float(np.mean(p12_rej42)), 3) if p12_rej42.size else None,
-        'marginalRejectedAt42TotR': round(float(np.sum(p12_rej42)), 2) if p12_rej42.size else 0.0,
-        'meanRDeltaVsRoute12': round(float(np.mean(p12_kept42) - np.mean(p12_all_r)), 4) if (p12_kept42.size and p12_all_r.size) else None,
-        'keptAt53N': int(p12_kept53.size),
-        'keptAt53MeanR': round(float(np.mean(p12_kept53)), 3) if p12_kept53.size else None,
-        'marginalRejectedAt53N': int(p12_rej53.size),
-        'marginalRejectedAt53MeanR': round(float(np.mean(p12_rej53)), 3) if p12_rej53.size else None,
-    }
 
     wf_valid = np.isfinite(wf_lr) & np.isfinite(wf_lgb)
-    wf_pool = [events[idx] for idx in np.where(wf_valid)[0]]
-    wf_row_defs = [
-        ('wf_primary_base', '0. 纯过去滚动样本外全集（无二级门禁与元标签过滤）', lambda e: True, False),
-        ('wf_lr_50', '1. 纯过去滚动样本外：L2 逻辑回归（Past-Only WF P_lr ≥ 0.50）', lambda e: e['wf_lr'] >= 0.50, False),
-        ('wf_lgb_50', '2. 纯过去滚动样本外：LightGBM（Past-Only WF P_lgb ≥ 0.50）', lambda e: e['wf_lgb'] >= 0.50, False),
-        ('wf_p12_only', '3. 纯过去滚动样本外：同事件集路线一/二硬门禁基线（无元标签过滤）', lambda e: e['p2_ok'], False),
-        ('wf_prod_p12_lgb42', '4. 纯过去滚动样本外：路线一/二 × LightGBM 联立（WF P_lgb ≥ 0.42）', lambda e: e['p2_ok'] and e['wf_lgb'] >= 0.42, True),
-        ('wf_prod_p12_lgb53', '5. └─ 纯过去滚动样本外：路线一/二 × LightGBM 高确信层（WF P_lgb ≥ 0.53）', lambda e: e['p2_ok'] and e['wf_lgb'] >= 0.53, False),
-    ]
-    wf_ab_rows = [_summarize_ablation_subset(wf_pool, k_w, l_w, p_w, a_w) for k_w, l_w, p_w, a_w in wf_row_defs] if wf_pool else []
-
-    sw_full_desc = compute_uniqueness_weights(t_open, t_close, r)
-    weighted_pos_rate = float(np.sum(sw_full_desc * y) / np.sum(sw_full_desc)) if np.sum(sw_full_desc) > 0 else float(np.mean(y))
     diagnostics = {
         'evalProtocol': 'purged_5fold_embargo6h_plus_strict_past_walkforward',
         'embargoHours': 6,
         'totalPrimarySignals': n,
         'micro5mAlignedSignals': int(sum(1 for e in events if e['has_5m'])),
         'purgedCountPerFold': purged_per_fold,
-        'unweightedPositiveRatePct': round(float(np.mean(y) * 100.0), 2),
-        'weightedTargetCenterPct': round(weighted_pos_rate * 100.0, 2),
-        'probabilityTargetNotice': (
-            '训练目标采用并发唯一度 × |R| 幅度样本加权（单笔止损 -1R 权重显著高于 TP1 部分止盈小盈单），'
-            '故输出概率 P_lgb/P_lr 度量风险幅度加权下的正期望排序/风控分层信号，校准中心低于未加权原始命中率，不直接等于未校准原始胜率频率。'
-        ),
         'oofMetrics': {
             'logisticRegression': {
                 'rocAuc': round(float(roc_auc_score(y, oof_lr)), 4),
@@ -1770,7 +1559,6 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
         },
         'walkForwardMetrics': {
             'oosSignals': int(np.sum(wf_valid)),
-            'pastOnlyPrevalenceBrier': round(float(brier_score_loss(y[wf_valid], wf_prev[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
             'logisticRegression': {
                 'rocAuc': round(float(roc_auc_score(y[wf_valid], wf_lr[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
                 'brierScore': round(float(brier_score_loss(y[wf_valid], wf_lr[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
@@ -1780,13 +1568,45 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
                 'brierScore': round(float(brier_score_loss(y[wf_valid], wf_lgb[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
             },
         },
-        'marginalOnRoute12': marginal_on_p12,
-        'walkForwardAblation': {
-            'oosSignals': len(wf_pool),
-            'note': '严格满足 max(train.t_close) <= min(test.t_open) 的纯过去滚动扩张窗口（零未来折样本参与训练）。',
-            'rows': wf_ab_rows,
-        },
     }
+
+    for idx_e, ev in enumerate(events):
+        ev['oof_lr'] = float(oof_lr[idx_e])
+        ev['oof_lgb'] = float(oof_lgb[idx_e])
+
+    row_defs = [
+        ('primary_base', '0. 主模型基线：顺势 EMA20 回踩（无元标签与二级过滤）', lambda e: True, False),
+        ('lr_oof_50', '1. 对照基线：L2 逻辑回归元标签（Purged OOF P_lr ≥ 0.50 · 线性超平面）', lambda e: e['oof_lr'] >= 0.50, False),
+        ('lgb_oof_50', '2. 单模型过滤：LightGBM 元标签（Purged OOF P_lgb ≥ 0.50 · 浅树单调约束）', lambda e: e['oof_lgb'] >= 0.50, False),
+        ('prod_p12_lgb42', '3. 路线一/二硬门禁 × LightGBM 尾部劣质单剔除（P_lgb ≥ 0.42 生产联立）', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.42, True),
+        ('prod_p12_lgb53', '4. └─ 其中：路线一/二通过 × LightGBM 高确信优选层（P_lgb ≥ 0.53）', lambda e: e['p2_ok'] and e['oof_lgb'] >= 0.53, False),
+    ]
+    ab_rows = []
+    for key_r, lbl_r, pred_r, active_r in row_defs:
+        kept = np.array([e['r'] for e in events if pred_r(e)], dtype=float)
+        rej = np.array([e['r'] for e in events if not pred_r(e)], dtype=float)
+        nk = int(kept.size)
+        nr = int(rej.size)
+        wins_k = kept[kept > 0]
+        loss_k = kept[kept <= 0]
+        pf_k = float(np.sum(wins_k) / abs(np.sum(loss_k))) if (nk > 0 and loss_k.size > 0 and np.sum(loss_k) < 0) else None
+        se_k = float(np.std(kept, ddof=1) / math.sqrt(nk)) if nk > 1 else None
+        mr_k = float(np.mean(kept)) if nk else None
+        ts_k = (mr_k / se_k) if (mr_k is not None and se_k and se_k > 1e-12) else None
+        ab_rows.append({
+            'key': key_r,
+            'label': lbl_r,
+            'n': nk,
+            'retainPct': round(nk / n * 100.0, 1),
+            'winRate': round(float(np.mean(kept > 0) * 100.0), 1) if nk else None,
+            'meanR': round(mr_k, 3) if mr_k is not None else None,
+            'totR': round(float(np.sum(kept)), 2) if nk else 0.0,
+            'pf': round(pf_k, 2) if pf_k is not None else None,
+            'tStat': round(ts_k, 2) if ts_k is not None else None,
+            'rejectedN': nr,
+            'rejectedMeanR': round(float(np.mean(rej)), 3) if nr else None,
+            'isProdActive': active_r,
+        })
 
     # 3. 训练全量并发唯一度加权模型并导出纯静态前端零依赖 JSON 模型产物
     (imp_all, sc_all, lr_all), clf_all = fit_pair(np.arange(n))
@@ -1836,7 +1656,7 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
             'intercept': float(lr_all.intercept_[0]),
         },
     }
-    model_sha = hashlib.sha256(_js_canonical_json(core_body).encode('utf8')).hexdigest()
+    model_sha = hashlib.sha256(json.dumps(core_body, sort_keys=True, separators=(',', ':')).encode('utf8')).hexdigest()
     model_artifact = {
         **core_body,
         'generatedAt': int(time.time() * 1000),
@@ -1844,14 +1664,10 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
         'trainingSummary': {
             'sampleCount': n,
             'positiveRatePct': round(float(np.mean(y) * 100.0), 2),
-            'weightedTargetCenterPct': diagnostics['weightedTargetCenterPct'],
             'roundTripCostBps': round(cost_pct * 100.0, 1),
             **diagnostics,
         },
-        'scopeNotice': (
-            '本模型仅针对加密永续 1h 顺势回踩三重障碍（TP1=0.80R平72%推保本+48h时间止损，扣10bps成本）离线训练；'
-            '输出概率经并发唯一度与 |R| 幅度加权用于排序/风控分层（非未校准原始命中频率），跨战法/跨周期/美股域外场景仅作描述性展示，不触发生产门控。'
-        ),
+        'scopeNotice': '本模型针对 1h 顺势回踩三重障碍（TP1=0.80R平72%推保本+48h时间止损，扣10bps成本）离线训练，仅作二级开仓概率过滤与仓位参考，不替代前向影子账本核验或承诺实盘胜率。',
     }
 
     # 自校验：确认导出 JSON 推理器与原生 LightGBM C++ / scikit-learn 预测误差 < 1e-12
@@ -1944,15 +1760,12 @@ def main():
             'rows': micro_rows,
         },
         'metaLabelAblation': {
-            'title': '路线三三重障碍元标签消融实证：浅树单调约束 LightGBM vs L2 逻辑回归基线对照（Purged OOF + 纯过去滚动前推）',
+            'title': '路线三三重障碍元标签消融实证：浅树单调约束 LightGBM vs L2 逻辑回归基线对照（Purged OOF 严格样本外）',
             'note': (
-                f"基于 López de Prado 三重障碍与并发唯一度 × |R| 幅度加权（未加权正例率 {meta_diag['unweightedPositiveRatePct']:.1f}% -> 加权校准中心 {meta_diag['weightedTargetCenterPct']:.1f}%，故 P_lgb/P_lr 用于正期望排序与风控分层，不直接等于未校准原始胜率频率）。"
-                f"同事件集路线一/二通过子集（{meta_diag['marginalOnRoute12']['route12BaseN']}笔，均 {meta_diag['marginalOnRoute12']['route12MeanR']:+.3f}R）叠 P_lgb≥0.42 后保留 {meta_diag['marginalOnRoute12']['keptAt42N']}笔（均 {meta_diag['marginalOnRoute12']['keptAt42MeanR']:+.3f}R），"
-                f"边际剔除 {meta_diag['marginalOnRoute12']['marginalRejectedAt42N']}笔（均 {meta_diag['marginalOnRoute12']['marginalRejectedAt42MeanR'] if meta_diag['marginalOnRoute12']['marginalRejectedAt42MeanR'] is not None else 0.0:+.3f}R）；"
-                f"Purged OOF AUC LGB {meta_diag['oofMetrics']['lightgbm']['rocAuc']:.4f} vs LR {meta_diag['oofMetrics']['logisticRegression']['rocAuc']:.4f}，"
-                f"OOF Brier LGB {meta_diag['oofMetrics']['lightgbm']['brierScore']:.4f} vs LR {meta_diag['oofMetrics']['logisticRegression']['brierScore']:.4f}，"
-                f"纯过去滚动前推 WF({meta_diag['walkForwardMetrics']['oosSignals']}笔) Brier LGB {meta_diag['walkForwardMetrics']['lightgbm']['brierScore']:.4f} vs LR {meta_diag['walkForwardMetrics']['logisticRegression']['brierScore']:.4f}"
-                f"（纯过去滚动历史基准率 Brier {meta_diag['walkForwardMetrics']['pastOnlyPrevalenceBrier']:.4f}）。"
+                f"基于 López de Prado 三重障碍与并发唯一度样本加权，全部评估概率均出自严格剔除 48h 持仓重叠 + 6h 隔离期的 Purged 5-Fold 样本外预测 "
+                f"(OOF AUC: LightGBM {meta_diag['oofMetrics']['lightgbm']['rocAuc']:.4f} vs LR {meta_diag['oofMetrics']['logisticRegression']['rocAuc']:.4f}；"
+                f"OOF Brier: LightGBM {meta_diag['oofMetrics']['lightgbm']['brierScore']:.4f} vs LR {meta_diag['oofMetrics']['logisticRegression']['brierScore']:.4f}；"
+                f"仅历史完结滚动前推 WF Brier: LightGBM {meta_diag['walkForwardMetrics']['lightgbm']['brierScore']:.4f} vs LR {meta_diag['walkForwardMetrics']['logisticRegression']['brierScore']:.4f})。"
             ),
             'diagnostics': meta_diag,
             'featureImportance': meta_model['features'],

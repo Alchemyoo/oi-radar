@@ -66,9 +66,7 @@
  function mapExportRow(t,isCounterfactual){
   const s=t.marketState,valid=fin(t.openedAt)&&fin(s.observedAt)&&s.observedAt<=t.openedAt&&t.openedAt-s.observedAt<=maxStateLagMs(s);
   const closed=CLOSED_STATUSES.includes(t.status)&&t.auditComplete&&!t.auditError&&t.replayVersion===1&&fin(t.realizedR);
-  const isCf=!!(isCounterfactual||t.counterfactual);
-  const strat=t.strategy||t.profile||t.tag||t.strategyTag||'legacy_structure';
-  return {...t,symbol:t.symbol||t.sym||'UNKNOWN',counterfactual:isCf,gateDecision:isCf?(t.gateDecision||'block_high_trend'):'allow',timeframe:tf(s?.ltf?.intervalMs),strategy:strat,archetype:t.archetype||t.tag||'unknown',state:s,entryTime:t.openedAt,observedAt:s.observedAt,recordMode:valid?s.recordMode:'stale-context',r:closed?t.realizedR:null,status:closed?'closed':'open'};
+  return {...t,symbol:t.symbol||t.sym||'UNKNOWN',counterfactual:!!(isCounterfactual||t.counterfactual),gateDecision:(isCounterfactual||t.counterfactual)?(t.gateDecision||'block_high_trend'):'allow',strategy:t.strategy||t.profile||'legacy_structure',archetype:t.archetype||t.tag||'unknown',state:s,entryTime:t.openedAt,observedAt:s.observedAt,recordMode:valid?s.recordMode:'stale-context',r:closed?t.realizedR:null,status:closed?'closed':'open'};
  }
  function exportPayload(records,counterfactualRecords){
   const mainOut=(records||[]).filter(t=>t&&t.marketState).map(t=>mapExportRow(t,false));

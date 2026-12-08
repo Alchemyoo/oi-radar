@@ -29,30 +29,6 @@ DEFAULT_US_TICKERS = [
 def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
-
-def expiry_utc_ms(exp_str, src_name=""):
-    """按期权交易场所计算精确交割截止 UTC 毫秒时间戳：
-    - Deribit 加密期权：到期日 08:00:00 UTC；
-    - 美股/ETF 期权 (Yahoo / Nasdaq)：到期日纽约 16:00 ET（夏令时 EDT 20:00 UTC，冬令时 EST 21:00 UTC）。
-    """
-    if not isinstance(exp_str, str) or not re.match(r"^\d{4}-\d{2}-\d{2}$", exp_str):
-        return None
-    try:
-        yr, mon, day = int(exp_str[:4]), int(exp_str[5:7]), int(exp_str[8:10])
-        if "deribit" in str(src_name or "").lower():
-            dt = datetime.datetime(yr, mon, day, 8, 0, 0, tzinfo=datetime.timezone.utc)
-            return int(dt.timestamp() * 1000)
-        # US DST: 2nd Sunday of March .. 1st Sunday of November
-        mar1_wd = datetime.date(yr, 3, 1).weekday()  # Mon=0..Sun=6
-        dst_start = 1 + ((6 - mar1_wd) % 7) + 7
-        nov1_wd = datetime.date(yr, 11, 1).weekday()
-        dst_end = 1 + ((6 - nov1_wd) % 7)
-        is_dst = (3 < mon < 11) or (mon == 3 and day >= dst_start) or (mon == 11 and day < dst_end)
-        dt = datetime.datetime(yr, mon, day, 20 if is_dst else 21, 0, 0, tzinfo=datetime.timezone.utc)
-        return int(dt.timestamp() * 1000)
-    except Exception:
-        return None
-
 def norm_cdf(x):
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
@@ -212,13 +188,9 @@ def compute_metrics(sym, src_name, spot, contracts, mult=100.0):
                 best_loss = loss; best_k = p_settle
         return best_k
 
-    # Expirations table (top 6 chronological unexpired expirations with meaningful OI)
-    now_calc_ms = int(time.time() * 1000)
+    # Expirations table (top 6 chronological expirations with meaningful OI)
     exps_out = []
-    for exp in sorted_exps:
-        exp_ms_chk = expiry_utc_ms(exp, src_name)
-        if exp_ms_chk is not None and now_calc_ms >= exp_ms_chk:
-            continue
+    for exp in sorted_exps[:6]:
         em = exp_map[exp]
         tot = em["c"] + em["p"]
         if tot <= 0: continue
@@ -227,10 +199,6 @@ def compute_metrics(sym, src_name, spot, contracts, mult=100.0):
         cw_e = max(em["k_oi"].keys(), key=lambda k: em["k_cg"].get(k, 0.0) * 1e-6 + em["k_oi"][k][0] * 1e-3)
         pw_e = max(em["k_oi"].keys(), key=lambda k: em["k_pg"].get(k, 0.0) * 1e-6 + em["k_oi"][k][1] * 1e-3)
         exps_out.append([exp, round(tot, 1), round(em["c"], 1), round(em["p"], 1), pcr_e, mp_e, cw_e, pw_e])
-        if len(exps_out) >= 6:
-            break
-    if not exps_out:
-        return None
 
     # Compact Strikes list ([k, call_oi, put_oi, net_gex_m]) within +-45% sorted by strike (max 34)
     k_list = sorted([k for k in strike_map if 0.55 * spot <= k <= 1.55 * spot])
@@ -243,8 +211,6 @@ def compute_metrics(sym, src_name, spot, contracts, mult=100.0):
     tot_p = sum(v[1] for v in strike_map.values())
     # Primary expiration Max Pain (largest OI expiration)
     main_exp = max(exps_out, key=lambda x: x[1]) if exps_out else None
-    main_exp_str = main_exp[0] if main_exp else None
-    expires_at_ms = expiry_utc_ms(main_exp_str, src_name) if main_exp_str else None
 
     return {
         "sym": sym,
@@ -259,8 +225,7 @@ def compute_metrics(sym, src_name, spot, contracts, mult=100.0):
         "buy25": round(p25[1], 4) if p25 else None,
         "sell25": round(c25[1], 4) if c25 else None,
         "maxPain": main_exp[5] if main_exp else None,
-        "mainExp": main_exp_str,
-        "expiresAt": expires_at_ms,
+        "mainExp": main_exp[0] if main_exp else None,
         "strikes": strikes_out,
         "exps": exps_out
     }
@@ -464,24 +429,13 @@ def main():
                     continue
                 s_ts = s.get("updatedAt") if isinstance(s.get("updatedAt"), (int, float)) else old_top_ts
                 main_exp = s.get("mainExp")
-                raw_exp_ms = s.get("expiresAt")
-                valid_raw_exp = int(raw_exp_ms) if (not isinstance(raw_exp_ms, bool) and isinstance(raw_exp_ms, (int, float)) and raw_exp_ms > 0) else None
-                calc_exp_ms = expiry_utc_ms(main_exp, s.get("src"))
-                if valid_raw_exp is not None and calc_exp_ms is not None:
-                    exp_ms = min(valid_raw_exp, calc_exp_ms)
-                else:
-                    exp_ms = calc_exp_ms if calc_exp_ms is not None else valid_raw_exp
-                # 严禁将主力交割时刻已过（含同日 Deribit 08:00 UTC 已交割）或超过 72 小时的历史旧快照混入合并池
-                if exp_ms is not None and now_run_ms >= exp_ms:
-                    continue
+                # 严禁将主力交割日已过期或超过 72 小时的历史旧快照混入合并池，且严格保留原采集时间戳不洗白
                 if isinstance(main_exp, str) and len(main_exp) == 10 and main_exp < today_utc:
                     continue
                 if not s_ts or (now_run_ms - int(s_ts)) > 72 * 3600 * 1000:
                     continue
                 s_copy = dict(s)
                 s_copy["updatedAt"] = int(s_ts)
-                if exp_ms is not None:
-                    s_copy["expiresAt"] = exp_ms
                 items[s["sym"]] = s_copy
             log(f"Loaded {len(items)} unexpired symbols from {args.out} for merge")
         except Exception as e:
