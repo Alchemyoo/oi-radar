@@ -361,6 +361,48 @@ const SmcCore=(function(){
       margin10x,marginPctOfAcct,liqDistPct,liqPrice,stopRoePct,unitLossRoePct,margin5x:notional/5
     };
   }
+  /* 结构优先·按计划最大损失反推允许杠杆：L_allowed = maxLossUsd / [marginUsd * (stopPct + costFrac)]
+     优先保留完整结构失效位不缩窗/不强移 SL；仅计算计划风险（不含跳价/资金费/风险档保证）。 */
+  function calcRiskAllowedLeverage(opts){
+    opts=opts||{};
+    const marginUsd=Math.max(10,parseFloat(opts.marginUsd)||500);
+    const maxLossUsd=Math.max(5,parseFloat(opts.maxLossUsd)||100);
+    const stopPct=parseFloat(opts.stopPct);
+    const costFrac=Math.max(0,parseFloat(opts.costFrac)||0);
+    const maxExchangeLev=Math.max(1,Math.min(125,Math.round(parseFloat(opts.maxExchangeLev)||20)));
+    if(!(Number.isFinite(stopPct)&&stopPct>0))return null;
+    const unitRiskPct=stopPct+costFrac;
+    if(!(unitRiskPct>0))return null;
+    const allowedLev=maxLossUsd/(marginUsd*unitRiskPct);
+    const liqSafeLev=1/(stopPct+0.022);
+    const effectiveAllowedLev=Math.min(allowedLev,maxExchangeLev,liqSafeLev);
+    const ladder=Array.isArray(opts.ladder)&&opts.ladder.length
+      ?opts.ladder.map(v=>Math.round(+v)).filter(v=>Number.isFinite(v)&&v>=1&&v<=maxExchangeLev).sort((a,b)=>a-b)
+      :[3,5,10];
+    const allowCustom=opts.allowCustom===true;
+    let chosenLev=null;
+    if(allowCustom){
+      const fl=Math.floor(effectiveAllowedLev+1e-9);
+      if(fl>=1)chosenLev=Math.min(maxExchangeLev,fl);
+    }else{
+      for(const lv of ladder){if(lv<=effectiveAllowedLev+1e-9)chosenLev=lv;}
+    }
+    if(chosenLev===null){
+      const suggestedMarginAt1x=Math.floor((maxLossUsd/unitRiskPct)*100)/100;
+      return {
+        ok:false,reason:'below_1x_budget',marginUsd,maxLossUsd,stopPct,costFrac,unitRiskPct,
+        allowedLev,liqSafeLev,effectiveAllowedLev,chosenLev:null,
+        notional:0,plannedRiskUsd:marginUsd*unitRiskPct,suggestedMarginAt1x
+      };
+    }
+    const notional=marginUsd*chosenLev;
+    const plannedRiskUsd=notional*unitRiskPct;
+    return {
+      ok:true,reason:'ok',marginUsd,maxLossUsd,stopPct,costFrac,unitRiskPct,
+      allowedLev,liqSafeLev,effectiveAllowedLev,chosenLev,
+      notional,plannedRiskUsd,suggestedMarginAt1x:null
+    };
+  }
   /* 零前视波段锚定 AVWAP：严格仅在摆动高低点完全确认后 (i >= cand + sLen) 才切换锚点，保证任意前缀截断 100% 恒等 */
   function calcAnchoredVwap(bars,sLen=6){
     const len=Array.isArray(bars)?bars.length:0;
@@ -511,7 +553,7 @@ const SmcCore=(function(){
     };
   }
 
-  return {analyze,calcRegimeSwitch,calcPositionSizing,ema:calcEma,wilderAtr:calcWilderAtr,rsi:calcRsi,adx:calcAdx,
+  return {analyze,calcRegimeSwitch,calcPositionSizing,calcRiskAllowedLeverage,ema:calcEma,wilderAtr:calcWilderAtr,rsi:calcRsi,adx:calcAdx,
     anchoredVwap:calcAnchoredVwap,volumeProfile:calcVolumeProfile,evalPathwayProfile,
     /* V1 统一指标库：图表/清算页/作战室共用，口径显式命名（smaAtr=SMC 结构用简单均值 ATR，wilderAtr=RegimeSwitch/决策用 Wilder ATR） */
     smaAtr:atr,sma:calcSma,rollingVwap:calcRollingVwap};
@@ -793,6 +835,13 @@ function riskSaveCfg(){
     const next={...prev,accountUsd:acct,maxLossUsd:maxLossVal,orderLev:levVal,riskUsd:baseRisk,feePct:+RISK.feePct,sizingMode:sMode};
     localStorage.setItem('oif_risk_cfg',JSON.stringify(next));
     if(typeof DECIDE!=='undefined'&&DECIDE){
+      const policyChanged=(
+        DECIDE.accountUsd!==acct||
+        DECIDE.maxLossUsd!==maxLossVal||
+        DECIDE.orderLev!==levVal||
+        DECIDE.sizingMode!==sMode||
+        (Number.isFinite(+RISK.feePct)&&+RISK.feePct>=0&&DECIDE.feePct!==+RISK.feePct)
+      );
       if(Number.isFinite(baseRisk)&&baseRisk>0)DECIDE.riskUsd=baseRisk;
       if(Number.isFinite(+RISK.feePct)&&+RISK.feePct>=0)DECIDE.feePct=+RISK.feePct;
       DECIDE.accountUsd=acct;
@@ -801,6 +850,7 @@ function riskSaveCfg(){
       DECIDE.maxLevCrypto=levVal;
       DECIDE.maxLevStock=levVal;
       DECIDE.sizingMode=sMode;
+      if(policyChanged&&typeof DECIDE.onPolicyChanged==='function')DECIDE.onPolicyChanged('smc_risk_cfg');
     }
   }catch(e){}
 }
@@ -877,7 +927,7 @@ function riskRender(){
       const safeCapUi=(Math.min(0.070,Math.max(0.015,(1/c.leverage)-0.022))*100).toFixed(1);
       const liqWarn=c.stopDistPct>=liqWarnPct?'<div class="banner on err" style="margin:6px 0;font-weight:600">🚨 '+c.leverage+'x 逐仓强平预警：当前止损距离 <b>-'+(c.stopDistPct*100).toFixed(2)+'%</b>（'+c.leverage+'x回撤 -'+c.stopRoePct.toFixed(0)+'%）已逼近/超过 '+c.leverage+'x 逐仓强平线（约 '+(liqDistRef*100).toFixed(1)+'%），极易先爆仓后止损！请将止损收窄至 '+safeCapUi+'% 以内或调低杠杆。</div>':'';
       const maxPriceStopAllowed=Math.max(0.0025,maxLossNow/Math.max(100,c.notional)-c.feePct);
-      const maxLossWarn=(isFixed&&c.riskUsd>maxLossNow+0.5)?'<div class="banner on err" style="margin:6px 0;font-weight:600">🚨 超出单笔止损上限：当前 '+c.leverage+'x 含费实亏 <b>$'+Math.round(c.riskUsd)+'</b> 已超过设定的 <b>$'+Math.round(maxLossNow)+'</b> 硬限！请将止损距离收窄至 <b>≤'+(maxPriceStopAllowed*100).toFixed(2)+'%</b>、调低杠杆（如 5x / 3x）或改用结构位挂单优化入场价。</div>':'';
+      const maxLossWarn=(isFixed&&c.riskUsd>maxLossNow+0.5)?'<div class="banner on err" style="margin:6px 0;font-weight:600">🚨 超出单笔止损上限：当前 '+c.leverage+'x 含费计划风险 <b>$'+Math.round(c.riskUsd)+'</b> 已超过设定的 <b>$'+Math.round(maxLossNow)+'</b> 硬限（仅作试算参考，禁止入账主影子账本）！请将止损距离收窄至 <b>≤'+(maxPriceStopAllowed*100).toFixed(2)+'%</b>、调低杠杆（如 5x / 3x）或改用结构位挂单优化入场价。</div>':'';
       const warn=c.netRR!=null&&c.netRR<1.5?'<div class="banner on warn" style="margin:6px 0">提示：扣除双边手续费后净盈亏比仅 <b>'+c.netRR.toFixed(2)+'R</b>（&lt;1.5R），直接追单性价比偏低，可考虑点选上方 OB/FVG 中轴挂回踩限价单优化入场价。</div>':'';
       const capWarn=(!isFixed&&(c.capped||c.riskScale<1))?'<div class="banner on warn" style="margin:6px 0">风控约束已生效：'+(c.riskScale<1?'仓位系数 <b>'+c.riskScale+'R</b> · ':'')+(c.capped?'触发账户 <b>'+c.maxLev+'x</b> 杠杆上限（本金 $'+Math.round(c.accountUsd)+'）· ':'')+'实际承担风险 <b>$'+c.riskUsd.toFixed(2)+'</b>。</div>':'';
       const liqStr=c.liqPrice>0?fN(c.liqPrice,c.en>=100?2:(c.en>=1?4:6)):'—';

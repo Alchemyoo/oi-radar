@@ -16,20 +16,37 @@ DAY_MS = 86400 * 1000
 HOUR_MS = 3600 * 1000
 FIVE_M_MS = 300 * 1000
 ABLATION_SPEC_VERSION = 'avwap-vp-intersect-v2+micro-5m-strict-v2+meta-lgb-lr-v1'
+FEATURE_SCHEMA_VERSION = 1
 META_FEATURE_SPEC = [
-    {'key': 'atr_pct', 'label': '1h ATR波动占比%', 'mono': -1},
-    {'key': 'atr_rank72', 'label': '72h波动分位秩', 'mono': -1},
-    {'key': 'vhf28', 'label': '28h趋势效率VHF', 'mono': 0},
-    {'key': 'adx14', 'label': 'Wilder ADX14', 'mono': 0},
-    {'key': 'rsi_dir', 'label': '顺向居中RSI14', 'mono': 0},
-    {'key': 'ema_spread_atr', 'label': '均线发散度/ATR', 'mono': 0},
-    {'key': 'dist_e20_atr', 'label': '距EMA20紧凑度/ATR', 'mono': -1},
-    {'key': 'avwap_dist_atr', 'label': '距锚定AVWAP/ATR', 'mono': 0},
-    {'key': 'vp_max_dens', 'label': '前方筹码墙峰值密度', 'mono': -1},
-    {'key': 'vp_va_pos', 'label': '相对72h POC价值区位置', 'mono': 0},
-    {'key': 'ltf_cvd4_dir', 'label': '近4柱顺向主动Delta%', 'mono': 1},
-    {'key': 'm5_flow_score', 'label': '5m被动吸收与拐点分', 'mono': 1},
+    {'key': 'atr_pct', 'label': '1h ATR波动占比%', 'mono': -1, 'unit': 'pct', 'allowMissing': False, 'version': 1},
+    {'key': 'atr_rank72', 'label': '72h波动分位秩', 'mono': -1, 'unit': 'rank', 'allowMissing': False, 'version': 1},
+    {'key': 'vhf28', 'label': '28h趋势效率VHF', 'mono': 0, 'unit': 'ratio', 'allowMissing': False, 'version': 1},
+    {'key': 'adx14', 'label': 'Wilder ADX14', 'mono': 0, 'unit': 'score', 'allowMissing': False, 'version': 1},
+    {'key': 'rsi_dir', 'label': '顺向居中RSI14', 'mono': 0, 'unit': 'score', 'allowMissing': False, 'version': 1},
+    {'key': 'ema_spread_atr', 'label': '均线发散度/ATR', 'mono': 0, 'unit': 'atr', 'allowMissing': False, 'version': 1},
+    {'key': 'dist_e20_atr', 'label': '距EMA20紧凑度/ATR', 'mono': -1, 'unit': 'atr', 'allowMissing': False, 'version': 1},
+    {'key': 'avwap_dist_atr', 'label': '距锚定AVWAP/ATR', 'mono': 0, 'unit': 'atr', 'allowMissing': False, 'version': 1},
+    {'key': 'vp_max_dens', 'label': '前方筹码墙峰值密度', 'mono': -1, 'unit': 'ratio', 'allowMissing': False, 'version': 1},
+    {'key': 'vp_va_pos', 'label': '相对72h POC价值区位置', 'mono': 0, 'unit': 'ratio', 'allowMissing': False, 'version': 1},
+    {'key': 'ltf_cvd4_dir', 'label': '近4柱顺向主动Delta%', 'mono': 1, 'unit': 'pct', 'allowMissing': True, 'version': 1},
+    {'key': 'm5_flow_score', 'label': '5m被动吸收与拐点分', 'mono': 1, 'unit': 'score', 'allowMissing': True, 'version': 1},
 ]
+
+
+def compute_feature_schema_sha():
+    """与前端 meta-label.js:FEATURE_SCHEMA_SHA 逐字节同构的 12 维特征语义指纹。"""
+    canonical_features = [
+        {
+            'index': idx,
+            'key': f['key'],
+            'unit': f['unit'],
+            'allowMissing': bool(f['allowMissing']),
+            'version': int(f.get('version', 1)),
+        }
+        for idx, f in enumerate(META_FEATURE_SPEC)
+    ]
+    body = {'schemaVersion': FEATURE_SCHEMA_VERSION, 'features': canonical_features}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':')).encode('utf8')).hexdigest()
 UA = {'User-Agent': 'Mozilla/5.0 Chrome/126.0', 'Accept': 'application/json'}
 STABLE_SKIP = {'USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT', 'USDEUSDT', 'DAIUSDT', 'BUSDUSDT'}
 
@@ -1564,6 +1581,7 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
     # 2. Strictly Past-Only Expanding Walk-Forward (严格满足 max(train.t_close) <= min(test.t_open))
     wf_lr = np.full(n, np.nan)
     wf_lgb = np.full(n, np.nan)
+    wf_const = np.full(n, np.nan)
     warmup = int(n * 0.35)
     step = max(25, (n - warmup) // 8)
     for s_idx in range(warmup, n, step):
@@ -1575,10 +1593,21 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
             continue
         assert int(np.max(t_close[tr])) <= t_cut
         (imp, sc, lr), clf = fit_pair(tr)
+        wf_const[te] = float(np.mean(y[tr]))
         wf_lr[te] = lr.predict_proba(sc.transform(transform_safe_median_imputer(imp, X[te])))[:, 1]
         wf_lgb[te] = clf.predict_proba(X[te])[:, 1]
 
-    wf_valid = np.isfinite(wf_lr) & np.isfinite(wf_lgb)
+    wf_valid = np.isfinite(wf_lr) & np.isfinite(wf_lgb) & np.isfinite(wf_const)
+    wf_brier_delta_const = None
+    wf_brier_delta_lr = None
+    if int(np.sum(wf_valid)) > 30:
+        yv = y[wf_valid].astype(float)
+        tv = t_open[wf_valid]
+        b_lgb_arr = (wf_lgb[wf_valid] - yv) ** 2
+        b_const_arr = (wf_const[wf_valid] - yv) ** 2
+        b_lr_arr = (wf_lr[wf_valid] - yv) ** 2
+        wf_brier_delta_const = paired_time_block_bootstrap(b_lgb_arr - b_const_arr, tv, lower_is_better=True)
+        wf_brier_delta_lr = paired_time_block_bootstrap(b_lgb_arr - b_lr_arr, tv, lower_is_better=True)
     diagnostics = {
         'evalProtocol': 'purged_5fold_embargo6h_plus_strict_past_walkforward',
         'embargoHours': 6,
@@ -1599,6 +1628,9 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
         },
         'walkForwardMetrics': {
             'oosSignals': int(np.sum(wf_valid)),
+            'pastOnlyConstantBaseline': {
+                'brierScore': round(float(brier_score_loss(y[wf_valid], wf_const[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
+            },
             'logisticRegression': {
                 'rocAuc': round(float(roc_auc_score(y[wf_valid], wf_lr[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
                 'brierScore': round(float(brier_score_loss(y[wf_valid], wf_lr[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
@@ -1607,6 +1639,8 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
                 'rocAuc': round(float(roc_auc_score(y[wf_valid], wf_lgb[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
                 'brierScore': round(float(brier_score_loss(y[wf_valid], wf_lgb[wf_valid])), 4) if np.sum(wf_valid) > 30 else None,
             },
+            'pairedDeltaBrierVsConst': wf_brier_delta_const,
+            'pairedDeltaBrierVsLr': wf_brier_delta_lr,
         },
     }
 
@@ -1663,6 +1697,9 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
             'index': idx_f,
             'key': f_def['key'],
             'label': f_def['label'],
+            'unit': f_def['unit'],
+            'allowMissing': bool(f_def['allowMissing']),
+            'version': int(f_def.get('version', 1)),
             'monotone': f_def['mono'],
             'gainPct': round(float(gains[idx_f]) / gain_tot * 100.0, 2),
             'splitCount': int(splits[idx_f]),
@@ -1671,6 +1708,8 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
 
     core_body = {
         'schemaVersion': 1,
+        'featureSchemaVersion': FEATURE_SCHEMA_VERSION,
+        'featureSchemaSha': compute_feature_schema_sha(),
         'modelId': 'oi-radar-metalabel-lgb-lr-v1',
         'datasetSha256': dataset_sha256,
         'ablationSpecVersion': ABLATION_SPEC_VERSION,
@@ -1722,6 +1761,390 @@ def compute_meta_labeling_validation_and_model(bundles, dataset_sha256, cost_pct
             raise RuntimeError(f'导出元标签模型序列化精度校验失败: lgb_diff={abs(ps_g-pn_g)} lr_diff={abs(ps_l-pn_l)}')
 
     return ab_rows, diagnostics, model_artifact
+
+
+# ==============================================================================
+# P1 多政策对照 (C0 / C1 / C2 / C3) · 四份分离指标 · 配对时间块 Bootstrap
+# ==============================================================================
+def calc_risk_allowed_leverage(margin_usd, max_loss_usd, stop_pct, cost_frac=0.001, ladder=(3, 5, 10), allow_custom=False, max_exchange_lev=20):
+    """与前端 SmcCore.calcRiskAllowedLeverage 严格同构的结构优先允许杠杆反推公式。
+    L_allowed = maxLossUsd / [marginUsd * (stopPct + costFrac)]，仅核算计划风险（非跳价保证）。"""
+    m = max(10.0, float(margin_usd))
+    b = max(5.0, float(max_loss_usd))
+    sp = float(stop_pct)
+    cf = max(0.0, float(cost_frac))
+    max_ex = max(1, min(125, int(round(max_exchange_lev))))
+    if not (math.isfinite(sp) and sp > 0.0):
+        return None
+    unit_risk = sp + cf
+    allowed = b / (m * unit_risk)
+    liq_safe = 1.0 / (sp + 0.022)
+    eff_allowed = min(allowed, float(max_ex), liq_safe)
+    chosen = None
+    if allow_custom:
+        fl = int(math.floor(eff_allowed + 1e-9))
+        if fl >= 1:
+            chosen = min(max_ex, fl)
+    else:
+        for lv in sorted(int(round(v)) for v in ladder if 1 <= int(round(v)) <= max_ex):
+            if lv <= eff_allowed + 1e-9:
+                chosen = lv
+    if chosen is None:
+        return {
+            'ok': False, 'reason': 'below_1x_budget', 'allowedLev': allowed,
+            'effectiveAllowedLev': eff_allowed, 'chosenLev': None, 'notional': 0.0,
+            'plannedRiskUsd': m * unit_risk, 'suggestedMarginAt1x': math.floor((b / unit_risk) * 100.0) / 100.0,
+        }
+    notional = m * chosen
+    return {
+        'ok': True, 'reason': 'ok', 'allowedLev': allowed,
+        'effectiveAllowedLev': eff_allowed, 'chosenLev': chosen,
+        'notional': notional, 'plannedRiskUsd': notional * unit_risk, 'suggestedMarginAt1x': None,
+    }
+
+
+def paired_time_block_bootstrap(diffs, timestamps_ms, block_hours=24, n_boot=500, seed=42, alpha=0.05, lower_is_better=False):
+    """按 UTC 时间块分组的配对 Bootstrap 95% 置信区间（处理跨币重叠相关性）。
+    若 CI 含 0，严格判定为「未证实改善」，绝不事后换指标。"""
+    arr = np.asarray(diffs, dtype=float)
+    ts = np.asarray(timestamps_ms, dtype=np.int64)
+    mask = np.isfinite(arr)
+    arr = arr[mask]
+    ts = ts[mask]
+    if len(arr) == 0:
+        return {'mean': None, 'ciLow': None, 'ciHigh': None, 'nSamples': 0, 'nBlocks': 0, 'improved': False, 'verdict': '样本不足'}
+    block_ms = max(1, int(block_hours)) * HOUR_MS
+    blocks = {}
+    for v, t in zip(arr, ts):
+        bk = int(t // block_ms)
+        blocks.setdefault(bk, []).append(float(v))
+    block_list = [np.asarray(v, dtype=float) for _, v in sorted(blocks.items())]
+    nb = len(block_list)
+    mean_obs = float(np.mean(arr))
+    if nb < 2:
+        return {'mean': round(mean_obs, 6), 'ciLow': None, 'ciHigh': None, 'nSamples': int(len(arr)), 'nBlocks': nb, 'improved': False, 'verdict': '时间块不足·未证实改善'}
+    rng = np.random.default_rng(seed)
+    boot_means = np.empty(n_boot, dtype=float)
+    for b in range(n_boot):
+        picks = rng.integers(0, nb, size=nb)
+        tot_sum = 0.0
+        tot_cnt = 0
+        for p in picks:
+            bv = block_list[p]
+            tot_sum += float(np.sum(bv))
+            tot_cnt += len(bv)
+        boot_means[b] = tot_sum / max(1, tot_cnt)
+    lo = float(np.quantile(boot_means, alpha / 2.0))
+    hi = float(np.quantile(boot_means, 1.0 - alpha / 2.0))
+    improved = (hi < 0.0) if lower_is_better else (lo > 0.0)
+    return {
+        'mean': round(mean_obs, 6),
+        'ciLow': round(lo, 6),
+        'ciHigh': round(hi, 6),
+        'nSamples': int(len(arr)),
+        'nBlocks': nb,
+        'improved': bool(improved),
+        'verdict': '统计显著改善' if improved else '未证实改善',
+    }
+
+
+def past_only_constant_baseline(y, t_open, t_close, eval_indices):
+    """严格 past-only 历史正例率常数概率基准：每条测试事件仅可见 t_close <= test.t_open 的已完结历史标签。"""
+    y_arr = np.asarray(y, dtype=float)
+    to = np.asarray(t_open, dtype=np.int64)
+    tc = np.asarray(t_close, dtype=np.int64)
+    preds = np.full(len(eval_indices), np.nan, dtype=float)
+    for k, idx in enumerate(eval_indices):
+        past = np.where(tc <= to[idx])[0]
+        if len(past) > 0:
+            preds[k] = float(np.mean(y_arr[past]))
+    return preds
+
+
+def _simulate_path_on_bars(bars, start_idx, side, exec_mode, entry, sl, tp1, tp2, cost_frac, wait_bars=8, max_hold=48, tp1_weight=0.72):
+    """统一保守 Bar 级路径模拟（同根先判 SL；限价包含等待期与踏空撤单；完整返回 purgeEndMs 覆盖 signal->wait->hold）。"""
+    n = len(bars)
+    is_long = side == 'long'
+    fill_idx = start_idx
+    wait_used = 0
+    if exec_mode == 'limit':
+        filled = False
+        lim_end = min(n - 1, start_idx + wait_bars)
+        for j in range(start_idx, lim_end + 1):
+            bj = bars[j]
+            # 踏空提前触及 TP1 或先击穿 SL 自动撤单
+            if (is_long and bj['h'] >= tp1) or ((not is_long) and bj['l'] <= tp1):
+                return {'fillStatus': 'cancelled', 'exitReason': 'tp1_front_run', 'waitBars': j - start_idx + 1, 'filledAt': None, 'closedAt': bj['endT'], 'purgeEndMs': bj['endT'], 'netR': None, 'unresolved': False}
+            hit_lim = (bj['l'] <= entry <= bj['h']) or (is_long and bj['l'] <= entry) or ((not is_long) and bj['h'] >= entry)
+            if hit_lim:
+                filled = True
+                fill_idx = j
+                wait_used = j - start_idx + 1
+                break
+        if not filled:
+            end_bar = bars[lim_end]
+            expired = (start_idx + wait_bars) < n
+            return {'fillStatus': 'expired' if expired else 'unresolved', 'exitReason': 'wait_expired' if expired else 'right_censored', 'waitBars': lim_end - start_idx + 1, 'filledAt': None, 'closedAt': end_bar['endT'] if expired else None, 'purgeEndMs': end_bar['endT'], 'netR': None, 'unresolved': not expired}
+
+    stop_pct = abs(entry - sl) / entry
+    unit_risk = stop_pct + cost_frac
+    if not (unit_risk > 0):
+        return {'fillStatus': 'cancelled', 'exitReason': 'invalid_risk', 'waitBars': wait_used, 'filledAt': None, 'closedAt': None, 'purgeEndMs': bars[fill_idx]['endT'], 'netR': None, 'unresolved': False}
+    rem_weight = 1.0 - tp1_weight
+    hit_tp1 = False
+    tp1_bar = -1
+    realized = 0.0
+    end_idx = min(n - 1, fill_idx + max_hold - 1)
+    for j in range(fill_idx, end_idx + 1):
+        bj = bars[j]
+        if not hit_tp1:
+            sl_hit = (bj['l'] <= sl) if is_long else (bj['h'] >= sl)
+            if sl_hit:
+                return {'fillStatus': 'filled', 'exitReason': 'sl_loss', 'waitBars': wait_used, 'filledAt': bars[fill_idx]['t'], 'closedAt': bj['endT'], 'purgeEndMs': bj['endT'], 'netR': -1.0, 'unresolved': False}
+            tp1_hit = (bj['h'] >= tp1) if is_long else (bj['l'] <= tp1)
+            if tp1_hit:
+                hit_tp1 = True
+                tp1_bar = j
+                tp1_ret = abs(tp1 - entry) / entry - cost_frac
+                realized += tp1_weight * (tp1_ret / unit_risk)
+                continue
+        else:
+            if j <= tp1_bar:
+                continue
+            be_hit = (bj['l'] <= entry) if is_long else (bj['h'] >= entry)
+            if be_hit:
+                realized += rem_weight * (-cost_frac / unit_risk)
+                return {'fillStatus': 'filled', 'exitReason': 'be_win', 'waitBars': wait_used, 'filledAt': bars[fill_idx]['t'], 'closedAt': bj['endT'], 'purgeEndMs': bj['endT'], 'netR': realized, 'unresolved': False}
+            tp2_hit = (bj['h'] >= tp2) if is_long else (bj['l'] <= tp2)
+            if tp2_hit:
+                tp2_ret = abs(tp2 - entry) / entry - cost_frac
+                realized += rem_weight * (tp2_ret / unit_risk)
+                return {'fillStatus': 'filled', 'exitReason': 'tp2_win', 'waitBars': wait_used, 'filledAt': bars[fill_idx]['t'], 'closedAt': bj['endT'], 'purgeEndMs': bj['endT'], 'netR': realized, 'unresolved': False}
+    if fill_idx + max_hold - 1 >= n:
+        return {'fillStatus': 'filled', 'exitReason': 'right_censored', 'waitBars': wait_used, 'filledAt': bars[fill_idx]['t'], 'closedAt': None, 'purgeEndMs': bars[end_idx]['endT'], 'netR': None, 'unresolved': True}
+    last_c = bars[end_idx]['c']
+    raw_ret = ((last_c - entry) / entry if is_long else (entry - last_c) / entry) - cost_frac
+    rem = rem_weight if hit_tp1 else 1.0
+    realized += rem * (raw_ret / unit_risk)
+    return {'fillStatus': 'filled', 'exitReason': 'time_exit', 'waitBars': wait_used, 'filledAt': bars[fill_idx]['t'], 'closedAt': bars[end_idx]['endT'], 'purgeEndMs': bars[end_idx]['endT'], 'netR': realized, 'unresolved': False}
+
+
+def simulate_policy_branch(bars_1h, idx, side, policy_arm, cost_frac=0.001, margin_usd=500.0, max_loss_usd=100.0):
+    """在同一个 eligible 事件 (bars_1h, idx, side) 上仿真指定政策分支 (C0 / C1 / C2 / C3)，输出四份分离指标所需字段。"""
+    n = len(bars_1h)
+    if idx < 20 or idx + 1 >= n:
+        return None
+    b = bars_1h[idx]
+    entry_raw = float(b['c'])
+    is_long = side == 'long'
+    h_arr = np.array([x['h'] for x in bars_1h[: idx + 1]], dtype=float)
+    l_arr = np.array([x['l'] for x in bars_1h[: idx + 1]], dtype=float)
+    c_arr = np.array([x['c'] for x in bars_1h[: idx + 1]], dtype=float)
+    atr = float(vec_wilder_atr(h_arr, l_arr, c_arr, 14)[-1])
+    if not (math.isfinite(atr) and atr > 0):
+        atr = entry_raw * 0.015
+    # 固定未来终点方向标签（与交易政策无关，严格独立评估方向预测）
+    dir_labels = {}
+    for h in (1, 4, 48):
+        if idx + h < n:
+            fut_c = float(bars_1h[idx + h]['c'])
+            chg = (fut_c - entry_raw) if is_long else (entry_raw - fut_c)
+            dir_labels[f'direction{h}h'] = 1 if chg > 0 else 0
+        else:
+            dir_labels[f'direction{h}h'] = None
+
+    # 完整结构 SL（8 根结构 + 1.8 ATR，至少 1.5%）
+    sw_lo8 = min(bars_1h[k]['l'] for k in range(max(0, idx - 8), idx + 1))
+    sw_hi8 = max(bars_1h[k]['h'] for k in range(max(0, idx - 8), idx + 1))
+    struct_sl = min(sw_lo8 - atr * 0.32, entry_raw - atr * 1.8, entry_raw * 0.985) if is_long else max(sw_hi8 + atr * 0.32, entry_raw + atr * 1.8, entry_raw * 1.015)
+    struct_stop_pct = abs(entry_raw - struct_sl) / entry_raw
+
+    exec_mode = 'market'
+    entry = entry_raw
+    final_sl = struct_sl
+    leverage = 10
+    admitted = True
+    rej_reason = None
+
+    if policy_arm == 'C0_full_struct':
+        leverage = 10
+    elif policy_arm == 'C1_struct_auto_lev':
+        lp = calc_risk_allowed_leverage(margin_usd, max_loss_usd, struct_stop_pct, cost_frac, ladder=(1, 2, 3, 5, 10))
+        if not lp or not lp['ok']:
+            admitted = False
+            rej_reason = 'below_1x_budget'
+            leverage = 0
+        else:
+            leverage = lp['chosenLev']
+    elif policy_arm == 'C2_precision_tight':
+        leverage = 10
+        max_sp = max(0.0025, max_loss_usd / (margin_usd * leverage) - cost_frac - 0.0001)
+        sw_lo3 = min(bars_1h[k]['l'] for k in range(max(0, idx - 3), idx + 1))
+        sw_hi3 = max(bars_1h[k]['h'] for k in range(max(0, idx - 3), idx + 1))
+        final_sl = min(sw_lo3 - atr * 0.16, entry_raw - atr * 1.15, entry_raw * 0.9945) if is_long else max(sw_hi3 + atr * 0.16, entry_raw + atr * 1.15, entry_raw * 1.0055)
+        sp_now = abs(entry - final_sl) / entry
+        if sp_now > max_sp or (atr > 0 and abs(entry - final_sl) < atr * 0.85):
+            admitted = False
+            rej_reason = 'exceeds_tight_sl_cap'
+    elif policy_arm == 'C3_struct_sniper_limit':
+        leverage = 10
+        max_sp = max(0.0025, max_loss_usd / (margin_usd * leverage) - cost_frac - 0.0001)
+        if struct_stop_pct > max_sp:
+            if struct_stop_pct <= max_sp * 1.85 and (atr * 0.85) / final_sl <= max_sp:
+                t_sp = max_sp * 0.94
+                entry = (final_sl / (1.0 - t_sp)) if is_long else (final_sl / (1.0 + t_sp))
+                exec_mode = 'limit'
+            else:
+                admitted = False
+                rej_reason = 'sniper_out_of_range'
+    else:
+        raise ValueError(f'unknown policy_arm: {policy_arm}')
+
+    stop_pct = abs(entry - final_sl) / entry
+    notional = float(margin_usd) * leverage if admitted else 0.0
+    unit_risk_usd = notional * (stop_pct + cost_frac) if admitted else 0.0
+    risk_dist = abs(entry - final_sl)
+    tp1 = (entry + risk_dist * 0.80) if is_long else (entry - risk_dist * 0.80)
+    tp2 = (entry + risk_dist * 2.10) if is_long else (entry - risk_dist * 2.10)
+
+    if not admitted:
+        return {
+            'policyArm': policy_arm, 'side': side, 'signalClosedAt': b['endT'], 'admitted': False,
+            'rejectionReason': rej_reason, 'execMode': exec_mode, 'leverage': leverage, 'notional': 0.0,
+            'structuralSL': struct_sl, 'finalSL': final_sl, 'entry': entry, 'unitRiskAtFill': 0.0,
+            'fillStatus': 'rejected_budget', 'waitBars': 0, 'netR': None, 'stress2xNetR': None,
+            'pnlUsd': None, 'unresolved': False, 'purgeEndMs': b['endT'], **dir_labels,
+        }
+
+    sim_base = _simulate_path_on_bars(bars_1h, idx + 1, side, exec_mode, entry, final_sl, tp1, tp2, cost_frac)
+    sim_2x = _simulate_path_on_bars(bars_1h, idx + 1, side, exec_mode, entry, final_sl, tp1, tp2, cost_frac * 2.0)
+    pnl_usd = (sim_base['netR'] * unit_risk_usd) if sim_base['netR'] is not None else None
+    return {
+        'policyArm': policy_arm, 'side': side, 'signalClosedAt': b['endT'], 'admitted': True,
+        'rejectionReason': None, 'execMode': exec_mode, 'leverage': leverage, 'notional': notional,
+        'structuralSL': struct_sl, 'finalSL': final_sl, 'entry': entry, 'unitRiskAtFill': unit_risk_usd,
+        'fillStatus': sim_base['fillStatus'], 'exitReason': sim_base['exitReason'], 'waitBars': sim_base['waitBars'],
+        'filledAt': sim_base['filledAt'], 'closedAt': sim_base['closedAt'], 'purgeEndMs': sim_base['purgeEndMs'],
+        'netR': sim_base['netR'], 'stress2xNetR': sim_2x['netR'], 'pnlUsd': pnl_usd,
+        'unresolved': sim_base['unresolved'], **dir_labels,
+    }
+
+
+def compute_four_metrics(records, planned_max_loss_usd=100.0):
+    """严格分列四份独立指标：方向预测 / 执行兑现 / 交易路径成功 / 风险核算，绝不混用单一胜率。"""
+    n_el = len(records)
+    # 1) 方向预测（全体成熟 eligible 事件，与是否成交或杠杆无关）
+    dir_stats = {}
+    for h in (1, 4, 48):
+        key = f'direction{h}h'
+        mature = [r for r in records if r.get(key) is not None]
+        hits = sum(1 for r in mature if r[key] == 1)
+        longs = [r[key] for r in mature if r.get('side') == 'long']
+        shorts = [r[key] for r in mature if r.get('side') == 'short']
+        bal = None
+        if longs and shorts:
+            bal = round(0.5 * (sum(longs) / len(longs) + sum(shorts) / len(shorts)) * 100.0, 2)
+        dir_stats[f'h{h}'] = {
+            'matureN': len(mature),
+            'hits': hits,
+            'hitRatePct': round(hits / len(mature) * 100.0, 2) if mature else None,
+            'balancedAccPct': bal,
+        }
+    # 2) 执行兑现
+    admitted = [r for r in records if r.get('admitted')]
+    filled = [r for r in admitted if r.get('fillStatus') == 'filled']
+    cancelled = [r for r in admitted if r.get('fillStatus') == 'cancelled']
+    expired = [r for r in admitted if r.get('fillStatus') == 'expired']
+    unresolved = [r for r in admitted if r.get('unresolved')]
+    resolved_orders = len(filled) + len(cancelled) + len(expired)
+    # 3) 交易路径成功（已成交且成熟事件）
+    closed = [r for r in filled if r.get('netR') is not None and not r.get('unresolved')]
+    wins = [r for r in closed if r['netR'] > 0]
+    gw_usd = sum(r['pnlUsd'] for r in closed if (r.get('pnlUsd') or 0) > 0)
+    gl_usd = abs(sum(r['pnlUsd'] for r in closed if (r.get('pnlUsd') or 0) <= 0))
+    stress_vals = [r['stress2xNetR'] for r in closed if r.get('stress2xNetR') is not None]
+    # 4) 风险核算
+    risks = [r['unitRiskAtFill'] for r in admitted if r.get('unitRiskAtFill') is not None]
+    levs = [r['leverage'] for r in admitted if r.get('leverage')]
+    return {
+        'direction': dir_stats,
+        'execution': {
+            'eligibleN': n_el,
+            'admittedN': len(admitted),
+            'rejectedBudgetN': n_el - len(admitted),
+            'filledN': len(filled),
+            'cancelledN': len(cancelled),
+            'expiredN': len(expired),
+            'unresolvedN': len(unresolved),
+            'fillRatePct': round(len(filled) / resolved_orders * 100.0, 2) if resolved_orders else None,
+            'avgWaitBars': round(float(np.mean([r.get('waitBars', 0) for r in filled])), 2) if filled else None,
+        },
+        'path': {
+            'closedN': len(closed),
+            'winRatePct': round(len(wins) / len(closed) * 100.0, 2) if closed else None,
+            'meanNetR': round(float(np.mean([r['netR'] for r in closed])), 4) if closed else None,
+            'totNetR': round(float(sum(r['netR'] for r in closed)), 4) if closed else 0.0,
+            'totPnlUsd': round(float(sum(r.get('pnlUsd') or 0.0 for r in closed)), 2) if closed else 0.0,
+            'usdPf': round(gw_usd / gl_usd, 3) if gl_usd > 0 else None,
+            'stress2xMeanNetR': round(float(np.mean(stress_vals)), 4) if stress_vals else None,
+        },
+        'risk': {
+            'plannedMaxLossUsd': float(planned_max_loss_usd),
+            'maxObservedPlannedRiskUsd': round(max(risks), 2) if risks else 0.0,
+            'withinBudgetCount': sum(1 for x in risks if x <= planned_max_loss_usd + 0.01),
+            'avgLeverage': round(float(np.mean(levs)), 2) if levs else None,
+            'note': '以上均为计划含费风险，不含实盘跳价/资金费/风险档保证',
+        },
+    }
+
+
+def evaluate_policy_comparison(bars_by_sym, eligible_events, cost_bps=10.0, margin_usd=500.0, max_loss_usd=100.0):
+    """在完全同一批 eligible 事件上并行评测 C0/C1/C2/C3 四组政策，输出四份分离指标与配对时间块 Bootstrap 结论。"""
+    cost_frac = float(cost_bps) / 10000.0
+    arms = ('C0_full_struct', 'C1_struct_auto_lev', 'C2_precision_tight', 'C3_struct_sniper_limit')
+    arm_records = {a: [] for a in arms}
+    for ev in eligible_events:
+        bars = bars_by_sym.get(ev['sym'])
+        if not bars:
+            continue
+        for a in arms:
+            rec = simulate_policy_branch(bars, ev['idx'], ev['side'], a, cost_frac=cost_frac, margin_usd=margin_usd, max_loss_usd=max_loss_usd)
+            if rec is not None:
+                arm_records[a].append(rec)
+
+    summary = {}
+    base_recs = arm_records['C0_full_struct']
+    for a in arms:
+        recs = arm_records[a]
+        metrics = compute_four_metrics(recs, planned_max_loss_usd=max_loss_usd)
+        paired_vs_c0 = None
+        if a != 'C0_full_struct' and len(recs) == len(base_recs) and len(recs) > 0:
+            # 对全部 eligible 事件按 0（未成交/拒单贡献 0）或成熟 netR 计算配对净贡献差，避免删未成交单粉饰胜率
+            diffs = []
+            ts_list = []
+            for r_new, r_old in zip(recs, base_recs):
+                if r_new.get('unresolved') or r_old.get('unresolved'):
+                    continue
+                v_new = r_new['netR'] if (r_new.get('admitted') and r_new.get('fillStatus') == 'filled' and r_new.get('netR') is not None) else 0.0
+                v_old = r_old['netR'] if (r_old.get('admitted') and r_old.get('fillStatus') == 'filled' and r_old.get('netR') is not None) else 0.0
+                diffs.append(v_new - v_old)
+                ts_list.append(r_new['signalClosedAt'])
+            paired_vs_c0 = paired_time_block_bootstrap(diffs, ts_list, lower_is_better=False)
+        policy_body = {
+            'policyArm': a, 'costBps': cost_bps, 'marginUsd': margin_usd,
+            'maxLossUsd': max_loss_usd, 'featureSchemaSha': compute_feature_schema_sha(),
+        }
+        summary[a] = {
+            'policySha256': hashlib.sha256(json.dumps(policy_body, sort_keys=True, separators=(',', ':')).encode('utf8')).hexdigest(),
+            'metrics': metrics,
+            'pairedDeltaNetRVsC0': paired_vs_c0,
+        }
+    return {
+        'labelSpecVersion': 'multi-policy-four-metric-v1',
+        'featureSchemaSha': compute_feature_schema_sha(),
+        'eligibleEventCount': len(base_recs),
+        'arms': summary,
+    }
 
 
 def main():

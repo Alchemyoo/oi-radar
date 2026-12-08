@@ -16,6 +16,89 @@
   const fin=Number.isFinite;
   const FLOAT_KEYS=new Set(['gainPct','lrCoefStd','vetoBelow','halfRiskBelow','boostAbove','highConvictionAbove','learningRate','t','ev','l','cParam','intercept']);
   const FLOAT_ARR_KEYS=new Set(['medians','means','stds','weights']);
+  const FEATURE_SCHEMA_VERSION=1;
+  /* 固定 12 维特征语义契约（与 offline-validator.py:META_FEATURE_SPEC 逐项严格一致，严禁仅靠重算 modelSha256 绕过 key/单位错位） */
+  const CANONICAL_FEATURE_SCHEMA=Object.freeze([
+    Object.freeze({index:0,key:'atr_pct',unit:'pct',allowMissing:false,version:1}),
+    Object.freeze({index:1,key:'atr_rank72',unit:'rank',allowMissing:false,version:1}),
+    Object.freeze({index:2,key:'vhf28',unit:'ratio',allowMissing:false,version:1}),
+    Object.freeze({index:3,key:'adx14',unit:'score',allowMissing:false,version:1}),
+    Object.freeze({index:4,key:'rsi_dir',unit:'score',allowMissing:false,version:1}),
+    Object.freeze({index:5,key:'ema_spread_atr',unit:'atr',allowMissing:false,version:1}),
+    Object.freeze({index:6,key:'dist_e20_atr',unit:'atr',allowMissing:false,version:1}),
+    Object.freeze({index:7,key:'avwap_dist_atr',unit:'atr',allowMissing:false,version:1}),
+    Object.freeze({index:8,key:'vp_max_dens',unit:'ratio',allowMissing:false,version:1}),
+    Object.freeze({index:9,key:'vp_va_pos',unit:'ratio',allowMissing:false,version:1}),
+    Object.freeze({index:10,key:'ltf_cvd4_dir',unit:'pct',allowMissing:true,version:1}),
+    Object.freeze({index:11,key:'m5_flow_score',unit:'score',allowMissing:true,version:1})
+  ]);
+
+  /* 零依赖同步 SHA-256（与 FIPS 180-4 / hashlib.sha256 / WebCrypto 逐字节一致），用于同步计算 featureSchemaSha 与 policySha256 */
+  const SHA256_K=new Uint32Array([
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ]);
+  function sha256HexSync(str){
+    const s=String(str==null?'':str);
+    let bytes;
+    if(typeof TextEncoder!=='undefined'){
+      bytes=new TextEncoder().encode(s);
+    }else{
+      const arr=[];
+      for(let i=0;i<s.length;i++){
+        let cp=s.charCodeAt(i);
+        if(cp>=0xd800&&cp<=0xdbff&&i+1<s.length){
+          const lo=s.charCodeAt(++i);
+          cp=((cp-0xd800)<<10)+(lo-0xdc00)+0x10000;
+        }
+        if(cp<0x80)arr.push(cp);
+        else if(cp<0x800)arr.push(0xc0|(cp>>6),0x80|(cp&0x3f));
+        else if(cp<0x10000)arr.push(0xe0|(cp>>12),0x80|((cp>>6)&0x3f),0x80|(cp&0x3f));
+        else arr.push(0xf0|(cp>>18),0x80|((cp>>12)&0x3f),0x80|((cp>>6)&0x3f),0x80|(cp&0x3f));
+      }
+      bytes=new Uint8Array(arr);
+    }
+    const bitLenHi=Math.floor(bytes.length/0x20000000);
+    const bitLenLo=(bytes.length<<3)>>>0;
+    const padLen=((bytes.length+9+63)&~63);
+    const buf=new Uint8Array(padLen);
+    buf.set(bytes);
+    buf[bytes.length]=0x80;
+    const dv=new DataView(buf.buffer);
+    dv.setUint32(padLen-8,bitLenHi,false);
+    dv.setUint32(padLen-4,bitLenLo,false);
+    let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a;
+    let h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
+    const w=new Uint32Array(64);
+    for(let off=0;off<padLen;off+=64){
+      for(let i=0;i<16;i++)w[i]=dv.getUint32(off+i*4,false);
+      for(let i=16;i<64;i++){
+        const x=w[i-15],y=w[i-2];
+        const s0=((x>>>7)|(x<<25))^((x>>>18)|(x<<14))^(x>>>3);
+        const s1=((y>>>17)|(y<<15))^((y>>>19)|(y<<13))^(y>>>10);
+        w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0;
+      }
+      let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
+      for(let i=0;i<64;i++){
+        const S1=((e>>>6)|(e<<26))^((e>>>11)|(e<<21))^((e>>>25)|(e<<7));
+        const ch=(e&f)^((~e)&g);
+        const t1=(h+S1+ch+SHA256_K[i]+w[i])>>>0;
+        const S0=((a>>>2)|(a<<30))^((a>>>13)|(a<<19))^((a>>>22)|(a<<10));
+        const maj=(a&b)^(a&c)^(b&c);
+        const t2=(S0+maj)>>>0;
+        h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0;
+      }
+      h0=(h0+a)>>>0;h1=(h1+b)>>>0;h2=(h2+c)>>>0;h3=(h3+d)>>>0;
+      h4=(h4+e)>>>0;h5=(h5+f)>>>0;h6=(h6+g)>>>0;h7=(h7+h)>>>0;
+    }
+    return [h0,h1,h2,h3,h4,h5,h6,h7].map(v=>v.toString(16).padStart(8,'0')).join('');
+  }
 
   function parseStrictNum(val){
     if(typeof val==='number')return fin(val)?val:null;
@@ -71,12 +154,19 @@
     const keys=Object.keys(val).sort();
     return '{'+keys.map(k=>_pyStr(k)+':'+_pyCanonicalJson(val[k],k)).join(',')+'}';
   }
+  const FEATURE_SCHEMA_SHA=sha256HexSync(_pyCanonicalJson({
+    schemaVersion:FEATURE_SCHEMA_VERSION,
+    features:CANONICAL_FEATURE_SCHEMA
+  },''));
+
   async function computeModelSha256(m){
     const core={
       schemaVersion:m.schemaVersion,modelId:m.modelId,datasetSha256:m.datasetSha256,
       ablationSpecVersion:m.ablationSpecVersion,thresholds:m.thresholds,
       features:m.features,lightgbm:m.lightgbm,logisticRegression:m.logisticRegression
     };
+    if('featureSchemaSha' in m)core.featureSchemaSha=m.featureSchemaSha;
+    if('featureSchemaVersion' in m)core.featureSchemaVersion=m.featureSchemaVersion;
     const canonical=_pyCanonicalJson(core,'');
     if(typeof crypto!=='undefined'&&crypto&&crypto.subtle&&typeof TextEncoder!=='undefined'){
       const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical));
@@ -86,7 +176,7 @@
       const nodeCrypto=require('node:crypto');
       return nodeCrypto.createHash('sha256').update(canonical,'utf8').digest('hex');
     }
-    return null;
+    return sha256HexSync(canonical);
   }
   async function verifyModelSha256(m){
     if(!isValidModel(m))return false;
@@ -104,10 +194,22 @@
 
   function isValidModel(m){
     if(!m||typeof m!=='object'||m.schemaVersion!==1)return false;
-    if(!Array.isArray(m.features)||m.features.length!==12)return false;
-    for(let i=0;i<12;i++){
+    if('featureSchemaVersion' in m&&m.featureSchemaVersion!==FEATURE_SCHEMA_VERSION)return false;
+    if('featureSchemaSha' in m){
+      if(typeof m.featureSchemaSha!=='string'||m.featureSchemaSha.toLowerCase()!==FEATURE_SCHEMA_SHA)return false;
+    }
+    if(!Array.isArray(m.features)||m.features.length!==CANONICAL_FEATURE_SCHEMA.length)return false;
+    const seenKeys=new Set();
+    for(let i=0;i<CANONICAL_FEATURE_SCHEMA.length;i++){
       const f=m.features[i];
+      const exp=CANONICAL_FEATURE_SCHEMA[i];
       if(!f||typeof f!=='object'||f.index!==i||typeof f.key!=='string'||!f.key||typeof f.label!=='string')return false;
+      /* 强语义校验：12 维特征顺序、key 名称、去重及可选单位/缺失规则必须与 CANONICAL_FEATURE_SCHEMA 逐项一致 */
+      if(seenKeys.has(f.key)||f.key!==exp.key)return false;
+      if('unit' in f&&f.unit!==exp.unit)return false;
+      if('allowMissing' in f&&f.allowMissing!==exp.allowMissing)return false;
+      if('version' in f&&f.version!==exp.version)return false;
+      seenKeys.add(f.key);
     }
     const thr=m.thresholds;
     if(!thr||typeof thr!=='object')return false;
@@ -333,6 +435,7 @@
     }
 
     let m5FlowScore=null;
+    let flow5mAsOf=null;
     const mf5=opts.flow5m;
     if(mf5&&mf5.usable===true&&fin(mf5.tail3DeltaPct)){
       let mf5Fresh=true;
@@ -351,6 +454,7 @@
         const t3=Math.max(-25.0,Math.min(25.0,+mf5.tail3DeltaPct))/25.0;
         const bonus=mf5.trap?-1.2:(mf5.highConviction?0.8:((mf5.passiveAbsorption||mf5.deltaInflection)?0.35:0.0));
         m5FlowScore=t3+bonus;
+        if(fin(mf5.asOf))flow5mAsOf=mf5.asOf;
       }
     }
 
@@ -371,17 +475,18 @@
     if(!fin(m5FlowScore))missingKeys.push('m5_flow_score');
 
     const mapObj={};
-    const spec=getActiveModel().features;
-    for(let j=0;j<spec.length;j++)mapObj[spec[j].key]=vector[j];
+    for(let j=0;j<CANONICAL_FEATURE_SCHEMA.length;j++)mapObj[CANONICAL_FEATURE_SCHEMA[j].key]=vector[j];
 
     return {
       usable:true,
       side,
       asOf:lastEnd,
       barOpenAt:lastBar.t,
+      flow5mAsOf,
       entry,
       tp1,
       atr:atrCur,
+      featureSchemaSha:FEATURE_SCHEMA_SHA,
       partialFeatures:missingKeys.length>0,
       missingKeys,
       vector,
@@ -531,7 +636,12 @@
         lgb:lgbRes,
         lr:lrRes,
         features:featRes,
-        modelSha256:model.modelSha256
+        evaluatedEntry:featRes.entry,
+        evaluatedTp1:featRes.tp1,
+        featureAsOf:featRes.asOf,
+        flow5mAsOf:featRes.flow5mAsOf??null,
+        modelSha256:model.modelSha256,
+        featureSchemaSha:FEATURE_SCHEMA_SHA
       };
     }
 
@@ -588,7 +698,12 @@
       lgb:lgbRes,
       lr:lrRes,
       features:featRes,
-      modelSha256:model.modelSha256
+      evaluatedEntry:featRes.entry,
+      evaluatedTp1:featRes.tp1,
+      featureAsOf:featRes.asOf,
+      flow5mAsOf:featRes.flow5mAsOf??null,
+      modelSha256:model.modelSha256,
+      featureSchemaSha:FEATURE_SCHEMA_SHA
     };
   }
 
@@ -892,8 +1007,13 @@
   return Object.freeze({
     HOUR_MS,
     FIVE_M_MS,
+    FEATURE_SCHEMA_VERSION,
+    CANONICAL_FEATURE_SCHEMA,
+    FEATURE_SCHEMA_SHA,
     DEFAULT_MODEL,
     FEATURE_SPEC:DEFAULT_MODEL.features,
+    sha256HexSync,
+    computeModelSha256,
     isValidModel,
     verifyModelSha256,
     getActiveModel,

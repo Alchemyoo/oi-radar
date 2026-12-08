@@ -32,9 +32,11 @@
   const LEDGER_KEY='oif_live_ledger_v3';
   const LEDGER_ARCHIVE_KEY='oif_live_ledger_archive_v3';
   const LEDGER_COUNTERFACTUAL_KEY='oif_state_counterfactual_v1';
+  const RESEARCH_ELIGIBLE_KEY='oif_research_eligible_v1';
   const MAX_TERMINAL_LEDGER=200;
   const MAX_ARCHIVED_LEDGER=500;
   const MAX_COUNTERFACTUAL_TERMINAL=300;
+  const MAX_RESEARCH_EVENTS=500;
   const MAX_QUOTE_AGE_MS=15000;
   const MAX_PLAN_TRACK_AGE_MS=15000;
 
@@ -44,9 +46,10 @@
     sideFilter:'all',   /* all | s_tier | market | long | short */
     showAll:false,
     accountUsd:500,
-    maxLossUsd:100,     /* 等额模式下单笔硬止损上限（含双边费率+点差），默认 500U×杠杆 最多亏 100U（10x≤1.89%、5x≤3.89%、3x≤6.56%），兼顾精准止损与高胜率 */
+    maxLossUsd:100,     /* 等额模式下单笔计划硬止损上限（含双边费率+点差），默认 500U×杠杆 最多计划风险 100U（10x≤1.89%、5x≤3.89%、3x≤6.56%）；注：为计划风险非跳价保证 */
     riskUsd:100,
     sizingMode:'fixed_margin', /* fixed_margin (默认：每笔固定按 accountUsd × 可调杠杆 等额开仓，直观对照收益与胜率) | risk_budget (以损定仓) */
+    slPolicyMode:'precision_tight', /* precision_tight (固定杠杆·三档精准止损/狙击) | structural_auto_lev (主对照 C1：保留完整结构SL，按计划风险预算反推允许杠杆) */
     autoTrackMode:'all_signals', /* all_signals (默认：全部策略提示单自动加入影子信号账本，同币去重) | bucket_cap (同宏观因子每方向限1笔) | off (仅手动) */
     orderLev:10,        /* 可调杠杆倍数（1x~20x，默认 10x；支持 3x / 5x / 10x 一键切换），动态核算名义仓位、止损容忍度、ROE 与逐仓强平安全线 */
     maxLevCrypto:10,
@@ -59,6 +62,10 @@
     auditing:false,
     progress:{done:0,total:0,phase:''},
     plans:[],
+    plansPolicySha256:null,
+    plansStale:false,
+    freezeEpoch:null,
+    lastAdmission:null,
     rejected:0,
     rejectedStopCap:0,
     vetoedChop:0,
@@ -72,6 +79,7 @@
     benchData:{crypto:null,stock:null},
     ledger:[],
     counterfactualLedger:[],
+    researchEvents:[],
     ledgerOpen:false,
     storageErr:'',
     cfStorageErr:'',
@@ -87,6 +95,130 @@
   const pct=(v,d=2)=>!fin(v)?'—':(v>=0?'+':'')+v.toFixed(d)+'%';
   const clampLev=v=>{const n=Math.round(parseFloat(v));return (Number.isFinite(n)&&n>=1)?Math.min(20,n):10;};
 
+  /* 零依赖同步 SHA-256（优先复用 MetaLabelCore.sha256HexSync，缺失时用纯数组位运算回退，不依赖 TextEncoder/DataView） */
+  const _SHA_K=[
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ];
+  function sha256HexSync(str){
+    if(typeof MetaLabelCore!=='undefined'&&MetaLabelCore&&typeof MetaLabelCore.sha256HexSync==='function'){
+      return MetaLabelCore.sha256HexSync(str);
+    }
+    const s=String(str==null?'':str);
+    const bytes=[];
+    for(let i=0;i<s.length;i++){
+      let cp=s.charCodeAt(i);
+      if(cp>=0xd800&&cp<=0xdbff&&i+1<s.length){
+        const lo=s.charCodeAt(++i);
+        cp=((cp-0xd800)<<10)+(lo-0xdc00)+0x10000;
+      }
+      if(cp<0x80)bytes.push(cp);
+      else if(cp<0x800)bytes.push(0xc0|(cp>>6),0x80|(cp&0x3f));
+      else if(cp<0x10000)bytes.push(0xe0|(cp>>12),0x80|((cp>>6)&0x3f),0x80|(cp&0x3f));
+      else bytes.push(0xf0|(cp>>18),0x80|((cp>>12)&0x3f),0x80|((cp>>6)&0x3f),0x80|(cp&0x3f));
+    }
+    const origLen=bytes.length;
+    bytes.push(0x80);
+    while((bytes.length%64)!==56)bytes.push(0);
+    const bitHi=Math.floor(origLen/0x20000000),bitLo=(origLen<<3)>>>0;
+    bytes.push((bitHi>>>24)&0xff,(bitHi>>>16)&0xff,(bitHi>>>8)&0xff,bitHi&0xff);
+    bytes.push((bitLo>>>24)&0xff,(bitLo>>>16)&0xff,(bitLo>>>8)&0xff,bitLo&0xff);
+    let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a;
+    let h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
+    const w=new Array(64);
+    for(let off=0;off<bytes.length;off+=64){
+      for(let i=0;i<16;i++)w[i]=((bytes[off+i*4]<<24)|(bytes[off+i*4+1]<<16)|(bytes[off+i*4+2]<<8)|bytes[off+i*4+3])>>>0;
+      for(let i=16;i<64;i++){
+        const x=w[i-15],y=w[i-2];
+        const s0=((x>>>7)|(x<<25))^((x>>>18)|(x<<14))^(x>>>3);
+        const s1=((y>>>17)|(y<<15))^((y>>>19)|(y<<13))^(y>>>10);
+        w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0;
+      }
+      let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
+      for(let i=0;i<64;i++){
+        const S1=((e>>>6)|(e<<26))^((e>>>11)|(e<<21))^((e>>>25)|(e<<7));
+        const ch=(e&f)^((~e)&g);
+        const t1=(h+S1+ch+_SHA_K[i]+w[i])>>>0;
+        const S0=((a>>>2)|(a<<30))^((a>>>13)|(a<<19))^((a>>>22)|(a<<10));
+        const maj=(a&b)^(a&c)^(b&c);
+        const t2=(S0+maj)>>>0;
+        h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0;
+      }
+      h0=(h0+a)>>>0;h1=(h1+b)>>>0;h2=(h2+c)>>>0;h3=(h3+d)>>>0;
+      h4=(h4+e)>>>0;h5=(h5+f)>>>0;h6=(h6+g)>>>0;h7=(h7+h)>>>0;
+    }
+    return [h0,h1,h2,h3,h4,h5,h6,h7].map(v=>v.toString(16).padStart(8,'0')).join('');
+  }
+  function canonicalJsonStr(val){
+    if(val===null||typeof val!=='object')return JSON.stringify(val);
+    if(Array.isArray(val))return '['+val.map(canonicalJsonStr).join(',')+']';
+    const keys=Object.keys(val).sort();
+    return '{'+keys.map(k=>JSON.stringify(k)+':'+canonicalJsonStr(val[k])).join(',')+'}';
+  }
+  function currentPolicySnapshot(){
+    const lev=clampLev(DECIDE.orderLev);
+    const sMode=DECIDE.sizingMode==='risk_budget'?'risk_budget':'fixed_margin';
+    const slMode=DECIDE.slPolicyMode==='structural_auto_lev'?'structural_auto_lev':'precision_tight';
+    const mlMod=(typeof MetaLabelCore!=='undefined'&&MetaLabelCore&&typeof MetaLabelCore.getActiveModel==='function')?MetaLabelCore.getActiveModel():null;
+    return {
+      policySchemaVersion:1,
+      style:DECIDE.style||'swing',
+      scope:DECIDE.scope||'all',
+      sizingMode:sMode,
+      slPolicyMode:slMode,
+      accountUsd:Math.round((parseFloat(DECIDE.accountUsd)||500)*100)/100,
+      maxLossUsd:Math.round((parseFloat(DECIDE.maxLossUsd)||100)*100)/100,
+      riskUsd:Math.round((parseFloat(DECIDE.riskUsd)||100)*100)/100,
+      orderLev:lev,
+      feePct:Math.round((parseFloat(DECIDE.feePct)||0.08)*10000)/10000,
+      metaLabelHardVeto:!!DECIDE.metaLabelHardVeto,
+      modelSha256:mlMod&&mlMod.modelSha256?mlMod.modelSha256:null,
+      featureSchemaSha:(typeof MetaLabelCore!=='undefined'&&MetaLabelCore&&MetaLabelCore.FEATURE_SCHEMA_SHA)?MetaLabelCore.FEATURE_SCHEMA_SHA:null,
+      tp1Weight:TP1_WEIGHT,
+      remWeight:REM_WEIGHT
+    };
+  }
+  function currentPolicySha256(){
+    return sha256HexSync(canonicalJsonStr(currentPolicySnapshot()));
+  }
+  function syncFreezeEpoch(persist){
+    const sha=currentPolicySha256();
+    if(DECIDE._lastPolicySha!==sha){
+      DECIDE._lastPolicySha=sha;
+      DECIDE.freezeEpoch=Date.now();
+      if(persist){
+        try{
+          const prev=JSON.parse(localStorage.getItem('oif_risk_cfg')||'{}')||{};
+          localStorage.setItem('oif_risk_cfg',JSON.stringify({...prev,policySha256:sha,freezeEpoch:DECIDE.freezeEpoch}));
+        }catch(e){}
+      }
+    }
+    return sha;
+  }
+  function invalidateStalePlans(reason){
+    const sha=syncFreezeEpoch(false);
+    if(DECIDE.plans.length&&DECIDE.plansPolicySha256&&DECIDE.plansPolicySha256!==sha){
+      DECIDE.plansStale=true;
+      for(const p of DECIDE.plans)if(p)p._policyStale=true;
+      DECIDE.updatedAt=0;
+    }else if(DECIDE.plans.length&&reason){
+      /* 即使旧 plans 未打标 policySha256，跨页修改杠杆/风控参数后仍立即标记陈旧禁止直接入账 */
+      DECIDE.plansStale=true;
+      for(const p of DECIDE.plans)if(p)p._policyStale=true;
+      DECIDE.updatedAt=0;
+    }
+    return sha;
+  }
+  DECIDE.onPolicyChanged=function(src){
+    invalidateStalePlans(src||'policy_changed');
+  };
+
   try{
     const rk=JSON.parse(localStorage.getItem('oif_risk_cfg')||'null');
     if(rk){
@@ -99,13 +231,21 @@
         DECIDE.orderLev=lv;DECIDE.maxLevCrypto=lv;DECIDE.maxLevStock=lv;
       }
       if(rk.sizingMode==='fixed_margin'||rk.sizingMode==='risk_budget')DECIDE.sizingMode=rk.sizingMode;
+      if(rk.slPolicyMode==='precision_tight'||rk.slPolicyMode==='structural_auto_lev')DECIDE.slPolicyMode=rk.slPolicyMode;
       if(rk.autoTrackMode==='all_signals'||rk.autoTrackMode==='bucket_cap'||rk.autoTrackMode==='off')DECIDE.autoTrackMode=rk.autoTrackMode;
+      if(typeof rk.policySha256==='string'&&fin(+rk.freezeEpoch)&&+rk.freezeEpoch>0){
+        DECIDE._lastPolicySha=rk.policySha256;
+        DECIDE.freezeEpoch=+rk.freezeEpoch;
+      }
     }
     const lg=JSON.parse(localStorage.getItem(LEDGER_KEY)||'[]');
     if(Array.isArray(lg))DECIDE.ledger=lg;
     const cfLg=JSON.parse(localStorage.getItem(LEDGER_COUNTERFACTUAL_KEY)||'[]');
     if(Array.isArray(cfLg))DECIDE.counterfactualLedger=cfLg;
+    const reLg=JSON.parse(localStorage.getItem(RESEARCH_ELIGIBLE_KEY)||'[]');
+    if(Array.isArray(reLg))DECIDE.researchEvents=reLg;
   }catch(e){}
+  syncFreezeEpoch(false);
 
   function fixedMarginRiskBudget(){
     if(DECIDE.sizingMode==='risk_budget')return null;
@@ -119,8 +259,11 @@
   function effectiveMaxStopPct(isSwing,isSk,costFrac){
     const lev=clampLev(DECIDE.orderLev);
     const liqSafe=Math.max(0.015,(1/lev)-0.022);
-    const baseCap=Math.min(isSwing?(isSk?0.060:0.070):(isSk?0.040:0.048),liqSafe);
+    const structCap=isSwing?(isSk?0.060:0.070):(isSk?0.040:0.048);
     const fm=fixedMarginRiskBudget();
+    /* 结构优先·自动配杠杆模式 (C1)：保留完整结构止损上限（仅按最高 1x 安全线约束），后续按 L_allowed 反推允许杠杆 */
+    if(fm&&DECIDE.slPolicyMode==='structural_auto_lev')return structCap;
+    const baseCap=Math.min(structCap,liqSafe);
     if(!fm)return baseCap;
     const cf=(fin(costFrac)&&costFrac>=0)?costFrac:((fin(DECIDE.feePct)?DECIDE.feePct:0.08)/100+0.0002);
     /* 严格扣减双边费率+点差并留 0.01% 余量，确保 notional × (stopPct + costFrac) 100% <= maxLossUsd */
@@ -131,8 +274,17 @@
   function precisionStopProfile(isSwing,isSk,costFrac){
     const lev=clampLev(DECIDE.orderLev);
     const liqSafe=Math.max(0.015,(1/lev)-0.022);
-    const baseCap=Math.min(isSwing?(isSk?0.060:0.070):(isSk?0.040:0.048),liqSafe);
+    const structCap=isSwing?(isSk?0.060:0.070):(isSk?0.040:0.048);
     const fm=fixedMarginRiskBudget();
+    if(fm&&DECIDE.slPolicyMode==='structural_auto_lev'){
+      /* 主对照 C1：完整结构 SL（不缩结构窗、不压 ATR 倍数），按预算自动匹配杠杆 */
+      const minStop=isSk?(isSwing?0.011:0.012):(isSwing?0.014:0.013);
+      return {
+        fm,lev,baseCap:structCap,maxStop:structCap,isTight:false,ultraTight:false,midTight:false,
+        allowSniper:false,autoLevFromStructure:true,slAtr:isSwing?1.8:2.1,slBuf:0.32,swLookback:8,minStop,minBreathAtr:0
+      };
+    }
+    const baseCap=Math.min(structCap,liqSafe);
     const maxStop=effectiveMaxStopPct(isSwing,isSk,costFrac);
     /* 三档平滑止损策略：
        1) 极紧精准档 (maxStop<=2.4%，如 10x/15x/20x 配 $100 止损)：近3根结构 + 1.15/1.25ATR + 狙击限价优化；
@@ -147,15 +299,18 @@
     const minStop=ultraTight?(isSk?0.0045:0.0055):(midTight?(isSk?0.0075:0.0085):(isSk?(isSwing?0.011:0.012):(isSwing?0.014:0.013)));
     const minBreathAtr=isTight?(isSwing?0.85:0.95):0;
     const allowSniper=!!(fm&&(isTight||maxStop<baseCap));
-    return {fm,lev,baseCap,maxStop,isTight,ultraTight,midTight,allowSniper,slAtr,slBuf,swLookback,minStop,minBreathAtr};
+    return {fm,lev,baseCap,maxStop,isTight,ultraTight,midTight,allowSniper,autoLevFromStructure:false,slAtr,slBuf,swLookback,minStop,minBreathAtr};
   }
 
   function saveRiskCfg(){
     try{
       const lv=clampLev(DECIDE.orderLev);
       DECIDE.orderLev=lv;DECIDE.maxLevCrypto=lv;DECIDE.maxLevStock=lv;
+      const prevSha=DECIDE._lastPolicySha;
+      const nextSha=syncFreezeEpoch(false);
+      if(prevSha&&prevSha!==nextSha)invalidateStalePlans('save_risk_cfg');
       const prev=JSON.parse(localStorage.getItem('oif_risk_cfg')||'{}')||{};
-      const next={...prev,accountUsd:DECIDE.accountUsd,maxLossUsd:DECIDE.maxLossUsd,orderLev:lv,riskUsd:DECIDE.riskUsd,feePct:DECIDE.feePct,sizingMode:DECIDE.sizingMode,autoTrackMode:DECIDE.autoTrackMode};
+      const next={...prev,accountUsd:DECIDE.accountUsd,maxLossUsd:DECIDE.maxLossUsd,orderLev:lv,riskUsd:DECIDE.riskUsd,feePct:DECIDE.feePct,sizingMode:DECIDE.sizingMode,slPolicyMode:DECIDE.slPolicyMode,autoTrackMode:DECIDE.autoTrackMode,policySha256:nextSha,freezeEpoch:DECIDE.freezeEpoch};
       localStorage.setItem('oif_risk_cfg',JSON.stringify(next));
       if(typeof SmcState!=='undefined'&&SmcState.RISK){
         SmcState.RISK.accountUsd=DECIDE.accountUsd;
@@ -264,15 +419,100 @@
       return false;
     }
   }
+  function saveResearchEvents(){
+    try{
+      if(DECIDE.researchEvents.length>MAX_RESEARCH_EVENTS){
+        DECIDE.researchEvents=DECIDE.researchEvents.slice(0,MAX_RESEARCH_EVENTS);
+      }
+      localStorage.setItem(RESEARCH_ELIGIBLE_KEY,JSON.stringify(DECIDE.researchEvents));
+      return true;
+    }catch(e){return false}
+  }
+  /* 独立研究 eligible 事件记录：即便因去重/因子限额/门控未进入主账本，仍冻结源时间、输入hash、模型与政策快照，与账户风险槽位完全隔离 */
+  function recordResearchEligibleEvent(plan,admission){
+    if(!plan||!plan.sym)return null;
+    const now=Date.now();
+    const evId=`ev_${plan.sym}_${plan.signalAt||plan.planCreatedAt||now}_${(plan.policySha256||currentPolicySha256()).slice(0,8)}`;
+    const sz=admission&&admission.sizing?admission.sizing:calcSizing(plan);
+    const feeOpen=fin(DECIDE.feePct)?DECIDE.feePct/2:0.04;
+    const feeClose=fin(DECIDE.feePct)?DECIDE.feePct/2:0.04;
+    const ltfStepMs=DECIDE.style==='intraday'?900000:3600000;
+    const waitUntil=plan.execMode==='limit'?(now+8*ltfStepMs):now;
+    const maxHold=DECIDE.style==='swing'?48*3600000:44*900000;
+    const rec={
+      eventId:evId,
+      symbol:plan.sym,
+      assetClass:plan.isStock?'stock_perp':'crypto_perp',
+      side:plan.side,
+      strategy:plan.tag||'',
+      timeframe:DECIDE.style==='intraday'?'15m':'1h',
+      regime:plan.marketState?.regime||plan.marketState?.state||null,
+      signalClosedAt:fin(plan.signalAt)?plan.signalAt:null,
+      observedAt:now,
+      sourceAsOfByFeed:{
+        quoteSourceAt:fin(plan.quoteSourceAt)?plan.quoteSourceAt:null,
+        quoteReceivedAt:fin(plan.quoteReceivedAt)?plan.quoteReceivedAt:null,
+        featureAsOf:plan.metaLabel?.featureAsOf??null,
+        flow5mAsOf:plan.metaLabel?.flow5mAsOf??null
+      },
+      inputHash:plan.inputHash||null,
+      featureSchemaSha:plan.metaLabel?.featureSchemaSha||((typeof MetaLabelCore!=='undefined'&&MetaLabelCore?.FEATURE_SCHEMA_SHA)||null),
+      modelSha:plan.metaLabel?.modelSha256||null,
+      featureVector:plan.metaLabel?.featureValues||null,
+      missingKeys:Array.isArray(plan.metaLabel?.missingKeys)?plan.metaLabel.missingKeys.slice():[],
+      pLR:fin(plan.metaLabel?.probLr)?plan.metaLabel.probLr:null,
+      pLGB:fin(plan.metaLabel?.probLgb)?plan.metaLabel.probLgb:null,
+      policySha:plan.policySha256||currentPolicySha256(),
+      freezeEpoch:plan.freezeEpoch||DECIDE.freezeEpoch||now,
+      sizingMode:sz?.sizingMode||DECIDE.sizingMode,
+      slPolicyMode:plan.slPolicyMode||DECIDE.slPolicyMode,
+      autoTrackMode:DECIDE.autoTrackMode||'all_signals',
+      margin:sz?.margin10x??DECIDE.accountUsd,
+      leverage:sz?.leverage??clampLev(DECIDE.orderLev),
+      maxLoss:DECIDE.maxLossUsd,
+      execMode:plan.execMode,
+      entry:plan.entry,
+      structuralSL:fin(plan.structuralSl)?plan.structuralSl:plan.sl,
+      finalSL:plan.sl,
+      tp1:plan.tp1,
+      tp2:plan.tp2,
+      waitUntil,
+      maxHold,
+      admittedToLedger:!!(admission&&admission.ok),
+      admissionReason:admission?admission.reason:'recorded',
+      fillStatus:admission&&admission.ok?(plan.execMode==='market'?'filled':'pending'):'not_admitted',
+      fillSource:'shadow_5m_ohlc',
+      filledAt:admission&&admission.ok&&plan.execMode==='market'?now:null,
+      fillPx:admission&&admission.ok&&plan.execMode==='market'?plan.entry:null,
+      closedAt:null,exitPx:null,reason:null,unresolved:true,
+      feeOpen,feeClose,
+      spread:fin(plan.spreadPct)?plan.spreadPct:null,
+      slippage:null,funding:null,costMissing:['slippage','funding'],
+      unitRiskAtFill:sz?.effectiveRiskUsd??null,
+      netR:null,pnlUsd:null,
+      direction1h:null,direction4h:null,direction48h:null
+    };
+    const idx=DECIDE.researchEvents.findIndex(x=>x&&x.eventId===evId);
+    if(idx>=0)DECIDE.researchEvents[idx]=rec;
+    else DECIDE.researchEvents.unshift(rec);
+    saveResearchEvents();
+    return rec;
+  }
   function exportFullLedgerJson(){
+    const sum=ledgerSummary();
     const payload={
       exportedAt:new Date().toISOString(),
-      schemaVersion:'ledger-export-v1',
-      capacityPolicy:{active:'unbounded_lossless',mainTerminalMax:MAX_TERMINAL_LEDGER,archiveTerminalMax:MAX_ARCHIVED_LEDGER,counterfactualTerminalMax:MAX_COUNTERFACTUAL_TERMINAL},
-      summary:ledgerSummary(),
+      schemaVersion:'ledger-export-v2',
+      policySha256:currentPolicySha256(),
+      policySnapshot:currentPolicySnapshot(),
+      freezeEpoch:DECIDE.freezeEpoch,
+      capacityPolicy:{active:'unbounded_lossless',mainTerminalMax:MAX_TERMINAL_LEDGER,archiveTerminalMax:MAX_ARCHIVED_LEDGER,counterfactualTerminalMax:MAX_COUNTERFACTUAL_TERMINAL,researchEventsMax:MAX_RESEARCH_EVENTS},
+      summary:sum,
+      cohorts:sum.cohorts||[],
       activeAndMain:DECIDE.ledger.slice(),
       archived:loadArchivedLedger(),
-      counterfactual:DECIDE.counterfactualLedger.slice()
+      counterfactual:DECIDE.counterfactualLedger.slice(),
+      researchEligibleEvents:DECIDE.researchEvents.slice()
     };
     try{
       if(typeof Blob!=='undefined'&&typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'&&typeof document!=='undefined'&&typeof document.createElement==='function'){
@@ -1630,8 +1870,20 @@
       DECIDE.rejectedStopCap=(DECIDE.rejectedStopCap||0)+1;
       return null;
     }
-    /* 双重美元止损硬核验：确保在等额×10x模式下单笔含费实亏 100% <= maxLossUsd */
-    if(fmBudget&&fmBudget.notional*(stopPct+costFrac)>fmBudget.maxLossUsd+0.01){
+    let recommendedLev=null,allowedLev=null;
+    if(spProf.autoLevFromStructure&&fmBudget&&typeof SmcCore!=='undefined'&&typeof SmcCore.calcRiskAllowedLeverage==='function'){
+      const levPlan=SmcCore.calcRiskAllowedLeverage({
+        marginUsd:fmBudget.margin,maxLossUsd:fmBudget.maxLossUsd,stopPct,costFrac,
+        ladder:[1,2,3,5,10],allowCustom:false,maxExchangeLev:clampLev(DECIDE.orderLev)
+      });
+      if(!levPlan||!levPlan.ok){
+        DECIDE.rejectedStopCap=(DECIDE.rejectedStopCap||0)+1;
+        return null;
+      }
+      recommendedLev=levPlan.chosenLev;
+      allowedLev=levPlan.allowedLev;
+    }else if(fmBudget&&fmBudget.notional*(stopPct+costFrac)>fmBudget.maxLossUsd+0.01){
+      /* 双重美元止损硬核验：确保在等额模式下单笔含费计划风险 100% <= maxLossUsd */
       DECIDE.rejectedStopCap=(DECIDE.rejectedStopCap||0)+1;
       return null;
     }
@@ -1718,7 +1970,10 @@
     let score=archetype.baseScore;
     const reasons=[archetype.entryReason];
     if(precisionSniper&&fmBudget){
-      reasons.unshift(`🎯 精准止损狙击挂单：保留真实结构止损 (${fmtScale(sl,entry)}) 不妥协，入场优化至 ${fmtScale(entry,entry)}（止损 -${(stopPct*100).toFixed(2)}%，严控 ${fmBudget.lev}x 单笔实亏 ≤$${Math.round(fmBudget.maxLossUsd)}）`);
+      reasons.unshift(`🎯 精准止损狙击挂单：保留真实结构止损 (${fmtScale(sl,entry)}) 不妥协，入场优化至 ${fmtScale(entry,entry)}（止损 -${(stopPct*100).toFixed(2)}%，计划 ${fmBudget.lev}x 含费风险 ≤$${Math.round(fmBudget.maxLossUsd)}）`);
+    }else if(recommendedLev!=null&&fmBudget){
+      const estRiskC1=Math.round(fmBudget.margin*recommendedLev*(stopPct+costFrac));
+      reasons.unshift(`🛡️ 结构优先·自选杠杆 (C1)：完整保留结构止损 (${fmtScale(sl,entry)}，-${(stopPct*100).toFixed(2)}%)，按 $${Math.round(fmBudget.maxLossUsd)} 计划预算匹配 ${recommendedLev}x 杠杆（计划风险 $${estRiskC1}，不含跳价/资费保证）`);
     }
 
     if(pathVp){
@@ -1838,6 +2093,12 @@
     const signalAt=fin(lastB.endT)?lastB.endT+1:(fin(lastB.t)?lastB.t+ltfStepMs:nowEval);
     const outQuoteSourceAt=hasFreshQuote?(fin(meta.quoteSourceAt)?meta.quoteSourceAt:effQuoteAt):null;
     const outQuoteReceivedAt=fin(meta.quoteReceivedAt)?meta.quoteReceivedAt:(hasFreshQuote?effQuoteAt:null);
+    const tailSig=closedLtf.slice(-5).map(b=>[b.t,b.o,b.h,b.l,b.c,b.v,b.q]);
+    const inputHash=sha256HexSync(canonicalJsonStr({
+      sym:meta.sym,style:DECIDE.style,side,signalAt,quoteSourceAt:outQuoteSourceAt,
+      entry,sl,tp1,tp2,tail:tailSig
+    }));
+    const policyShaNow=syncFreezeEpoch(false);
     return {
       sym:meta.sym,base:meta.base,name:meta.name,isStock:isSk,
       sectorKey:meta.sectorKey,sectorName:meta.sectorName,underlyingGroup:meta.underlyingGroup,
@@ -1849,6 +2110,12 @@
       quoteAt:hasFreshQuote?effQuoteAt:null,
       planCreatedAt:nowEval,
       priceSource:hasFreshQuote?(meta.priceSource||'ticker'):'kline_close',
+      policySha256:policyShaNow,
+      freezeEpoch:DECIDE.freezeEpoch,
+      slPolicyMode:DECIDE.slPolicyMode,
+      recommendedLev,allowedLev,
+      structuralSl:archetype.sl,finalSl:sl,
+      inputHash,
       vwap,avwap:fin(avRef)?avRef:null,vpPoc:pathVp?.poc??null,vpVal:pathVp?.val??null,vpVah:pathVp?.vah??null,vpPathDensity:pathVp?.meanPathDensity??null,
       atr,adx,cvd4Pct,spreadPct:meta.spreadPct,costPct:costFrac*100,
       entry,sl,stopPct,slReason:archetype.slReason,
@@ -1965,6 +2232,15 @@
         onTP1:t=>{if(!t.counterfactual&&typeof rtNotifyAlert==='function')rtNotifyAlert(`${t.sym} 影子记录已达TP1（完整5m闭线，非成交回报）`)}
       });
       if(manualToast)toast(result.failed?`核验未完成 ${result.failed} 笔；已保留连续闭线进度`:`核验完成 ${result.complete} 笔，${result.waiting} 笔等待下一根闭线`);
+      for(const t of active){
+        if(!t)continue;
+        const uRisk=tradeUnitRiskUsd(t);
+        if(CLOSED_LEDGER_STATUSES.includes(t.status)&&fin(t.realizedR)){
+          t.pnlUsd=t.realizedR*uRisk;
+        }else if(t.status==='open'&&fin(t.floatR)){
+          t.floatPnlUsd=t.floatR*uRisk;
+        }
+      }
     }catch(e){
       if(manualToast)toast('账本核验失败：'+String(e.message||e));
     }finally{
@@ -2001,7 +2277,43 @@
       &&(t.closedAt==null||(fin(t.closedAt)&&t.closedAt>0));
   }
 
+  function tradeUnitRiskUsd(t){
+    if(!t)return 100;
+    if(fin(t.unitRiskAtFill)&&t.unitRiskAtFill>0)return t.unitRiskAtFill;
+    if(fin(t.riskUsd)&&t.riskUsd>0)return t.riskUsd;
+    return Math.max(1,parseFloat(DECIDE.riskUsd)||100)*ledgerRiskScale(t);
+  }
+  function tradePnlUsd(t){
+    if(!t)return 0;
+    if(fin(t.realizedR))return t.realizedR*tradeUnitRiskUsd(t);
+    if(fin(t.pnlUsd))return t.pnlUsd;
+    return 0;
+  }
+  function tradeCohortInfo(t,curSha){
+    const hasExplicitMode=(t&&t.sizingMode==='fixed_margin')||(t&&t.sizingMode==='risk_budget');
+    const mode=hasExplicitMode?t.sizingMode:'legacy_risk_budget';
+    const isLegacy=!hasExplicitMode||!t.policySha256;
+    const lev=fin(+t?.leverage)&&+t.leverage>=1?Math.round(+t.leverage):10;
+    const riskBase=mode==='fixed_margin'
+      ?(fin(t.marginUsd)&&t.marginUsd>0?Math.round(t.marginUsd):(fin(t.riskBaseUsd)&&t.riskBaseUsd>0?Math.round(t.riskBaseUsd):(fin(t.baseRiskUsd)&&t.baseRiskUsd>0?Math.round(t.baseRiskUsd):500)))
+      :(fin(t.riskBaseUsd)&&t.riskBaseUsd>0?Math.round(t.riskBaseUsd):(fin(t.baseRiskUsd)&&t.baseRiskUsd>0?Math.round(t.baseRiskUsd):Math.round(parseFloat(DECIDE.riskUsd)||100)));
+    const pSha=typeof t?.policySha256==='string'&&t.policySha256?t.policySha256:null;
+    const pTag=pSha?pSha.slice(0,8):'legacy';
+    const cohortKey=`${mode}|${riskBase}|${lev}x|${pTag}`;
+    const label=mode==='fixed_margin'
+      ?`等额 $${riskBase}×${lev}x (${pTag})`
+      :(hasExplicitMode?`以损定仓 $${riskBase}R×${lev}x (${pTag})`:`旧口径 Legacy ($${riskBase}R)`);
+    return {
+      cohortKey,label,sizingMode:mode,isLegacy,
+      isCurrentPolicy:!!(pSha&&curSha&&pSha===curSha),
+      policySha256:pSha,leverage:lev,
+      marginUsd:mode==='fixed_margin'?riskBase:null,
+      riskBaseUsd:riskBase
+    };
+  }
+
   function ledgerSummary(){
+    const curSha=syncFreezeEpoch(false);
     const {records:allRecs,archivedCnt}=allLedgerRecords();
     const finished=allRecs.filter(t=>CLOSED_LEDGER_STATUSES.includes(t.status));
     const closed=finished.filter(isValidVerifiedClosedTrade);
@@ -2009,13 +2321,71 @@
     const cancelled=allRecs.filter(t=>t.status==='cancelled'&&t.replayVersion===1&&t.auditComplete===true&&!t.auditError);
     const active=DECIDE.ledger.filter(t=>t.status==='open'||t.status==='pending');
     const wins=closed.filter(t=>t.realizedR>0);
-    /* 按建仓时冻结的账户实际风险占比 ledgerRiskScale 折算 R 倍数，确保 1 账户 R === baseRiskUsd 恒成立 */
-    const totR=closed.reduce((a,t)=>a+t.realizedR*ledgerRiskScale(t),0);
-    const totUsd=closed.reduce((a,t)=>a+t.realizedR*(fin(t.riskUsd)&&t.riskUsd>0?t.riskUsd:DECIDE.riskUsd*ledgerRiskScale(t)),0);
-    const gw=closed.filter(t=>t.realizedR>0).reduce((a,t)=>a+t.realizedR*ledgerRiskScale(t),0);
-    const gl=Math.abs(closed.filter(t=>t.realizedR<=0).reduce((a,t)=>a+t.realizedR*ledgerRiskScale(t),0));
-    const pf=gl>0?(gw/gl):null;
+
+    /* 1) 统一美元共同单位统计：美元PF = Σ正美元PnL / |Σ负美元PnL|，绝不混用不同资金分母 */
+    let totUsd=0,usdGrossWin=0,usdGrossLoss=0,strategyTotR=0;
+    let normTotR=0,normGw=0,normGl=0;
+    const cohortMap=new Map();
+    const unitBuckets=new Set();
+    for(const t of closed){
+      const pnl=tradePnlUsd(t);
+      const uRisk=tradeUnitRiskUsd(t);
+      const stratR=uRisk>0?(pnl/uRisk):t.realizedR;
+      const sc=ledgerRiskScale(t);
+      const nR=t.realizedR*sc;
+      totUsd+=pnl;
+      if(pnl>0)usdGrossWin+=pnl;else usdGrossLoss+=Math.abs(pnl);
+      strategyTotR+=stratR;
+      normTotR+=nR;
+      if(nR>0)normGw+=nR;else normGl+=Math.abs(nR);
+
+      const ci=tradeCohortInfo(t,curSha);
+      unitBuckets.add(`${ci.sizingMode}|${ci.riskBaseUsd}`);
+      let cg=cohortMap.get(ci.cohortKey);
+      if(!cg){
+        cg={
+          ...ci,closedCnt:0,verifiedCnt:0,wins:0,totUsd:0,usdGrossWin:0,usdGrossLoss:0,
+          strategyTotR:0,accountTotR:0
+        };
+        cohortMap.set(ci.cohortKey,cg);
+      }
+      cg.closedCnt++;cg.verifiedCnt++;
+      if(t.realizedR>0)cg.wins++;
+      cg.totUsd+=pnl;
+      if(pnl>0)cg.usdGrossWin+=pnl;else cg.usdGrossLoss+=Math.abs(pnl);
+      cg.strategyTotR+=stratR;
+      cg.accountTotR+=nR;
+    }
+
+    const cohorts=[...cohortMap.values()].map(cg=>({
+      cohortKey:cg.cohortKey,label:cg.label,sizingMode:cg.sizingMode,
+      isLegacy:cg.isLegacy,isCurrentPolicy:cg.isCurrentPolicy,policySha256:cg.policySha256,
+      leverage:cg.leverage,marginUsd:cg.marginUsd,riskBaseUsd:cg.riskBaseUsd,
+      closedCnt:cg.closedCnt,verifiedCnt:cg.verifiedCnt,
+      wr:cg.closedCnt?(cg.wins/cg.closedCnt*100):null,
+      totUsd:cg.totUsd,
+      usdPf:cg.usdGrossLoss>0?(cg.usdGrossWin/cg.usdGrossLoss):null,
+      strategyTotR:cg.strategyTotR,
+      strategyMeanR:cg.closedCnt?(cg.strategyTotR/cg.closedCnt):null,
+      marginReturnPct:(cg.sizingMode==='fixed_margin'&&cg.marginUsd>0)?(cg.totUsd/cg.marginUsd*100):null,
+      accountTotR:cg.accountTotR
+    })).sort((a,b)=>(b.isCurrentPolicy?1:0)-(a.isCurrentPolicy?1:0)||(a.isLegacy?1:0)-(b.isLegacy?1:0)||b.verifiedCnt-a.verifiedCnt);
+
+    const usdPf=usdGrossLoss>0?(usdGrossWin/usdGrossLoss):null;
+    const mixedUnitNormalizedPf=normGl>0?(normGw/normGl):null;
+    const mixedUnits=unitBuckets.size>1;
+    const mixedCohorts=cohorts.length>1;
+    /* 统一 PF 恒使用共同美元单位（同基准单 cohort 下与归一化 PF 数学恒等）；混合资金单位下绝不再把 0.11 之类跨分母比冒充统一 PF */
+    const pf=usdPf;
+    const totR=mixedUnits?null:normTotR;
+    const strategyMeanR=closed.length?(strategyTotR/closed.length):null;
+    const singleFixedCohort=(!mixedUnits&&cohorts.length===1&&cohorts[0].sizingMode==='fixed_margin')?cohorts[0]:null;
+    const marginReturnPct=singleFixedCohort?singleFixedCohort.marginReturnPct:null;
     const verifiedCnt=closed.length;
+    const currentCohort=cohorts.find(c=>c.isCurrentPolicy)||null;
+    const currentCohortVerifiedCnt=currentCohort?currentCohort.verifiedCnt:0;
+    const legacyCohortVerifiedCnt=cohorts.filter(c=>c.isLegacy).reduce((a,c)=>a+c.verifiedCnt,0);
+
     /* 挂单成交率严格仅统计限价单 (execMode==='limit')：严禁混入市价单稀释撤单分母 */
     const marketClosedCnt=closed.filter(t=>t.execMode!=='limit').length;
     const limitClosedFilledCnt=closed.filter(t=>t.execMode==='limit').length;
@@ -2028,22 +2398,53 @@
     const fillRate=limitFillRate;
     const today0=new Date();today0.setHours(0,0,0,0);
     const todayClosed=closed.filter(t=>(t.closedAt||t.openedAt)>=today0.getTime());
-    const todayR=todayClosed.reduce((a,t)=>a+t.realizedR*ledgerRiskScale(t),0);
+    const todayUsd=todayClosed.reduce((a,t)=>a+tradePnlUsd(t),0);
+    const todayCurBase=DECIDE.sizingMode==='fixed_margin'
+      ?Math.max(10,parseFloat(DECIDE.accountUsd)||500)
+      :Math.max(1,parseFloat(DECIDE.riskUsd)||100);
+    const todayR=mixedUnits?(todayUsd/todayCurBase):todayClosed.reduce((a,t)=>a+t.realizedR*ledgerRiskScale(t),0);
     return {
-      closedCnt:closed.length,verifiedCnt,legacyCnt,archivedCnt,activeCnt:active.length,
+      closedCnt:closed.length,verifiedCnt,currentCohortVerifiedCnt,legacyCohortVerifiedCnt,legacyCnt,archivedCnt,activeCnt:active.length,
       fillRate,limitFillRate,limitFilledCnt,limitCancelledCnt,limitResolvedCnt,limitPendingCnt,marketClosedCnt,
       wr:closed.length?(wins.length/closed.length*100):null,
-      totR,totUsd,pf,todayR,
+      totR,mixedAccountR:normTotR,totUsd,usdGrossWin,usdGrossLoss,
+      pf,usdPf,mixedUnitNormalizedPf,
+      strategyTotR,strategyMeanR,marginReturnPct,
+      mixedUnits,mixedCohorts,cohorts,currentCohort,
+      currentPolicySha256:curSha,freezeEpoch:DECIDE.freezeEpoch,
+      todayR,todayUsd,
       circuitTripped:todayR<=-DECIDE.dailyStopR
     };
   }
 
-  function trackPlanInLedger(plan,isAutoShadow){
-    if(!plan||plan._quoteInvalid||!(plan.entry>0&&plan.sl>0))return false;
+  /* P1-N1 统一最终入账门：所有自动扫描、自动模式补录、手动加入与作战室返回路径必须经此唯一门禁。
+     临写账前依次校验：1) 几何与方向合法性；2) 市价源时钟与计划时钟；3) 政策指纹/模型同快照一致性；
+     4) 按当前 sizingMode/margin/leverage/cost/maxLoss 重算仓位与含费风险，fixed_margin 严格阻断 >maxLoss；
+     5) 记录独立研究 eligible 事件（与风险槽隔离）；6) 去重与并发槽位校验；7) 冻结全部资金、计划、模型与源时间并落盘。 */
+  function admitPlanToLedger(plan,opts){
+    const isAutoShadow=!!(opts&&opts.isAutoShadow);
+    const fail=(reason,extra)=>{
+      const res={ok:false,reason,isAutoShadow,...(extra||{})};
+      DECIDE.lastAdmission=res;
+      return res;
+    };
+    if(!plan||plan._quoteInvalid)return fail('invalid_or_quote_invalid_plan');
+    const side=plan.side;
+    const execMode=plan.execMode;
+    if(side!=='long'&&side!=='short')return fail('invalid_side');
+    if(execMode!=='market'&&execMode!=='limit')return fail('invalid_exec_mode');
+    if(!(fin(plan.entry)&&plan.entry>0&&fin(plan.sl)&&plan.sl>0&&fin(plan.tp1)&&plan.tp1>0)){
+      return fail('invalid_levels');
+    }
+    const isLong=side==='long';
+    const validGeom=isLong
+      ?(plan.sl<plan.entry&&plan.tp1>plan.entry&&(!fin(plan.tp2)||plan.tp2>=plan.tp1))
+      :(plan.sl>plan.entry&&plan.tp1<plan.entry&&(!fin(plan.tp2)||plan.tp2<=plan.tp1));
+    if(!validGeom)return fail('invalid_direction_geometry');
+
     const now=Date.now();
-    /* 市价单三时钟二次硬门禁：入账前再次校验 quoteSourceAt / quoteReceivedAt / quoteAt / planCreatedAt，
-       严禁缺失上游时间戳、回退 kline_close 或超过 30 秒的陈旧报价伪造为当前时刻市价成交 */
-    if(plan.execMode==='market'){
+    /* 1) 市价单三时钟二次硬门禁：严禁缺失上游时间戳、回退 kline_close 或超 15 秒陈旧报价伪造市价成交 */
+    if(execMode==='market'){
       const hasClockFields=('planCreatedAt' in plan)||('quoteSourceAt' in plan)||('quoteReceivedAt' in plan)||plan.priceSource==='kline_close';
       const badSource=hasClockFields&&(
         plan.priceSource==='kline_close'||
@@ -2058,54 +2459,122 @@
           toast('该信号实时报价已过期或缺少交易所源时间，正在重新扫描最新盘口后再确认入账');
           decideScan(true);
         }
-        return false;
+        return fail('stale_or_missing_quote_clock');
       }
     }
+
+    /* 2) 政策指纹与模型同快照校验：参数变了就失效旧计划，严禁跨页调杠杆后沿用旧计划偷渡入账 */
+    const activePolicySha=syncFreezeEpoch(false);
+    if(plan._policyStale===true||(typeof plan.policySha256==='string'&&plan.policySha256&&plan.policySha256!==activePolicySha)){
+      if(!isAutoShadow){
+        toast('当前杠杆或风控政策已变更，旧候选计划已失效，正在按最新参数重新扫描…');
+        decideScan(true);
+      }
+      return fail('policy_changed_stale_plan',{planPolicySha:plan.policySha256||null,activePolicySha});
+    }
+    if(plan.metaLabel&&plan.metaLabel.usable&&fin(plan.metaLabel.evaluatedEntry)){
+      const entryDrift=Math.abs(plan.metaLabel.evaluatedEntry-plan.entry);
+      const tp1Drift=fin(plan.metaLabel.evaluatedTp1)?Math.abs(plan.metaLabel.evaluatedTp1-plan.tp1):0;
+      if(entryDrift>Math.max(1e-9,plan.entry*1e-6)||tp1Drift>Math.max(1e-9,plan.tp1*1e-6)){
+        return fail('stale_meta_snapshot',{evaluatedEntry:plan.metaLabel.evaluatedEntry,entry:plan.entry});
+      }
+    }
+
+    /* 3) 按当前时刻 sizingMode / margin / leverage / cost / maxLoss 重新核算仓位与含费计划风险 */
+    const stopPctNow=Math.abs(plan.entry-plan.sl)/plan.entry;
+    const sz=calcSizing({...plan,stopPct:stopPctNow});
+    if(!sz||!fin(sz.effectiveRiskUsd)||!(sz.notional>0)){
+      return fail('invalid_sizing');
+    }
+    if(sz.sizingMode==='fixed_margin'){
+      const fmNow=fixedMarginRiskBudget();
+      if(fmNow&&sz.effectiveRiskUsd>fmNow.maxLossUsd+0.01){
+        if(!isAutoShadow){
+          toast(`拒绝入账：当前 ${sz.leverage}x 含费计划止损风险 $${Math.round(sz.effectiveRiskUsd)} 超出设定上限 $${Math.round(fmNow.maxLossUsd)}（请调低杠杆或重扫）`);
+        }
+        const rejRes=fail('exceeds_fixed_max_loss',{sizing:sz,plannedRiskUsd:sz.effectiveRiskUsd,maxLossUsd:fmNow.maxLossUsd,leverage:sz.leverage});
+        recordResearchEligibleEvent(plan,rejRes);
+        return rejRes;
+      }
+    }
+
+    /* 4) 去重与同宏观因子并发检查（即使被去重/限额挡下，仍先落盘研究 eligible 记录） */
     const bucket=plan.macroBucket||macroBucketOf(plan);
-    const bKey=bucket+'|'+plan.side;
+    const bKey=bucket+'|'+side;
     const closedCooldownMs=DECIDE.style==='intraday'?2*3600*1000:6*3600*1000;
     const cancelCooldownMs=30*60*1000;
     const recentDup=DECIDE.ledger.find(t=>t.sym===plan.sym&&(
       (t.status==='open'||t.status==='pending')
       ||(isAutoShadow&&t.status!=='quarantined'&&(now-t.openedAt)<(t.status==='cancelled'?cancelCooldownMs:closedCooldownMs))
     ));
-    if(recentDup){if(!isAutoShadow)toast(`${plan.base} 已在实盘盯盘账本中`);return false}
-    /* 自动影子入账模式：默认 all_signals 对全部策略提示单按同币去重自动入账；切换 bucket_cap 时同宏观因子|方向限 1 笔并发 */
+    if(recentDup){
+      if(!isAutoShadow)toast(`${plan.base} 已在实盘盯盘账本中`);
+      const dupRes=fail('duplicate_active_or_cooldown',{sizing:sz});
+      recordResearchEligibleEvent(plan,dupRes);
+      return dupRes;
+    }
     const effAutoMode=DECIDE.autoTrackMode||'all_signals';
     if(isAutoShadow&&effAutoMode==='bucket_cap'){
       const activeBucketDup=DECIDE.ledger.find(t=>isLiveActiveTrade(t)&&((t.macroBucket||macroBucketOf(t))+'|'+t.side)===bKey);
-      if(activeBucketDup)return false;
+      if(activeBucketDup){
+        const bRes=fail('bucket_cap_reached',{sizing:sz,macroBucket:bucket});
+        recordResearchEligibleEvent(plan,bRes);
+        return bRes;
+      }
     }
-    const sz=calcSizing(plan);
+
+    /* 5) 通过准入门：冻结全部资金、计划、模型与源时间并写入账本 */
     const tp1PctLabel=Math.round(TP1_WEIGHT*100);
-    /* V3：与 walkForwardAuditSymbol 回测严格对齐时间止损（波段 48×1h=48h，日内 44×15m=11h） */
     const maxHoldMs=DECIDE.style==='swing'?48*3600000:44*900000;
     const frozenState=(plan.marketState&&plan.marketState.version==='market-state-v1'&&(!fin(plan.marketState.observedAt)||plan.marketState.observedAt<=now))
       ?JSON.parse(JSON.stringify(plan.marketState)):undefined;
+    const riskBaseFrozen=sz.sizingMode==='fixed_margin'?sz.marginUsd:sz.baseRiskUsd;
     const rec={
       id:'tr_'+now+'_'+plan.sym,
       sym:plan.sym,base:plan.base,name:plan.name,isStock:!!plan.isStock,
       macroBucket:bucket,style:DECIDE.style,replayVersion:1,maxHoldMs,auditComplete:false,tag:plan.tag,strategyVersion:plan.strategyVersion||'legacy-v8',
-      side:plan.side,execMode:plan.execMode,tier:plan.tier,auto:!!isAutoShadow,
-      entry:plan.entry,sl:plan.sl,tp1:plan.tp1,tp2:plan.tp2,
-      costPct:plan.costPct,sizingMode:sz.sizingMode||DECIDE.sizingMode,marginUsd:sz.margin10x,leverage:sz.leverage||10,
-      baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale||1,
-      effectiveAccountScale:sz.effectiveAccountScale,riskUsd:sz.effectiveRiskUsd,
+      side,execMode,tier:plan.tier,auto:!!isAutoShadow,
+      entry:plan.entry,sl:plan.sl,structuralSl:fin(plan.structuralSl)?plan.structuralSl:plan.sl,finalSl:plan.sl,
+      tp1:plan.tp1,tp2:plan.tp2,
+      costPct:plan.costPct,
+      sizingMode:sz.sizingMode||DECIDE.sizingMode,
+      slPolicyMode:plan.slPolicyMode||DECIDE.slPolicyMode,
+      marginUsd:sz.margin10x,leverage:sz.leverage||clampLev(DECIDE.orderLev),
+      maxLossUsd:DECIDE.maxLossUsd,
+      baseRiskUsd:sz.baseRiskUsd,riskBaseUsd:riskBaseFrozen,riskScale:sz.scale||1,
+      effectiveAccountScale:sz.effectiveAccountScale,
+      riskUsd:sz.effectiveRiskUsd,unitRiskAtFill:sz.effectiveRiskUsd,
+      pnlUsd:null,
       accountUsdAtOpen:sz.acct,capped:!!sz.capped,notional:sz.notional,
+      policySha256:plan.policySha256||activePolicySha,
+      freezeEpoch:plan.freezeEpoch||DECIDE.freezeEpoch||now,
+      inputHash:plan.inputHash||null,
+      evaluatedEntry:plan.metaLabel?.evaluatedEntry??plan.entry,
+      evaluatedSl:plan.metaLabel?.evaluatedSl??plan.sl,
+      evaluatedTp1:plan.metaLabel?.evaluatedTp1??plan.tp1,
+      evaluatedTp2:plan.metaLabel?.evaluatedTp2??plan.tp2,
+      featureAsOf:plan.metaLabel?.featureAsOf??null,
+      flow5mAsOf:plan.metaLabel?.flow5mAsOf??null,
+      modelSha256:plan.metaLabel?.modelSha256??null,
+      featureSchemaSha:plan.metaLabel?.featureSchemaSha??null,
+      fillSource:'shadow_5m_ohlc',
       signalAt:fin(plan.signalAt)?plan.signalAt:null,
       quoteSourceAt:fin(plan.quoteSourceAt)?plan.quoteSourceAt:null,
       quoteReceivedAt:fin(plan.quoteReceivedAt)?plan.quoteReceivedAt:null,
       quoteAt:fin(plan.quoteAt)?plan.quoteAt:null,
       planCreatedAt:fin(plan.planCreatedAt)?plan.planCreatedAt:null,
       priceSource:plan.priceSource||'plan_ref',
-      openedAt:now,filledAt:plan.execMode==='market'?now:null,
-      status:plan.execMode==='market'?'open':'pending',
+      openedAt:now,filledAt:execMode==='market'?now:null,
+      status:execMode==='market'?'open':'pending',
       hitTp1:false,lastPx:plan.close,floatR:0,realizedR:null,
-      note:(isAutoShadow?'[自动前向验真] ':'')+(plan.execMode==='market'?`市价建仓盯盘中（达TP1平${tp1PctLabel}%推保本）`:'限价挂单等待回踩确认成交')
+      note:(isAutoShadow?'[自动前向验真] ':'')+(execMode==='market'?`市价建仓盯盘中（达TP1平${tp1PctLabel}%推保本）`:'限价挂单等待回踩确认成交')
     };
     if(frozenState)rec.marketState=frozenState;
     DECIDE.ledger.unshift(rec);
     saveLedger();
+    const okRes={ok:true,reason:'admitted',isAutoShadow,record:rec,sizing:sz,policySha256:rec.policySha256};
+    DECIDE.lastAdmission=okRes;
+    recordResearchEligibleEvent(plan,okRes);
     if(!isAutoShadow){
       if(!rec.marketState&&typeof MarketStateUi!=='undefined'){
         try{MarketStateUi.annotate([plan],[rec],{api:API,style:DECIDE.style,observedAt:now,getCached:url=>scanRequests.get(url)||jget(url,12000)})
@@ -2115,7 +2584,11 @@
       decideRender();
       toast(`已加入实盘盯盘：${plan.base}（系统将按真实K线自动追踪止盈止损）`);
     }
-    return true;
+    return okRes;
+  }
+
+  function trackPlanInLedger(plan,isAutoShadow){
+    return admitPlanToLedger(plan,{isAutoShadow:!!isAutoShadow}).ok;
   }
 
   /* 预登记反事实采集：被 1h high/trend 状态门控拦截的波段加密候选绝不进入候选列表或主账本，
@@ -2295,6 +2768,132 @@
     return {plans:slots.filter(Boolean),vetoed,delayed};
   }
 
+  /* P2-N3 同快照重推理缓存：保存路线三推理时的闭线 K 线、5m 微观流与模型介入前基线状态，
+     供 refreshFinalPlansQuotes 修改 entry/目标后立即同快照重算（并重新校验 5m TTL），或无法重算时安全回滚降级 */
+  const metaEvalSnapshots=new WeakMap();
+
+  function applyMetaLabelResultToPlan(np,baseState,mlRes,metaCtx){
+    const isNonPullbackTag=!!metaCtx.isNonPullbackTag;
+    const hardVetoEnabled=!!metaCtx.hardVetoEnabled;
+    const mlCore=metaCtx.mlCore||null;
+    np.score=baseState.score;
+    np.tier=baseState.tier;
+    np.indepLeader=baseState.indepLeader;
+    np.reasons=baseState.reasons.slice();
+
+    const softLowProb=!isNonPullbackTag&&mlRes.usable&&mlRes.hardVeto&&!hardVetoEnabled;
+    const effHalfRisk=!!(softLowProb||(!isNonPullbackTag&&mlRes.usable&&mlRes.halfRiskRecommend));
+    if(mlRes.usable&&!isNonPullbackTag){
+      const delta=softLowProb?-4:mlRes.scoreDelta;
+      const nextScore=Math.round(Math.max(60,Math.min(98,np.score+delta)));
+      np.score=nextScore;
+      if(effHalfRisk){
+        np.indepLeader=true;
+        if(np.tier==='S')np.tier='A';
+      }else if(mlRes.allowUpgradeS&&nextScore>=80&&np.wf&&np.wf.n>=2&&np.wf.wr>=62){
+        np.tier='S';
+      }
+      const advisoryReason=softLowProb
+        ?`LightGBM 元标签胜算偏低 (${(mlRes.probLgb*100).toFixed(1)}%，LR对照 ${(mlRes.probLr*100).toFixed(1)}%)，当前为参考/半仓提示模式，已自动降级为 0.5R 半仓护盾而非硬拦截`
+        :mlRes.reason;
+      if(advisoryReason&&(softLowProb||mlRes.halfRiskRecommend||mlRes.allowUpgradeS||mlRes.partialFeatures)){
+        np.reasons=[...np.reasons.slice(0,3),advisoryReason].slice(0,4);
+      }
+    }else if(np.score<60){
+      np.score=60;
+    }
+    const pctLgb=fin(mlRes.probLgb)?Math.round(mlRes.probLgb*100):null;
+    np.metaLabel={
+      usable:!!mlRes.usable,
+      verified:isNonPullbackTag?false:!!mlRes.verified,
+      partialFeatures:!!mlRes.partialFeatures,
+      staleSnapshot:false,
+      probLgb:mlRes.probLgb,
+      probLr:mlRes.probLr,
+      grade:isNonPullbackTag?'reversal_ref':(softLowProb?'low_prob_half':mlRes.grade),
+      badge:(isNonPullbackTag&&mlRes.usable&&pctLgb!=null)
+        ?`🧠 LGB ${pctLgb}% (反转战法仅参考)`
+        :(softLowProb&&pctLgb!=null?`🛡️ LGB低胜率提示 ${pctLgb}% · 0.5R半仓`:mlRes.badge),
+      halfRiskRecommend:effHalfRisk,
+      advisoryOnly:!hardVetoEnabled,
+      qualityReason:mlRes.qualityReason||null,
+      topDrivers:mlRes.topDrivers||[],
+      evaluatedEntry:np.entry,
+      evaluatedSl:np.sl,
+      evaluatedTp1:np.tp1,
+      evaluatedTp2:np.tp2,
+      evaluatedExecMode:np.execMode,
+      featureAsOf:mlRes.featureAsOf??mlRes.features?.asOf??null,
+      flow5mAsOf:mlRes.flow5mAsOf??mlRes.features?.flow5mAsOf??null,
+      modelSha256:mlRes.modelSha256||null,
+      featureSchemaSha:mlRes.featureSchemaSha||(mlCore&&mlCore.FEATURE_SCHEMA_SHA)||null,
+      featureValues:mlRes.features&&mlRes.features.values?{...mlRes.features.values}:null,
+      missingKeys:mlRes.features&&Array.isArray(mlRes.features.missingKeys)?mlRes.features.missingKeys.slice():[],
+      _baseState:{score:baseState.score,tier:baseState.tier,indepLeader:baseState.indepLeader,reasons:baseState.reasons.slice()}
+    };
+  }
+
+  function reconcilePlanMetaSnapshot(plan,nowMs){
+    if(!plan||!plan.metaLabel||!plan.metaLabel.usable)return true;
+    const ml=plan.metaLabel;
+    const entryChanged=fin(ml.evaluatedEntry)&&Math.abs(plan.entry-ml.evaluatedEntry)>Math.max(1e-12,plan.entry*1e-9);
+    const slChanged=fin(ml.evaluatedSl)&&Math.abs(plan.sl-ml.evaluatedSl)>Math.max(1e-12,plan.sl*1e-9);
+    const tp1Changed=fin(ml.evaluatedTp1)&&Math.abs(plan.tp1-ml.evaluatedTp1)>Math.max(1e-12,plan.tp1*1e-9);
+    const tp2Changed=fin(ml.evaluatedTp2)&&fin(plan.tp2)&&Math.abs(plan.tp2-ml.evaluatedTp2)>Math.max(1e-12,plan.tp2*1e-9);
+    const snap=metaEvalSnapshots.get(plan);
+    const f5=snap?snap.flow5m:null;
+    const f5NowExpired=!!(fin(ml.flow5mAsOf)&&fin(nowMs)&&(nowMs-ml.flow5mAsOf>((f5&&f5.intervalMs)||300000)*2+15000));
+    if(!entryChanged&&!slChanged&&!tp1Changed&&!tp2Changed&&!f5NowExpired)return true;
+
+    const mlCore=typeof MetaLabelCore!=='undefined'?MetaLabelCore:(root&&root.MetaLabelCore?root.MetaLabelCore:null);
+    if(snap&&mlCore&&Array.isArray(snap.closedLtf)){
+      const expEnd=Math.floor(nowMs/snap.ltfMs)*snap.ltfMs-1;
+      const f5Fresh=!!(f5&&f5.usable===true&&(!fin(f5.asOf)||(nowMs-f5.asOf>=-5000&&nowMs-f5.asOf<=(f5.intervalMs||300000)*2+15000)));
+      const microOk=!!(snap.hadMicroVerified&&f5Fresh);
+      const mlRes2=mlCore.evaluateCandidate(snap.closedLtf,plan.side,{
+        intervalMs:snap.ltfMs,
+        entry:plan.entry,
+        tp1:plan.tp1,
+        flow5m:f5,
+        microVerified:microOk,
+        asOf:nowMs,
+        expectedClosedEnd:expEnd,
+        isCrossTimeframe:!snap.isSwing,
+        context:'plan'
+      });
+      if(!snap.isNonPullbackTag&&mlRes2.usable&&mlRes2.hardVeto&&snap.hardVetoEnabled){
+        plan._quoteInvalid=true;
+        plan._quoteInvalidReason='meta_reval_hard_veto';
+        return false;
+      }
+      applyMetaLabelResultToPlan(plan,snap.baseState,mlRes2,{
+        isNonPullbackTag:snap.isNonPullbackTag,
+        hardVetoEnabled:snap.hardVetoEnabled,
+        mlCore
+      });
+      return true;
+    }
+
+    /* 兜底：若缺乏原始闭线上下文无法重推理，立即撤销本轮模型升档/改分并降级为旧快照仅参考 */
+    const base=(snap&&snap.baseState)||ml._baseState;
+    if(base){
+      plan.score=base.score;
+      plan.tier=base.tier;
+      plan.indepLeader=base.indepLeader;
+      plan.reasons=base.reasons.slice();
+    }
+    plan.metaLabel={
+      ...ml,
+      verified:false,
+      staleSnapshot:true,
+      halfRiskRecommend:false,
+      grade:'stale_snapshot_ref',
+      badge:'⚠️ 元标签旧快照仅参考',
+      qualityReason:'plan_geometry_changed_after_meta'
+    };
+    return true;
+  }
+
   /* 路线三：在路线一(AVWAP+VP)与路线二(5m+1m已成交订单流)之后，执行浅树单调约束 LightGBM 元标签开仓概率评估（同步计算 L2 逻辑回归基线对照）。
      严格质量与适用域契约：
      1) TradFi 美股永续跳过加密 1h 元标签模型，避免剥离平盘后必然触发 time_gap 且跨资产错配；
@@ -2316,7 +2915,7 @@
       if(p.isStock){
         const np={...p};
         if(np.microFlow&&'_flow5m' in np.microFlow){np.microFlow={...np.microFlow};delete np.microFlow._flow5m}
-        np.metaLabel={usable:false,verified:false,partialFeatures:false,probLgb:null,probLr:null,grade:'stock_exempt',badge:'🏛️ 美股豁免加密LGB',halfRiskRecommend:false,qualityReason:'stock_domain_exempt',topDrivers:[]};
+        np.metaLabel={usable:false,verified:false,partialFeatures:false,staleSnapshot:false,probLgb:null,probLr:null,grade:'stock_exempt',badge:'🏛️ 美股豁免加密LGB',halfRiskRecommend:false,qualityReason:'stock_domain_exempt',topDrivers:[],evaluatedEntry:np.entry,evaluatedSl:np.sl,evaluatedTp1:np.tp1,evaluatedTp2:np.tp2,featureSchemaSha:mlCore.FEATURE_SCHEMA_SHA||null};
         slots[idx]=np;
         return;
       }
@@ -2343,53 +2942,28 @@
         if(!isNonPullbackTag&&mlRes.usable&&mlRes.hardVeto&&hardVetoEnabled){
           vetoed++;return;
         }
-        const np={...p,reasons:Array.isArray(p.reasons)?p.reasons.slice():[]};
+        const baseState={
+          score:p.score,
+          tier:p.tier,
+          indepLeader:!!p.indepLeader,
+          reasons:Array.isArray(p.reasons)?p.reasons.slice():[]
+        };
+        const np={...p,reasons:baseState.reasons.slice()};
         if(np.microFlow&&'_flow5m' in np.microFlow){
           np.microFlow={...np.microFlow};
           delete np.microFlow._flow5m;
         }
-        const softLowProb=!isNonPullbackTag&&mlRes.usable&&mlRes.hardVeto&&!hardVetoEnabled;
-        const effHalfRisk=!!(softLowProb||(!isNonPullbackTag&&mlRes.usable&&mlRes.halfRiskRecommend));
-        if(mlRes.usable&&!isNonPullbackTag){
-          const delta=softLowProb?-4:mlRes.scoreDelta;
-          const nextScore=Math.round(Math.max(60,Math.min(98,np.score+delta)));
-          np.score=nextScore;
-          if(effHalfRisk){
-            np.indepLeader=true;
-            if(np.tier==='S')np.tier='A';
-          }else if(mlRes.allowUpgradeS&&nextScore>=80&&np.wf&&np.wf.n>=2&&np.wf.wr>=62){
-            np.tier='S';
-          }
-          const advisoryReason=softLowProb
-            ?`LightGBM 元标签胜算偏低 (${(mlRes.probLgb*100).toFixed(1)}%，LR对照 ${(mlRes.probLr*100).toFixed(1)}%)，当前为参考/半仓提示模式，已自动降级为 0.5R 半仓护盾而非硬拦截`
-            :mlRes.reason;
-          if(advisoryReason&&(softLowProb||mlRes.halfRiskRecommend||mlRes.allowUpgradeS||mlRes.partialFeatures)){
-            np.reasons=[...np.reasons.slice(0,3),advisoryReason].slice(0,4);
-          }
-        }else if(np.score<60){
-          np.score=60;
-        }
-        const pctLgb=fin(mlRes.probLgb)?Math.round(mlRes.probLgb*100):null;
-        np.metaLabel={
-          usable:!!mlRes.usable,
-          verified:isNonPullbackTag?false:!!mlRes.verified,
-          partialFeatures:!!mlRes.partialFeatures,
-          probLgb:mlRes.probLgb,
-          probLr:mlRes.probLr,
-          grade:isNonPullbackTag?'reversal_ref':(softLowProb?'low_prob_half':mlRes.grade),
-          badge:(isNonPullbackTag&&mlRes.usable&&pctLgb!=null)
-            ?`🧠 LGB ${pctLgb}% (反转战法仅参考)`
-            :(softLowProb&&pctLgb!=null?`🛡️ LGB低胜率提示 ${pctLgb}% · 0.5R半仓`:mlRes.badge),
-          halfRiskRecommend:effHalfRisk,
-          advisoryOnly:!hardVetoEnabled,
-          qualityReason:mlRes.qualityReason||null,
-          topDrivers:mlRes.topDrivers||[]
-        };
+        applyMetaLabelResultToPlan(np,baseState,mlRes,{isNonPullbackTag,hardVetoEnabled,mlCore});
+        metaEvalSnapshots.set(np,{
+          closedLtf,ltfMs,isSwing,flow5m:f5,
+          hadMicroVerified:!!(p.microFlow&&p.microFlow.usable&&p.microFlow.verified),
+          isNonPullbackTag,hardVetoEnabled,baseState
+        });
         slots[idx]=np;
       }catch(e){
         const np={...p};
         if(np.microFlow&&'_flow5m' in np.microFlow){np.microFlow={...np.microFlow};delete np.microFlow._flow5m}
-        np.metaLabel={usable:false,verified:false,partialFeatures:false,probLgb:null,probLr:null,grade:'unverified',badge:'⚠️ 元标签未验证',halfRiskRecommend:false,qualityReason:'eval_error',topDrivers:[]};
+        np.metaLabel={usable:false,verified:false,partialFeatures:false,staleSnapshot:false,probLgb:null,probLr:null,grade:'unverified',badge:'⚠️ 元标签未验证',halfRiskRecommend:false,qualityReason:'eval_error',topDrivers:[],evaluatedEntry:np.entry,evaluatedSl:np.sl,evaluatedTp1:np.tp1,evaluatedTp2:np.tp2,featureSchemaSha:mlCore.FEATURE_SCHEMA_SHA||null};
         slots[idx]=np;
       }
     });
@@ -2493,6 +3067,8 @@
           plan.planCreatedAt=nowMs;
           plan.priceSource=freshPriceSource;
           plan._quoteInvalid=false;
+          /* P2-N3 同快照保证：市价 entry/目标刷新后立即重推理并重验 5m 时效，或回滚降级为旧快照参考 */
+          if(!reconcilePlanMetaSnapshot(plan,nowMs))continue;
         }else{
           /* 限价挂单：保持原挂单价，但重验现价尚未提前触发 TP1（踏空失效）或击穿 SL（结构失效） */
           const limInvalid=isLong?(freshPx>=plan.tp1||freshPx<=plan.sl):(freshPx<=plan.tp1||freshPx>=plan.sl);
@@ -2512,6 +3088,7 @@
           plan.planCreatedAt=nowMs;
           plan.priceSource=freshPriceSource;
           plan._quoteInvalid=false;
+          reconcilePlanMetaSnapshot(plan,nowMs);
         }
       }
     }catch(e){}
@@ -2578,8 +3155,11 @@
         rej+=beforeRaw-rawFound.length;
         blockedByState=blockedByState.filter(p=>!p._quoteInvalid);
       }
-      if(blockedByState.length)recordBlockedCounterfactuals(blockedByState);
-      /* 终极风控兜底：等额×10x模式下再次逐笔核验有效风险 <= maxLossUsd，绝不放行任何超额止损单 */
+      if(blockedByState.length){
+        recordBlockedCounterfactuals(blockedByState);
+        for(const bp of blockedByState)recordResearchEligibleEvent(bp,{ok:false,reason:'state_gate_blocked'});
+      }
+      /* 终极风控兜底：等额模式下再次逐笔核验有效计划风险 <= maxLossUsd，绝不放行任何超额止损单 */
       const fmFinal=fixedMarginRiskBudget();
       if(fmFinal&&rawFound.length){
         const beforeCap=rawFound.length;
@@ -2588,7 +3168,16 @@
         if(droppedCap>0){rej+=droppedCap;DECIDE.rejectedStopCap=(DECIDE.rejectedStopCap||0)+droppedCap}
       }
       const div=diversifyAndSlotPlans(rawFound);
+      const scanPolicySha=syncFreezeEpoch(false);
+      for(const p of div.plans){
+        if(!p)continue;
+        p.policySha256=scanPolicySha;
+        p.freezeEpoch=DECIDE.freezeEpoch;
+        p._policyStale=false;
+      }
       DECIDE.plans=div.plans;
+      DECIDE.plansPolicySha256=scanPolicySha;
+      DECIDE.plansStale=false;
       DECIDE.deduped=div.deduped;
       DECIDE.rejected=rej;
       DECIDE.vetoedChop=vetoChop;
@@ -2637,9 +3226,10 @@
     }
   }
 
-  /* 阶段 5：可调杠杆算仓器（默认 fixed_margin 等额本金×可调杠杆，亦支持一键切换 risk_budget 以损定仓） */
+  /* 阶段 5：可调杠杆算仓器（默认 fixed_margin 等额本金×可调杠杆，支持 C1 结构优先按单推荐杠杆与 risk_budget 以损定仓） */
   function calcSizing(plan){
-    const lev=clampLev(DECIDE.orderLev);
+    const autoPlanLev=(plan&&plan.slPolicyMode==='structural_auto_lev'&&fin(plan.recommendedLev)&&plan.recommendedLev>=1)?clampLev(plan.recommendedLev):null;
+    const lev=autoPlanLev||clampLev(DECIDE.orderLev);
     const sMode=DECIDE.sizingMode==='risk_budget'?'risk_budget':'fixed_margin';
     const maxLevC=(DECIDE.maxLevCrypto===10&&lev!==10)?lev:(DECIDE.maxLevCrypto||lev);
     const maxLevS=(DECIDE.maxLevStock===10&&lev!==10)?lev:(DECIDE.maxLevStock||lev);
@@ -2746,9 +3336,12 @@
   function renderLedgerSection(lgSum){
     const rows=DECIDE.ledger.slice(0,20);
     const wrTxt=lgSum.wr!=null?lgSum.wr.toFixed(0)+'%':'—';
-    const pfTxt=lgSum.pf!=null?lgSum.pf.toFixed(2):'—';
-    const totCls=lgSum.totR>0?'up':(lgSum.totR<0?'down':'');
+    const usdPfTxt=lgSum.usdPf!=null?lgSum.usdPf.toFixed(2):'—';
+    const totUsdCls=lgSum.totUsd>0?'up':(lgSum.totUsd<0?'down':'');
+    const stratRTxt=lgSum.verifiedCnt?`${lgSum.strategyTotR>=0?'+':''}${lgSum.strategyTotR.toFixed(2)}R`:'—';
     const tdCls=lgSum.todayR>0?'up':(lgSum.todayR<0?'down':'');
+    const curVerCnt=lgSum.currentCohortVerifiedCnt||0;
+    const otherVerCnt=Math.max(0,(lgSum.verifiedCnt||0)-curVerCnt);
 
     const autoMode=DECIDE.autoTrackMode||'all_signals';
     const autoBadge=autoMode==='all_signals'
@@ -2757,20 +3350,32 @@
         ?`<span class="dc-setup-tag" style="margin:0 0 0 6px;border-color:rgba(240,185,11,.5);color:var(--acc);font-size:11px">⚖️ 同因子限1单自动入账</span>`
         :`<span class="dc-setup-tag" style="margin:0 0 0 6px;font-size:11px">⏸ 仅手动入账</span>`);
 
+    const cohortStrip=(lgSum.cohorts&&lgSum.cohorts.length)
+      ?`<div class="row" style="gap:6px;flex-wrap:wrap;margin:0 2px 7px;font-size:11px">`+
+         `<span class="mut">队列分组(Cohort隔离)：</span>`+
+         lgSum.cohorts.slice(0,6).map(cg=>{
+           const pfS=cg.usdPf!=null?cg.usdPf.toFixed(2):'—';
+           const retS=cg.marginReturnPct!=null?` · 本金${cg.marginReturnPct>=0?'+':''}${cg.marginReturnPct.toFixed(1)}%`:'';
+           return `<span class="dc-setup-tag" style="margin:0;font-size:11px;${cg.isCurrentPolicy?'border-color:rgba(46,189,133,.5);color:var(--up)':(cg.isLegacy?'opacity:.78':'')}">${cg.isCurrentPolicy?'当前政策 · ':''}${esc(cg.label)}: ${cg.verifiedCnt}笔 · ${cg.totUsd>=0?'+$':'-$'}${Math.abs(Math.round(cg.totUsd))} · 美元PF ${pfS} · 策略${cg.strategyTotR>=0?'+':''}${cg.strategyTotR.toFixed(2)}R${retS}</span>`;
+         }).join('')+
+       `</div>`
+      :'';
+
     let h=`<details class="card dc-ledger" ${DECIDE.ledgerOpen?'open':''} id="dcLedgerFold">`+
       `<summary class="dc-ledger-sum">`+
-        `<span>📋 <b>影子信号账本 · 前向验证进度</b>${autoBadge} <small class="mut">（本地OHLC模拟记录，非交易所成交）</small></span>`+
+        `<span>📋 <b>影子信号账本 · 前向验证进度</b>${autoBadge} <small class="mut">（本地OHLC模拟记录，非交易所成交；方向/路径/兑现/风险分列）</small></span>`+
         `<span class="dc-ledger-kpis">`+
-          `<span>验证进度 <b>${Math.min(30,lgSum.verifiedCnt)}/30笔</b>${lgSum.archivedCnt?` (含归档${lgSum.archivedCnt}笔)`:''}${lgSum.legacyCnt?` · ${lgSum.legacyCnt}笔旧口径/未完成核验不计入统计`:''}</span>`+
+          `<span>当前政策 <b>${Math.min(30,curVerCnt)}/30笔</b>${otherVerCnt?` (另含历史/异模式${otherVerCnt}笔不混算)`:''}${lgSum.archivedCnt?` · 归档${lgSum.archivedCnt}笔`:''}${lgSum.legacyCnt?` · ${lgSum.legacyCnt}笔未核验`:''}</span>`+
           `<span>进行中 <b>${lgSum.activeCnt}</b></span>`+
-          (lgSum.limitFillRate!=null?`<span>已决挂单成交率 <b>${lgSum.limitFillRate.toFixed(0)}%</b> (${lgSum.limitFilledCnt}/${lgSum.limitResolvedCnt}${lgSum.limitPendingCnt?` · 待决${lgSum.limitPendingCnt}`:''})</span>`:(lgSum.limitPendingCnt?`<span>挂单待成交 <b>${lgSum.limitPendingCnt}</b></span>`:''))+
-          `<span>胜率 <b>${wrTxt}</b></span>`+
-          `<span>PF <b>${pfTxt}</b></span>`+
-          `<span>累计 <b class="${totCls}">${lgSum.totR>=0?'+':''}${lgSum.totR.toFixed(2)}R (${lgSum.totUsd>=0?'+$':'-$'}${Math.abs(Math.round(lgSum.totUsd))})</b></span>`+
+          (lgSum.limitFillRate!=null?`<span>挂单兑现 <b>${lgSum.limitFillRate.toFixed(0)}%</b> (${lgSum.limitFilledCnt}/${lgSum.limitResolvedCnt}${lgSum.limitPendingCnt?` · 待决${lgSum.limitPendingCnt}`:''})</span>`:(lgSum.limitPendingCnt?`<span>挂单待成交 <b>${lgSum.limitPendingCnt}</b></span>`:''))+
+          `<span>路径胜率 <b>${wrTxt}</b></span>`+
+          `<span>美元PF <b>${usdPfTxt}</b></span>`+
+          `<span>美元累计 <b class="${totUsdCls}">${lgSum.totUsd>=0?'+$':'-$'}${Math.abs(Math.round(lgSum.totUsd))}</b> <small class="mut">(策略净R ${stratRTxt}${lgSum.marginReturnPct!=null?` · 本金${lgSum.marginReturnPct>=0?'+':''}${lgSum.marginReturnPct.toFixed(1)}%`:''})</small></span>`+
           `<span>今日 <b class="${tdCls}">${lgSum.todayR>=0?'+':''}${lgSum.todayR.toFixed(2)}R</b> / 红线 -${DECIDE.dailyStopR}R</span>`+
         `</span>`+
       `</summary>`+
       `<div style="margin-top:9px">`+
+      cohortStrip+
       `<div class="row" style="justify-content:space-between;gap:8px;margin:0 2px 7px;flex-wrap:wrap;align-items:center">`+
         `<div class="row" style="gap:6px;align-items:center"><span class="mut" style="font-size:11.5px">策略单自动入账：</span>`+
           `<div class="seg">`+
@@ -2779,25 +3384,25 @@
             `<button type="button" data-dc-at="off" class="${autoMode==='off'?'on':''}" title="关闭自动入账，改为点击卡片手动加入盯盘">⏸ 仅手动</button>`+
           `</div>`+
         `</div>`+
-        `<span class="mut" style="font-size:11px">容量：活跃单 100% 保留 · 主表最近 ${MAX_TERMINAL_LEDGER} 笔完结单 · 归档 ${lgSum.archivedCnt||0}/${MAX_ARCHIVED_LEDGER} 笔</span>`+
+        `<span class="mut" style="font-size:11px">政策指纹 <code>${esc((lgSum.currentPolicySha256||'').slice(0,10))}</code> · 活跃单 100% 保留 · 研究队列 ${DECIDE.researchEvents.length}/${MAX_RESEARCH_EVENTS} · 归档 ${lgSum.archivedCnt||0}/${MAX_ARCHIVED_LEDGER}</span>`+
       `</div>`;
 
     if(!rows.length){
       h+=`<div class="row" style="justify-content:space-between;padding:6px 2px;gap:8px;align-items:center">`+
         `<span class="mut">当前主表暂无活跃或近期记录。符合条件的信号会自动入账，仅按完整已收盘 5m K 线顺序核验。</span>`+
-        (lgSum.archivedCnt?`<button type="button" class="btn mini" id="dcExportLedger" title="导出完整账本与本地归档 JSON">📥 导出完整账本</button>`:'')+
+        ((lgSum.archivedCnt||DECIDE.researchEvents.length)?`<button type="button" class="btn mini" id="dcExportLedger" title="导出完整账本、Cohort 汇总与研究 eligible 队列 JSON">📥 导出完整账本</button>`:'')+
       `</div>`;
     }else{
       const closedAsc=allLedgerRecords().records.filter(isValidVerifiedClosedTrade).sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt));
       let eqSvg='';
       if(closedAsc.length>=1){
         const pts=[0];let acc=0;
-        for(const ct of closedAsc){acc+=ct.realizedR*ledgerRiskScale(ct);pts.push(acc)}
-        const mn=Math.min(0,...pts),mx=Math.max(0.5,...pts),span=Math.max(0.5,mx-mn);
+        for(const ct of closedAsc){acc+=lgSum.mixedUnits?tradePnlUsd(ct):(ct.realizedR*ledgerRiskScale(ct));pts.push(acc)}
+        const mn=Math.min(0,...pts),mx=Math.max(lgSum.mixedUnits?10:0.5,...pts),span=Math.max(lgSum.mixedUnits?10:0.5,mx-mn);
         const W=220,H=34;
         const poly=pts.map((v,i)=>`${(i/(Math.max(1,pts.length-1))*W).toFixed(1)},${(H-4-((v-mn)/span)*(H-8)).toFixed(1)}`).join(' ');
         const y0=(H-4-((0-mn)/span)*(H-8)).toFixed(1);
-        eqSvg=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="background:#0d121c;border:1px solid var(--line);border-radius:6px;flex:none" title="已结实盘累计净R资金曲线（含归档库已核验记录）">`+
+        eqSvg=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="background:#0d121c;border:1px solid var(--line);border-radius:6px;flex:none" title="${lgSum.mixedUnits?'跨模式已结美元累计 PnL 曲线（已按共同美元单位隔离）':'已结实盘累计净R资金曲线（含归档库已核验记录）'}">`+
           `<line x1="0" y1="${y0}" x2="${W}" y2="${y0}" stroke="rgba(139,148,169,.28)" stroke-dasharray="3 3"/>`+
           `<polyline fill="none" stroke="${acc>=0?'var(--up)':'var(--down)'}" stroke-width="2" points="${poly}"/>`+
         `</svg>`;
@@ -2899,6 +3504,9 @@
     if(DECIDE.cfStorageErr){
       html+=`<div class="banner on warn" style="margin-bottom:9px">⚠️ ${esc(DECIDE.cfStorageErr)}</div>`;
     }
+    if(DECIDE.plansStale&&DECIDE.plans.length){
+      html+=`<div class="banner on warn" style="margin-bottom:9px">⚠️ 杠杆或风控设置已变更，下方旧候选计划已失效（统一入账门已禁止直接入账），请点击「↻ 重新扫描验真」按最新政策重新生成。</div>`;
+    }
     if(!isFixedMode&&riskPctOfAcct>=5){
       html+=`<div class="banner on err" style="margin-bottom:9px;font-weight:600">🚨 高风险定损警告：当前单笔定损 ($${DECIDE.riskUsd}) 占账户本金 ($${DECIDE.accountUsd}) 高达 <b>${riskPctOfAcct.toFixed(1)}%</b>！连损 3~5 笔即触发大幅回撤，强烈建议立即调回 <b>1%～2%</b>（约 $${Math.round(DECIDE.accountUsd*0.01)}～$${Math.round(DECIDE.accountUsd*0.02)}）。</div>`;
     }else if(!isFixedMode&&riskPctOfAcct>2.5){
@@ -2916,7 +3524,7 @@
       `</div>`+
     `</div>`;
 
-    html+=`<div class="dc-evidence" role="status"><b>影子验证 ${lgSum.verifiedCnt}/30</b><span>${lgSum.verifiedCnt<30?'样本积累中 · 未完成前向验证':'已积累30笔 · 仍须独立核验'}</span><small>历史回测不等于前向结果；下列价位是扫描时参考值。</small></div>`;
+    html+=`<div class="dc-evidence" role="status"><b>影子验证 ${lgSum.currentCohortVerifiedCnt||0}/30</b><span>${(lgSum.currentCohortVerifiedCnt||0)<30?'当前政策样本积累中 · 未完成前向验证':'已积累30笔 · 仍须独立核验'}${lgSum.verifiedCnt>(lgSum.currentCohortVerifiedCnt||0)?`（另保留历史/旧模式 ${lgSum.verifiedCnt-(lgSum.currentCohortVerifiedCnt||0)} 笔不混算）`:''}</span><small>历史回测不等于前向结果；下列价位与计划风险均不含跳价/资金费保证。</small></div>`;
 
     html+=`<div class="card dc-controls" style="padding:10px 12px">`+
       `<div class="row" style="gap:6px;margin-bottom:8px">`+
@@ -2948,11 +3556,15 @@
           `<span class="mut">${isFixedMode?'每笔本金':'账户本金'}</span>`+
           `<input id="dcAcctUsd" type="number" min="${isFixedMode?10:100}" step="${isFixedMode?100:500}" value="${DECIDE.accountUsd}" style="width:74px;padding:5px 7px;font-size:13px" title="${isFixedMode?`每笔订单固定投入的保证金金额，统一乘以 ${levNow}x 杠杆核算开仓与收益`:'用于限制最大杠杆，防止窄止损算仓过大导致爆仓'}">`+
           (isFixedMode
-            ?`<span class="mut">U ×</span>`+levSegHtml+
-             `<span class="dc-setup-tag" style="margin:0;border-color:rgba(240,185,11,.6);color:var(--acc);font-weight:700" title="每张开单建议均按 $${DECIDE.accountUsd} 本金 × ${levNow}x 杠杆 = 固定 $${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)} 名义仓位核算真实盈亏与胜率">= $${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)}</span>`+
+            ?`<div class="seg" style="margin:0 1px" title="对比两种止损政策：精准止损按所选固定杠杆压控价差；结构优先(C1)保留完整结构SL并反推允许杠杆">`+
+               `<button type="button" data-dc-slm="precision_tight" class="${DECIDE.slPolicyMode!=='structural_auto_lev'?'on':''}" style="padding:4px 7px;font-size:11.5px">🎯 固定杠杆·精准SL</button>`+
+               `<button type="button" data-dc-slm="structural_auto_lev" class="${DECIDE.slPolicyMode==='structural_auto_lev'?'on':''}" style="padding:4px 7px;font-size:11.5px">🛡️ 结构优先·自选杠杆</button>`+
+             `</div>`+
+             `<span class="mut">U ×</span>`+levSegHtml+
+             `<span class="dc-setup-tag" style="margin:0;border-color:rgba(240,185,11,.6);color:var(--acc);font-weight:700" title="${DECIDE.slPolicyMode==='structural_auto_lev'?`结构优先(C1)模式：最高杠杆上限 ${levNow}x，每单保留完整结构 SL 后自动选择 ≤L_allowed 的杠杆档位`:`每张开单建议均按 $${DECIDE.accountUsd} 本金 × ${levNow}x 杠杆 = 固定 $${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)} 名义仓位核算真实盈亏与胜率`}">${DECIDE.slPolicyMode==='structural_auto_lev'?`上限${levNow}x`:`= $${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)}`}</span>`+
              `<span class="mut">· 止损上限</span>`+
-             `<input id="dcMaxLossUsd" type="number" min="5" max="${Math.max(10,Math.round(DECIDE.accountUsd*0.9))}" step="10" value="${Math.round(fixedMaxLoss)}" style="width:62px;padding:5px 7px;font-size:13px;border-color:rgba(46,189,133,.55);color:var(--up);font-weight:700" title="硬性控制每单 ${levNow}x 含费最大止损金额；超宽结构自动优化为精准回踩狙击挂单或直接剔除高噪币">`+
-             `<span class="dc-setup-tag" style="margin:0;border-color:rgba(46,189,133,.45);color:var(--up);font-weight:600" title="扣除双边费率与点差后，当前 ${levNow}x 杠杆下允许的最大止损价差约 ${fixedMaxStopPctUi.toFixed(2)}%，保证单笔实亏严格 <= $${Math.round(fixedMaxLoss)}">U (精准≤${fixedMaxStopPctUi.toFixed(2)}%)</span>`
+             `<input id="dcMaxLossUsd" type="number" min="5" max="${Math.max(10,Math.round(DECIDE.accountUsd*0.9))}" step="10" value="${Math.round(fixedMaxLoss)}" style="width:62px;padding:5px 7px;font-size:13px;border-color:rgba(46,189,133,.55);color:var(--up);font-weight:700" title="计划最大止损预算（含费率+点差，非跳价市场保证）">`+
+             `<span class="dc-setup-tag" style="margin:0;border-color:rgba(46,189,133,.45);color:var(--up);font-weight:600" title="${DECIDE.slPolicyMode==='structural_auto_lev'?`结构优先模式：完整保留结构 SL（≤${fixedMaxStopPctUi.toFixed(1)}%），按 L_allowed = $${Math.round(fixedMaxLoss)} / ($${DECIDE.accountUsd}×(SL+费)) 自动匹配杠杆`:`扣除双边费率与点差后，当前 ${levNow}x 杠杆下允许的最大止损价差约 ${fixedMaxStopPctUi.toFixed(2)}%，计划风险 <= $${Math.round(fixedMaxLoss)}`}">U (${DECIDE.slPolicyMode==='structural_auto_lev'?`结构≤${fixedMaxStopPctUi.toFixed(1)}%`:`精准≤${fixedMaxStopPctUi.toFixed(2)}%`})</span>`
             :`<span class="mut">U · 单笔定损</span>`+
              `<input id="dcRiskUsd" type="number" min="5" step="10" value="${DECIDE.riskUsd}" style="width:66px;padding:5px 7px;font-size:13px${riskPctOfAcct>=5?';border-color:rgba(246,70,93,.8);color:var(--dn)':(riskPctOfAcct>2.5?';border-color:rgba(240,185,11,.75);color:var(--acc)':'')}" title="建议设为账户本金的 1%~2%">`+
              `<span class="dc-setup-tag" style="margin:0;${riskPctOfAcct>=5?'border-color:rgba(246,70,93,.7);color:var(--dn);font-weight:700':(riskPctOfAcct>2.5?'border-color:rgba(240,185,11,.6);color:var(--acc)':'border-color:rgba(46,189,133,.4);color:var(--up)')}" title="单笔满额止损占账户总本金比例（建议 1%~2%）">${riskPctOfAcct.toFixed(1)}%本金</span>`+
@@ -3113,6 +3725,11 @@
     host.querySelectorAll('[data-dc-at]').forEach(b=>b.onclick=()=>{
       DECIDE.autoTrackMode=b.dataset.dcAt;saveRiskCfg();
       if(DECIDE.autoTrackMode!=='off'&&DECIDE.plans.length){
+        if(DECIDE.plansStale){
+          toast('杠杆或风控设置已变更，旧候选计划已失效，跳过旧单补录并正在按新政策重扫…');
+          decideScan(true);
+          return;
+        }
         let addedNow=0;
         for(const p of DECIDE.plans){
           const ok=DECIDE.autoTrackMode==='all_signals'?true:((p.tier==='S'||(p.slotRank===1&&p.estExpR>=0.20))&&p.slotRank>0);
@@ -3174,6 +3791,14 @@
       lvInp.value=String(lv);
       applyOrderLev(lv);
     };
+    host.querySelectorAll('[data-dc-slm]').forEach(b=>b.onclick=()=>{
+      if(DECIDE.loading||DECIDE.slPolicyMode===b.dataset.dcSlm)return;
+      DECIDE.slPolicyMode=b.dataset.dcSlm;saveRiskCfg();
+      toast(DECIDE.slPolicyMode==='structural_auto_lev'
+        ?'已切换为「结构优先·自选杠杆 (C1)」：完整保留结构止损，按预算自动匹配允许杠杆'
+        :'已切换为「固定杠杆·精准止损」：按当前杠杆收紧止损与狙击限价');
+      decideScan(true);
+    });
     host.querySelectorAll('[data-dc-sm]').forEach(b=>b.onclick=()=>{
       if(DECIDE.sizingMode===b.dataset.dcSm)return;
       DECIDE.sizingMode=b.dataset.dcSm;saveRiskCfg();
@@ -3238,6 +3863,10 @@
   root.DECIDE=DECIDE;
   root.decideInit=decideInit;
   root.decideScan=decideScan;
+  root.admitPlanToLedger=admitPlanToLedger;
+  root.currentPolicySha256=currentPolicySha256;
+  root.currentPolicySnapshot=currentPolicySnapshot;
+  root.refreshFinalPlansQuotes=refreshFinalPlansQuotes;
   root.refinePlansWithMicroOrderFlow=refinePlansWithMicroOrderFlow;
   root.refinePlansWithMetaLabel=refinePlansWithMetaLabel;
   root.exportFullLedgerJson=exportFullLedgerJson;

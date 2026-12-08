@@ -132,8 +132,8 @@ test('decision 影子账本：新单自动注入 maxHoldMs，time_exit 纳入统
   ];
   const samplePlan={
     sym:'BTCUSDT',base:'BTC',name:'Bitcoin',isStock:false,macroBucket:'CRYPTO_BETA',
-    side:'long',execMode:'market',tier:'S',tag:'顺势回踩',entry:90000,sl:88000,tp1:91600,tp2:94200,
-    close:90000,stopPct:0.0222,costPct:0.10,riskScale:1
+    side:'long',execMode:'market',tier:'S',tag:'顺势回踩',entry:90000,sl:88500,tp1:91600,tp2:94200,
+    close:90000,stopPct:1500/90000,costPct:0.10,riskScale:1
   };
   a.equal(c.__t.trackPlanInLedger(samplePlan,true),false,'HTTP 429 瞬时报错期间不得释放风险槽位导致重复建仓');
   c.DECIDE.ledger[0].status='quarantined';
@@ -940,9 +940,10 @@ test('等额本金×10x 默认模式：不同止损宽度与不同槽位统一�
   });
   vm.runInContext(decSrc,dCtx);
 
-  /* 默认即为 fixed_margin 模式，默认每笔本金 $500 × 10x = $5000 */
+  /* 默认即为 fixed_margin 模式，默认每笔本金 $500 × 10x = $5000；本用例专测宽止损 $155/$305 等额多笔会计，故放宽本例 maxLossUsd 至 350 */
   a.equal(dCtx.DECIDE.sizingMode,'fixed_margin','默认须启用等额本金×10x模式');
   a.equal(dCtx.DECIDE.accountUsd,500,'默认单笔本金为 500U');
+  dCtx.DECIDE.maxLossUsd=350;
 
   const pA={sym:'SOLUSDT',base:'SOL',name:'SOL',isStock:false,side:'short',execMode:'limit',tier:'S',tag:'主跌反抽压力高空',entry:100,sl:103,tp1:97,tp2:93,close:99,stopPct:0.03,tp1Pct:0.03,tp2Pct:0.07,costPct:0.10,riskScale:1.0,estExpR:0.25};
   const pB={sym:'ALGOUSDT',base:'ALGO',name:'ALGO',isStock:false,side:'short',execMode:'limit',tier:'A',tag:'主跌反抽压力高空',entry:0.1,sl:0.106,tp1:0.095,tp2:0.088,close:0.099,stopPct:0.06,tp1Pct:0.05,tp2Pct:0.12,costPct:0.10,riskScale:0.5,estExpR:0.20};
@@ -1616,4 +1617,254 @@ test('可调杠杆引擎 (3x / 5x / 10x / 20x)：不同杠杆下严格守住 $10
   sCtx.SmcState.riskRender();
   a.match(rkBody.innerHTML,/3x 名义开仓.*\$1500/);
   a.doesNotMatch(rkBody.innerHTML,/超出单笔止损上限/);
+});
+
+test('优化方案 P0 全闭环（P1-N1 统一入账门 / P2-N1 Schema语义 / P2-N2 Cohort美元PF / P2-N3 同快照重推理）与 P1 结构反推杠杆',async()=>{
+  const {execFileSync}=require('node:child_process');
+  const NOW=Date.UTC(2026,11,8,14,0,0),H=3600000,M5=300000;
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  /* ---------- 1) P1-N1：统一最终入账门 + 作战室真实 3x->5x->10x 控件 + 手动/自动补录回归 ---------- */
+  const store1=new Map();
+  let decHostHtml='';
+  const decBtnMap=new Map();
+  const decHost={
+    get innerHTML(){return decHostHtml},
+    set innerHTML(v){decHostHtml=v},
+    querySelector:sel=>decBtnMap.get(sel)||null,
+    querySelectorAll:sel=>decBtnMap.get(sel)||[]
+  };
+  const rkButtons=[];
+  let rkHtml='';
+  const rkBody={
+    get innerHTML(){return rkHtml},
+    set innerHTML(v){
+      rkHtml=v;
+      rkButtons.length=0;
+      for(const lv of [3,5,10])rkButtons.push({dataset:{rkLv:String(lv)},onclick:null});
+    },
+    querySelector:()=>null,
+    querySelectorAll:sel=>sel==='[data-rk-lv]'?rkButtons:[]
+  };
+  const ctx1=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,
+    encodeURIComponent,SmcCore,OrderFlowCore,MetaLabelCore,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:k=>store1.get(k)||null,setItem:(k,v)=>store1.set(k,v)},
+    $:sel=>sel==='#decideHost'?decHost:(sel==='#riskBody'?rkBody:null),
+    $$:()=>[],document:{hidden:false},navigator:{},API:'https://www.binance.com',
+    clsP:()=>'',toast:()=>{},fC:v=>String(Math.round(v)),fN:(v,d)=>Number(v).toFixed(d||2),
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async()=>[]
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'smc.js'),'utf8'),ctx1);
+  const decSrc1=fs.readFileSync(path.join(__dirname,'decision.js'),'utf8').replace(
+    '  root.DECIDE=DECIDE;',
+    '  root.__p0={admitPlanToLedger,trackPlanInLedger,ledgerSummary,calcSizing,decideOpenInCockpit,decideRender,currentPolicySha256,saveRiskCfg};root.DECIDE=DECIDE;'
+  );
+  vm.runInContext(decSrc1,ctx1);
+
+  /* 正对照 3x (54U) 与 5x (90U) 合法放行；切至 10x (180U > 100U) 经由作战室真实控件、手动入账与自动补录均必拒 */
+  ctx1.DECIDE.sizingMode='fixed_margin';ctx1.DECIDE.accountUsd=500;ctx1.DECIDE.maxLossUsd=100;
+  ctx1.DECIDE.orderLev=3;ctx1.DECIDE.maxLevCrypto=3;ctx1.DECIDE.maxLevStock=3;ctx1.__p0.saveRiskCfg();
+  const mkLevPlan=(sym,sl,extra={})=>({
+    sym,base:sym.replace('USDT',''),name:sym,isStock:false,sectorKey:'crypto',sectorName:'加密永续',macroBucket:'CRYPTO_BETA',
+    side:'long',execMode:'limit',tier:'S',tag:'顺势回踩闭线确认',score:88,estExpR:0.25,
+    close:100.5,entry:100,sl,tp1:104,tp2:108,stopPct:Math.abs(100-sl)/100,tp1Pct:0.04,tp2Pct:0.08,
+    spreadPct:0.02,costPct:0.10,netRR1:1.05,netRR2:2.15,adx:26,cvd4Pct:4.5,riskScale:1.0,
+    slReason:'结构低点',tp1Src:'前高',tp2Src:'延伸',reasons:['主信号'],invalidNote:'跌破止损',
+    policySha256:ctx1.__p0.currentPolicySha256(),
+    quoteSourceAt:NOW-1000,quoteReceivedAt:NOW-1000,quoteAt:NOW-1000,planCreatedAt:NOW-1000,priceSource:'markPrice',
+    ...extra
+  });
+
+  const r3=ctx1.__p0.admitPlanToLedger(mkLevPlan('LEV3USDT',96.5),{isAutoShadow:true});
+  a.equal(r3.ok,true,'3x 下 3.5% 止损含费风险 54U <= 100U 必须放行');
+  a.ok(Math.abs(r3.record.unitRiskAtFill-54)<1e-6);
+
+  ctx1.DECIDE.orderLev=5;ctx1.DECIDE.maxLevCrypto=5;ctx1.DECIDE.maxLevStock=5;ctx1.__p0.saveRiskCfg();
+  const r5=ctx1.__p0.admitPlanToLedger(mkLevPlan('LEV5USDT',96.5),{isAutoShadow:true});
+  a.equal(r5.ok,true,'5x 下 3.5% 止损含费风险 90U <= 100U 必须放行');
+  a.ok(Math.abs(r5.record.unitRiskAtFill-90)<1e-6);
+
+  /* 真实跨页作战室控件：先载入 3x 合法旧计划，真实触发 SMC 3x -> 5x -> 10x 按钮 */
+  ctx1.DECIDE.orderLev=3;ctx1.DECIDE.maxLevCrypto=3;ctx1.DECIDE.maxLevStock=3;ctx1.__p0.saveRiskCfg();
+  const old3xPlan=mkLevPlan('OLD3XUSDT',96.5);
+  ctx1.DECIDE.plans=[old3xPlan];
+  ctx1.DECIDE.plansPolicySha256=old3xPlan.policySha256;
+  ctx1.DECIDE.plansStale=false;
+  ctx1.__p0.decideOpenInCockpit(old3xPlan,[old3xPlan]);
+  ctx1.SmcState.riskRender();
+  rkButtons.find(b=>b.dataset.rkLv==='5').onclick();
+  a.equal(ctx1.DECIDE.orderLev,5);
+  rkButtons.find(b=>b.dataset.rkLv==='10').onclick();
+  a.equal(ctx1.DECIDE.orderLev,10,'作战室点击 10x 按钮必须同步 DECIDE.orderLev=10');
+  a.equal(ctx1.DECIDE.plansStale,true,'跨页调杠杆后旧 plans 必须立即标记为陈旧失效');
+
+  /* 三条入账路径对 10x 下 180U 旧计划均必须拒绝 */
+  const rejAuto=ctx1.__p0.admitPlanToLedger(old3xPlan,{isAutoShadow:true});
+  a.equal(rejAuto.ok,false,'自动入账必须拒绝 3x->10x 失效旧计划');
+  const rejManual=ctx1.__p0.admitPlanToLedger(old3xPlan,{isAutoShadow:false});
+  a.equal(rejManual.ok,false,'手动入账必须拒绝 3x->10x 失效旧计划');
+  await new Promise(r=>setTimeout(r,20));
+  /* 直接传入匹配 10x policySha 但风险 180U 的计划，也必须因 exceeds_fixed_max_loss 拒绝 */
+  const freshOver=mkLevPlan('OVER10USDT',96.5,{policySha256:ctx1.__p0.currentPolicySha256()});
+  const rejBudget=ctx1.__p0.admitPlanToLedger(freshOver,{isAutoShadow:false});
+  a.equal(rejBudget.ok,false,'10x 含费风险 180U > 100U 无论自动/手动均必须拒绝');
+  a.equal(rejBudget.reason,'exceeds_fixed_max_loss');
+  a.ok(ctx1.DECIDE.researchEvents.some(e=>e.symbol==='OVER10USDT'&&e.admissionReason==='exceeds_fixed_max_loss'),'被拒 eligible 事件须保留在独立研究队列');
+
+  /* 保留低风险正对照：10x 下 1.5% 止损含费风险 80U <= 100U 必须正常放行（防“全拒让测试绿”） */
+  const ok10=ctx1.__p0.admitPlanToLedger(mkLevPlan('OK10USDT',98.5,{policySha256:ctx1.__p0.currentPolicySha256()}),{isAutoShadow:true});
+  a.equal(ok10.ok,true,'10x 含费风险 80U <= 100U 低风险正对照必须正常放行');
+  a.ok(Math.abs(ok10.record.unitRiskAtFill-80)<1e-6);
+
+  /* ---------- 2) P2-N2：资金单位与 Cohort 隔离（-20U / +55U -> 总 +35U、美元 PF 2.75） ---------- */
+  ctx1.DECIDE.plans=[];
+  ctx1.DECIDE.ledger=[];
+  ctx1.DECIDE.sizingMode='risk_budget';ctx1.DECIDE.accountUsd=5000;ctx1.DECIDE.riskUsd=20;ctx1.__p0.saveRiskCfg();
+  const rbPlan=mkLevPlan('RB20USDT',96.5,{policySha256:ctx1.__p0.currentPolicySha256()});
+  a.equal(ctx1.__p0.trackPlanInLedger(rbPlan,false),true);
+  Object.assign(ctx1.DECIDE.ledger[0],{status:'sl_loss',realizedR:-1.0,auditComplete:true,closedAt:NOW});
+
+  ctx1.DECIDE.sizingMode='fixed_margin';ctx1.DECIDE.accountUsd=500;ctx1.DECIDE.maxLossUsd=100;ctx1.DECIDE.orderLev=10;ctx1.__p0.saveRiskCfg();
+  const fmPlan=mkLevPlan('FM55USDT',99.0,{policySha256:ctx1.__p0.currentPolicySha256()});
+  a.equal(ctx1.__p0.trackPlanInLedger(fmPlan,false),true);
+  Object.assign(ctx1.DECIDE.ledger[0],{status:'tp2_win',realizedR:1.0,auditComplete:true,closedAt:NOW});
+
+  const sumMixed=ctx1.__p0.ledgerSummary();
+  a.ok(Math.abs(sumMixed.totUsd-35)<1e-6,`总美元 PnL 须为 +35U，实际 ${sumMixed.totUsd}`);
+  a.ok(Math.abs(sumMixed.usdPf-2.75)<1e-6,`统一美元 PF 须为 55/20 = 2.75，实际 ${sumMixed.usdPf}`);
+  a.ok(Math.abs(sumMixed.pf-2.75)<1e-6,'统一 pf 不得再用跨分母 0.11 冒充美元 PF');
+  a.ok(Math.abs(sumMixed.mixedUnitNormalizedPf-0.11)<1e-6,'跨基准归一化比 0.11 须单独命名隔离');
+  a.equal(sumMixed.mixedUnits,true);
+  a.equal(sumMixed.totR,null,'混合资金单位下 totR 置 null，避免把 -0.89R 当作统一 R 展示');
+  a.equal(sumMixed.cohorts.length,2,'必须拆分为 2 个独立资金模式 Cohort');
+  a.equal(sumMixed.currentCohortVerifiedCnt,1,'当前政策前向进度仅计当前 Cohort (1 笔)，绝不跨模式凑数');
+
+  /* ---------- 3) P2-N1：有效重算 SHA 但 key 错位 (atr_pct <-> rsi_dir) 必须拒绝 ---------- */
+  const diskModel=JSON.parse(fs.readFileSync(path.join(__dirname,'meta-label-model.json'),'utf8'));
+  a.equal(MetaLabelCore.isValidModel(diskModel),true,'正常线盘模型必须接受');
+  a.equal(await MetaLabelCore.verifyModelSha256(diskModel),true);
+
+  const swappedModel=JSON.parse(JSON.stringify(diskModel));
+  const k0=swappedModel.features[0].key,l0=swappedModel.features[0].label;
+  swappedModel.features[0].key=swappedModel.features[4].key;
+  swappedModel.features[0].label=swappedModel.features[4].label;
+  swappedModel.features[4].key=k0;
+  swappedModel.features[4].label=l0;
+  swappedModel.modelSha256=await MetaLabelCore.computeModelSha256(swappedModel);
+  a.equal(MetaLabelCore.isValidModel(swappedModel),false,'即使重算合法 SHA，交换 atr_pct/rsi_dir 必须被语义校验拒绝');
+  a.equal(await MetaLabelCore.verifyModelSha256(swappedModel),false);
+  a.equal(MetaLabelCore.setActiveModel(swappedModel),false,'setActiveModel 必须拒绝错位 key 模型并保留原模型');
+
+  const dupKeyModel=JSON.parse(JSON.stringify(diskModel));
+  dupKeyModel.features[4].key=dupKeyModel.features[0].key;
+  a.equal(MetaLabelCore.isValidModel(dupKeyModel),false,'重复 key 必须拒绝');
+  const unknownKeyModel=JSON.parse(JSON.stringify(diskModel));
+  unknownKeyModel.features[4].key='unknown_feat_x';
+  a.equal(MetaLabelCore.isValidModel(unknownKeyModel),false,'未知 key 必须拒绝');
+  const badSchemaShaModel=JSON.parse(JSON.stringify(diskModel));
+  badSchemaShaModel.featureSchemaSha='0'.repeat(64);
+  a.equal(MetaLabelCore.isValidModel(badSchemaShaModel),false,'错误的 featureSchemaSha 必须拒绝');
+
+  /* ---------- 4) P2-N3：最终市价刷新 entry 111.367337 -> 110.567337 强制同快照重推理 ---------- */
+  const mkRaw=(iv,n,end=NOW)=>Array.from({length:n},(_,i)=>{
+    const c=100+i*0.06+Math.sin(i*0.6)*2,t=end-(n-i)*iv;
+    return [t,String(c-0.1),String(c+1),String(c-1),String(c),'100',t+iv-1,'10000',100,'60','6000'];
+  });
+  const raw1h=mkRaw(H,160,NOW),raw5m=mkRaw(M5,72,NOW);
+  const flow5m=OrderFlowCore.analyzeWindow(OrderFlowCore.parseClosedMicroKlines(raw5m,M5,NOW),'long',{intervalMs:M5,asOf:NOW,expectedClosedEnd:NOW-1});
+  const initEntry=+raw1h.at(-1)[4]; /* 111.36733738371834 */
+  const newEntry=initEntry-0.8;     /* 110.56733738371834 */
+  let fakeNow3=NOW;
+  function MockDate3(...args){return args.length?new RealDate(...args):new RealDate(fakeNow3)}
+  MockDate3.now=()=>fakeNow3;MockDate3.UTC=RealDate.UTC;MockDate3.parse=RealDate.parse;
+  const ctx3=vm.createContext({
+    console,Date:MockDate3,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,
+    encodeURIComponent,SmcCore,OrderFlowCore,MetaLabelCore,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:()=>null,setItem:()=>{}},$:()=>null,document:{hidden:false},navigator:{},
+    API:'https://www.binance.com',clsP:()=>'',toast:()=>{},fC:String,fN:String,
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+    jget:async(url)=>{
+      if(url.includes('/fapi/v1/klines')&&url.includes('interval=1h'))return raw1h;
+      if(url.includes('/fapi/v1/premiumIndex'))return [{symbol:'TESTUSDT',markPrice:String(newEntry),time:fakeNow3}];
+      if(url.includes('/fapi/v1/ticker/bookTicker'))return [{symbol:'TESTUSDT',bidPrice:String(newEntry-0.005),askPrice:String(newEntry+0.005),time:fakeNow3}];
+      return [];
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'decision.js'),'utf8'),ctx3);
+  ctx3.DECIDE.style='swing';ctx3.DECIDE.sizingMode='fixed_margin';ctx3.DECIDE.accountUsd=500;ctx3.DECIDE.maxLossUsd=100;ctx3.DECIDE.orderLev=10;
+  const pubPlan={
+    sym:'TESTUSDT',base:'TEST',name:'TEST',isStock:false,side:'long',tag:'顺势回踩闭线确认',
+    execMode:'market',tier:'A',score:85,estExpR:0.24,wf:{n:4,wr:75},
+    close:initEntry,entry:initEntry,sl:initEntry-2,tp1:initEntry+3,tp2:initEntry+6,
+    atr:2,costPct:0.10,spreadPct:0.02,stopPct:2/initEntry,
+    microFlow:{usable:true,verified:true,_flow5m:flow5m},
+    reasons:['主信号触发']
+  };
+  const mlOut=await ctx3.refinePlansWithMetaLabel([pubPlan]);
+  const refreshedPlan=mlOut.plans[0];
+  a.ok(Math.abs(refreshedPlan.metaLabel.featureValues.dist_e20_atr-1.1610343623383055)<1e-6,'刷新前 dist_e20_atr 应约 1.16103436');
+  a.ok(Math.abs(refreshedPlan.metaLabel.probLr-0.6195731485667358)<1e-6,'刷新前 LR 概率应约 0.61957315');
+
+  await ctx3.refreshFinalPlansQuotes([refreshedPlan]);
+  a.equal(refreshedPlan._quoteInvalid,false);
+  a.ok(Math.abs(refreshedPlan.entry-newEntry)<1e-9);
+  a.ok(Math.abs(refreshedPlan.metaLabel.evaluatedEntry-newEntry)<1e-9,'刷新后 metaLabel.evaluatedEntry 必须与最终 entry 同快照');
+  a.ok(Math.abs(refreshedPlan.metaLabel.featureValues.dist_e20_atr-0.7713306918323103)<1e-6,`最终 EMA 距离特征须更新为 0.77133069，实际 ${refreshedPlan.metaLabel.featureValues.dist_e20_atr}`);
+  a.ok(Math.abs(refreshedPlan.metaLabel.probLr-0.6577908112462812)<1e-6,`最终 LR 概率须更新为 0.65779081，实际 ${refreshedPlan.metaLabel.probLr}`);
+  a.ok(refreshedPlan.reasons.some(r=>r.includes('65.8%')),'展示理由须同步刷新为最终 LR 65.8%');
+
+  /* 5m 时效重验反例：时钟推进 12 分钟后再刷新，不能复活旧 5m 流，必须降级 verified=false 且撤回 S 升档 */
+  fakeNow3=NOW+12*60000;
+  refreshedPlan.entry=newEntry-0.02;
+  await ctx3.refreshFinalPlansQuotes([refreshedPlan]);
+  a.equal(refreshedPlan.metaLabel.verified,false,'刷新时 5m 流已过 12 分钟必须重验失效，严禁沿用 verified=true');
+  a.equal(refreshedPlan.tier,'A','5m 过期重算后须撤销本轮 S 级升档');
+
+  /* ---------- 5) P1 结构优先反推杠杆 (SmcCore + offline-validator.py 跨语言同构 & 四指标/Bootstrap) ---------- */
+  const c1Ex1=SmcCore.calcRiskAllowedLeverage({marginUsd:500,maxLossUsd:100,stopPct:0.035,costFrac:0.001,ladder:[3,5,10]});
+  a.equal(c1Ex1.ok,true);a.equal(c1Ex1.chosenLev,5);a.ok(Math.abs(c1Ex1.plannedRiskUsd-90)<1e-6,'3.5% SL + 0.1% 成本 => 5x 风险 90U');
+  const c1Ex2Custom=SmcCore.calcRiskAllowedLeverage({marginUsd:500,maxLossUsd:100,stopPct:0.04,costFrac:0.001,allowCustom:true});
+  a.equal(c1Ex2Custom.chosenLev,4);a.ok(Math.abs(c1Ex2Custom.plannedRiskUsd-82)<1e-6,'4% SL 自定义 => 4x 风险 82U');
+  const c1Ex2Ladder=SmcCore.calcRiskAllowedLeverage({marginUsd:500,maxLossUsd:100,stopPct:0.04,costFrac:0.001,ladder:[3,5,10],allowCustom:false});
+  a.equal(c1Ex2Ladder.chosenLev,3);a.ok(Math.abs(c1Ex2Ladder.plannedRiskUsd-61.5)<1e-6,'4% SL 固定 3/5/10 档 => 3x 风险 61.5U');
+  const c1TooWide=SmcCore.calcRiskAllowedLeverage({marginUsd:500,maxLossUsd:100,stopPct:0.25,costFrac:0.001});
+  a.equal(c1TooWide.ok,false,'1x 仍超 100U 必须拒绝而非擅自上移结构 SL');
+
+  const pyCmd=(()=>{for(const c of ['python','python3']){try{execFileSync(c,['--version'],{stdio:'ignore'});return c}catch(e){}}throw Error('no python')})();
+  const pyOut=execFileSync(pyCmd,['-c',`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('ov', 'offline-validator.py')
+ov = importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
+H = 3600000
+bars = []
+for i in range(160):
+    c = 100.0 + i * 0.12 + (1.4 if i % 4 == 0 else -0.6)
+    bars.append({'t': i*H, 'endT': (i+1)*H-1, 'o': c-0.3, 'h': c+1.8, 'l': c-1.8, 'c': c, 'v': 1000.0, 'q': 100000.0})
+ev = [{'sym': 'TESTUSDT', 'idx': k, 'side': 'long'} for k in range(30, 100, 5)]
+cmp_res = ov.evaluate_policy_comparison({'TESTUSDT': bars}, ev, cost_bps=10.0, margin_usd=500.0, max_loss_usd=100.0)
+zero_ci = ov.paired_time_block_bootstrap([0.0]*20, [i*24*H for i in range(20)], block_hours=24, n_boot=200)
+const_b = ov.past_only_constant_baseline([1,0,1,1,0], [0,H,2*H,10*H,20*H], [H,2*H,3*H,15*H,25*H], [3,4])
+print(json.dumps({
+  'schemaSha': ov.compute_feature_schema_sha(),
+  'pyEx1': ov.calc_risk_allowed_leverage(500, 100, 0.035, 0.001, (3,5,10), False),
+  'arms': list(cmp_res['arms'].keys()),
+  'c1MaxRisk': cmp_res['arms']['C1_struct_auto_lev']['metrics']['risk']['maxObservedPlannedRiskUsd'],
+  'zeroVerdict': zero_ci['verdict'],
+  'constB': [round(float(x), 4) for x in const_b]
+}))
+`],{cwd:__dirname,encoding:'utf8'});
+  const pyRes=JSON.parse(pyOut.trim());
+  a.equal(pyRes.schemaSha,MetaLabelCore.FEATURE_SCHEMA_SHA,'Python 与 JS 的 12 维 featureSchemaSha 必须逐字节恒等');
+  a.equal(pyRes.pyEx1.chosenLev,5);
+  a.ok(Math.abs(pyRes.pyEx1.plannedRiskUsd-90)<1e-6);
+  a.deepEqual(pyRes.arms,['C0_full_struct','C1_struct_auto_lev','C2_precision_tight','C3_struct_sniper_limit']);
+  a.ok(pyRes.c1MaxRisk<=100.01,'离线 C1 分支最大计划风险必须严格 <= $100');
+  a.equal(pyRes.zeroVerdict,'未证实改善','CI 含 0 时必须诚实输出未证实改善');
+  a.ok(Math.abs(pyRes.constB[0]-2/3)<1e-3,'past-only 常数基准仅使用 t_close<=t_open 的历史标签');
 });
