@@ -57,8 +57,10 @@
     const base=mode==='fixed_margin'
       ?(fin(t.marginUsd)&&t.marginUsd>0?Math.round(t.marginUsd):500)
       :(fin(t.riskBaseUsd)&&t.riskBaseUsd>0?Math.round(t.riskBaseUsd):(fin(t.baseRiskUsd)&&t.baseRiskUsd>0?Math.round(t.baseRiskUsd):100));
-    const pTag=(typeof t?.policySha256==='string'&&t.policySha256)?t.policySha256.slice(0,8):'legacy';
-    return `${mode}|${base}|${lev}x|${pTag}`;
+    const hasSha=typeof t?.policySha256==='string'&&!!t.policySha256;
+    const pTag=hasSha?t.policySha256.slice(0,8):'legacy';
+    /* 与 decision.js 一致：有政策指纹时不再按单笔杠杆拆分（C1 模式同一政策会产生不同杠杆） */
+    return hasSha?`${mode}|${base}|${pTag}`:`${mode}|${base}|${lev}x|${pTag}`;
   }
 
   /* 确定性 Mulberry32 PRNG，用于可复现 UTC 日块 Bootstrap 置信区间 */
@@ -90,7 +92,7 @@
     const mean=vals.reduce((a,b)=>a+b,0)/vals.length;
     const blockList=[...blocks.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
     const nb=blockList.length;
-    if(nb<2)return {mean:Number(mean.toFixed(4)),ciLow:null,ciHigh:null,nSamples:vals.length,nBlocks:nb,verdict:'独立UTC日块不足·未证实'};
+    if(nb<3)return {mean:Number(mean.toFixed(4)),ciLow:null,ciHigh:null,nSamples:vals.length,nBlocks:nb,verdict:'独立UTC日块不足(<3)·未证实'};
     const rand=mulberry32(seed);
     const boot=new Array(nBoot);
     for(let b=0;b<nBoot;b++){
@@ -198,13 +200,16 @@
     const limitOpenFilled=active.filter(t=>t.execMode==='limit'&&t.status==='open'&&fin(t.filledAt));
     const limitPending=active.filter(t=>t.execMode==='limit'&&t.status==='pending');
     const limitCancelled=cancelledAll.filter(t=>t.execMode==='limit');
-    const tp1Missed=limitCancelled.filter(t=>/TP1|踏空/.test(String(t.note||''))||t.status==='cancelled');
+    /* 仅「未成交先达 TP1」的撤单计为踏空；挂单超时未成交的撤单单独统计，不得抬高踏空率 */
+    const tp1Missed=limitCancelled.filter(t=>/TP1|踏空/.test(String(t.note||'')));
+    const timeoutCancelled=limitCancelled.filter(t=>/超时/.test(String(t.note||''))&&!/TP1|踏空/.test(String(t.note||'')));
     const limitFilledCnt=limitClosed.length+limitOpenFilled.length;
     const limitResolvedCnt=limitFilledCnt+limitCancelled.length;
     const limitFillRatePct=limitResolvedCnt>0?Number((limitFilledCnt/limitResolvedCnt*100).toFixed(1)):null;
     const tp1MissRatePct=limitResolvedCnt>0?Number((tp1Missed.length/limitResolvedCnt*100).toFixed(1)):null;
     const executionAudit={
       limitFilledCnt,limitCancelledCnt:limitCancelled.length,limitPendingCnt:limitPending.length,
+      tp1MissedCnt:tp1Missed.length,timeoutCancelledCnt:timeoutCancelled.length,
       limitResolvedCnt,limitFillRatePct,tp1MissRatePct,
       missedSamples:tp1Missed.slice(0,8).map(t=>({
         sym:t.sym,base:t.base,side:t.side,leverage:t.leverage||10,
@@ -463,7 +468,7 @@
       `- **路径结果（当前政策）**：n=${a.overallCurrent.n} · 胜率 ${a.overallCurrent.wr??'—'}% · 策略均R ${a.overallCurrent.meanNetR??'—'}R · 美元累计 $${a.overallCurrent.totUsd} · 美元PF ${a.overallCurrent.usdPf??'—'}`,
       `- **路径结果（全量已核验）**：n=${a.overallAll.n} · 胜率 ${a.overallAll.wr??'—'}% · 策略均R ${a.overallAll.meanNetR??'—'}R · 美元累计 $${a.overallAll.totUsd} · 美元PF ${a.overallAll.usdPf??'—'}`,
       `- **UTC 日块 Bootstrap 95% CI（当前/全量）**：当前 ${a.bootstrapCurrent.verdict} (${a.bootstrapCurrent.ciLow??'—'} ~ ${a.bootstrapCurrent.ciHigh??'—'}, ${a.bootstrapCurrent.nBlocks}日块) | 全量 ${a.bootstrapAll.verdict} (${a.bootstrapAll.ciLow??'—'} ~ ${a.bootstrapAll.ciHigh??'—'}, ${a.bootstrapAll.nBlocks}日块)`,
-      `- **执行兑现（限价单）**：已决成交率 ${ex.limitFillRatePct??'—'}% (${ex.limitFilledCnt}/${ex.limitResolvedCnt}) · TP1 踏空率 ${ex.tp1MissRatePct??'—'}% · 待成交 ${ex.limitPendingCnt}`,
+      `- **执行兑现（限价单）**：已决成交率 ${ex.limitFillRatePct??'—'}% (${ex.limitFilledCnt}/${ex.limitResolvedCnt}) · TP1 踏空率 ${ex.tp1MissRatePct??'—'}% (${ex.tp1MissedCnt??0}笔) · 超时撤单 ${ex.timeoutCancelledCnt??0}笔 · 待成交 ${ex.limitPendingCnt}`,
       `- **止损质量**：总止损 ${sl.slLossCnt} 笔 · 短时噪声扫损 ${sl.fastNoiseStopCnt} 笔 (${sl.fastNoiseStopRatePct??'—'}%)`,
       `- **出场转化**：TP1 触达率 ${a.exitAudit.tp1ReachRatePct??'—'}% · TP1→TP2 转化 ${a.exitAudit.tp2ConversionPct??'—'}% (TP2 ${a.exitAudit.tp2Cnt} / BE ${a.exitAudit.beCnt} / TimeExit ${a.exitAudit.timeExitCnt})`,
       ``,

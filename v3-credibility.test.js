@@ -1606,7 +1606,8 @@ test('可调杠杆引擎 (3x / 5x / 10x / 20x)：不同杠杆下严格守住 $10
   a.match(rkBody.innerHTML,/超出单笔止损上限.*10x.*\$154/);
 
   sCtx.SmcState.RISK.leverage=5;
-  sCtx.riskSaveCfg();
+  /* 模拟作战室杠杆按钮/输入框的显式改杠杆路径（applyRiskLev → riskSaveCfg({levExplicit:true})） */
+  sCtx.riskSaveCfg({levExplicit:true});
   sCtx.SmcState.riskRender();
   a.equal(sDecide.orderLev,5,'作战室调整杠杆为 5x 须双向同步至 DECIDE.orderLev');
   a.equal(JSON.parse(sStore.get('oif_risk_cfg')).orderLev,5,'oif_risk_cfg 须持久化 orderLev=5');
@@ -2048,4 +2049,124 @@ test('防政策指纹漂移与作战室点差防污染：planCtx.costPct 绝不�
     freezeEpoch:T0,activeAndMain:[]
   });
   a.ok(pollutedAna.findings.some(f=>f.id==='FEE_PCT_SPREAD_POLLUTION'),'异常 4 位小数基础费率(0.0925%)必须触发残留点差污染提示');
+});
+
+test('验收整改 20261209：C1 作战室杠杆不回写全局、C1 同政策不按杠杆拆队列、超时撤单不计踏空、C1 报价复核按单笔杠杆、扫描中改参数自动作废重扫',async()=>{
+  const SelfReview=require('./ledger-self-review.js');
+  const NOW=Date.UTC(2026,11,9,8,0,0),H=3600000,DAY=86400000;
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  /* ---------- 1) 作战室：C1 单笔推荐杠杆 3x 只用于试算，改其它字段绝不回写全局 orderLev；显式改杠杆才写回 ---------- */
+  const storage=new Map();
+  const mkEl=v=>({value:String(v),onchange:null,onclick:null,dataset:{}});
+  const els={'#rkEntry':mkEl('100'),'#rkSl':mkEl('95'),'#rkTp':mkEl('110'),'#rkMargin':mkEl('500'),'#rkMaxLoss':mkEl('100'),'#rkUsd':mkEl('10'),'#rkFee':mkEl('0.08'),'#rkLev':mkEl('3')};
+  const rkBody={innerHTML:'',querySelector:sel=>els[sel]||null,querySelectorAll:()=>[]};
+  const ctx=vm.createContext({
+    console,Date:MockDate,Map,Set,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,Promise,
+    setTimeout:fn=>fn(),clearTimeout:()=>{},setInterval:()=>1,clearInterval:()=>{},
+    encodeURIComponent,OrderFlowCore,MetaLabelCore,LedgerSelfReview:SelfReview,
+    localStorage:{getItem:k=>storage.has(k)?storage.get(k):null,setItem:(k,v)=>storage.set(k,String(v))},
+    $:sel=>sel==='#riskBody'?rkBody:null,$$:()=>[],document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:v=>String(Math.round(v)),fN:(v,d)=>Number(v).toFixed(d||2),
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),jget:async()=>[]
+  });
+  vm.runInContext(fs.readFileSync(__dirname+'/smc.js','utf8'),ctx);
+  vm.runInContext(
+    fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+      'root.currentPolicySnapshot=currentPolicySnapshot;',
+      'root.currentPolicySnapshot=currentPolicySnapshot;root.__r9={currentPolicySha256,decideOpenInCockpit,ledgerSummary};root.DECIDE=DECIDE;'
+    ),
+    ctx
+  );
+  Object.assign(ctx.DECIDE,{sizingMode:'fixed_margin',slPolicyMode:'structural_auto_lev',accountUsd:500,maxLossUsd:100,orderLev:5,maxLevCrypto:5,maxLevStock:5,feePct:0.08,style:'swing'});
+  const shaC1=ctx.__r9.currentPolicySha256();
+  const c1Plan={
+    sym:'WIDEUSDT',base:'WIDE',name:'WIDE',isStock:false,side:'long',execMode:'market',tier:'A',tag:'顺势回踩闭线确认',
+    score:80,estExpR:0.2,close:100,entry:100,sl:95,tp1:110,tp2:120,stopPct:0.05,tp1Pct:0.10,tp2Pct:0.20,
+    spreadPct:0.02,costPct:0.10,netRR1:1.9,netRR2:3.9,slPolicyMode:'structural_auto_lev',recommendedLev:3,allowedLev:3.92
+  };
+  ctx.__r9.decideOpenInCockpit(c1Plan,[c1Plan]);
+  a.equal(ctx.SmcState.RISK.leverage,3,'作战室须按 C1 单笔推荐杠杆 3x 试算');
+  els['#rkMaxLoss'].onchange();
+  a.equal(ctx.DECIDE.orderLev,5,'修改止损上限时绝不得把 C1 单笔杠杆 3x 回写成全局杠杆上限');
+  a.equal(JSON.parse(storage.get('oif_risk_cfg')).orderLev,5,'oif_risk_cfg 须保持全局杠杆上限 5x');
+  a.equal(ctx.__r9.currentPolicySha256(),shaC1,'未改真实政策时指纹必须不变');
+  a.equal(ctx.SmcState.RISK.leverage,3,'作战室试算仍保持单笔 3x');
+  els['#rkLev'].value='10';
+  els['#rkLev'].onchange();
+  a.equal(ctx.DECIDE.orderLev,10,'用户在作战室显式改杠杆时才同步全局杠杆上限');
+  const persisted=JSON.parse(storage.get('oif_risk_cfg'));
+  a.equal(persisted.policySha256,ctx.__r9.currentPolicySha256(),'作战室改动政策后 oif_risk_cfg 须同步持久化新政策指纹');
+  ctx.DECIDE.orderLev=5;ctx.DECIDE.maxLevCrypto=5;ctx.DECIDE.maxLevStock=5;
+
+  /* ---------- 2) C1 同一政策下 3x/5x 已结单合并为一个队列，主界面 x/30 不少算 ---------- */
+  const curSha=ctx.__r9.currentPolicySha256();
+  const mkClosed=(id,lev,r)=>({id,sym:id+'USDT',base:id,side:'long',execMode:'market',leverage:lev,sizingMode:'fixed_margin',marginUsd:500,
+    unitRiskAtFill:80,riskUsd:80,entry:100,sl:95,tp1:110,tp2:120,status:r>0?'be_win':'sl_loss',realizedR:r,
+    replayVersion:1,auditComplete:true,openedAt:NOW-5*H,filledAt:NOW-5*H,closedAt:NOW-H,policySha256:curSha,tag:'顺势回踩闭线确认'});
+  ctx.DECIDE.ledger=[mkClosed('AA',3,0.6),mkClosed('BB',5,-1),mkClosed('CC',3,0.7)];
+  const sum=ctx.__r9.ledgerSummary();
+  a.equal(sum.currentCohortVerifiedCnt,3,'C1 同政策 3x/5x 混合杠杆单必须全部计入当前政策进度');
+  a.equal(sum.cohorts.length,1,'同一政策指纹只应形成一个队列');
+  a.match(sum.cohorts[0].label,/3\/5x/,'队列标签须展示混合杠杆 3/5x');
+  const anaC1=SelfReview.analyze({policySha256:curSha,activeAndMain:ctx.DECIDE.ledger});
+  a.equal(anaC1.breakdowns.byCohort.length,1,'复盘包同样不得按单笔杠杆拆分同一政策');
+  a.equal(anaC1.findings.some(f=>f.id==='MIXED_COHORT_NOTICE'),false,'同政策混合杠杆不得误报多队列');
+
+  /* ---------- 3) 超时撤单不计入 TP1 踏空；2 个 UTC 日块不输出置信区间 ---------- */
+  const lim=(id,note)=>({id,sym:id+'USDT',base:id,side:'long',execMode:'limit',leverage:5,sizingMode:'fixed_margin',marginUsd:500,entry:100,sl:95,tp1:110,status:'cancelled',replayVersion:1,auditComplete:true,openedAt:NOW-10*H,note});
+  const anaCancel=SelfReview.analyze({policySha256:'x',activeAndMain:[
+    lim('T1','未成交先达TP1，已自动撤单'),
+    lim('T2','挂单超时8小时未成交，已自动撤单（边界蜡烛不推断tick）'),
+    lim('T3','挂单超时8小时未成交，已自动撤单（边界蜡烛不推断tick）'),
+    {...mkClosed('DD',5,0.6),execMode:'limit'}
+  ]});
+  a.equal(anaCancel.executionAudit.tp1MissedCnt,1,'仅「未成交先达TP1」计为踏空');
+  a.equal(anaCancel.executionAudit.timeoutCancelledCnt,2,'挂单超时撤单单独统计');
+  a.equal(anaCancel.executionAudit.tp1MissRatePct,25,'踏空率 = 1/4 = 25%（不得把超时撤单计入）');
+  a.match(SelfReview.buildMarkdownReport(anaCancel),/超时撤单 2笔/);
+  const boot2=SelfReview.utcDayBlockBootstrap([{realizedR:1,closedAt:NOW},{realizedR:-1,closedAt:NOW+DAY}],t=>t.realizedR);
+  a.equal(boot2.ciLow,null,'仅 2 个 UTC 日块时不得输出无意义的置信区间');
+  a.equal(boot2.nBlocks,2);
+
+  /* ---------- 4) C1 报价复核：按刷新后止损重推单笔杠杆，不再用全局 5x 名义仓位误杀；精准模式仍严格拦截 ---------- */
+  const mkRefreshCtx=()=>{
+    const c=vm.createContext({
+      console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,
+      encodeURIComponent,SmcCore,OrderFlowCore,
+      setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+      localStorage:{getItem:()=>null,setItem:()=>{}},$:()=>null,document:{hidden:false},navigator:{},
+      API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String,
+      pool:async(xs,n,f)=>Promise.all(xs.map(f)),
+      jget:async(url)=>{
+        if(url.includes('/fapi/v1/premiumIndex'))return [{symbol:'WIDEUSDT',markPrice:'100',time:NOW-100}];
+        if(url.includes('/fapi/v1/ticker/bookTicker'))return [{symbol:'WIDEUSDT',bidPrice:'99.99',askPrice:'100.01',time:NOW-100}];
+        return [];
+      }
+    });
+    vm.runInContext(fs.readFileSync(__dirname+'/decision.js','utf8'),c);
+    Object.assign(c.DECIDE,{style:'swing',sizingMode:'fixed_margin',accountUsd:500,maxLossUsd:100,orderLev:5,maxLevCrypto:5,maxLevStock:5,feePct:0.08});
+    return c;
+  };
+  const mkWide=mode=>({...c1Plan,slPolicyMode:mode,recommendedLev:mode==='structural_auto_lev'?3:null,atr:2,
+    priceSource:'markPrice',quoteSourceAt:NOW-25000,quoteReceivedAt:NOW-25000,quoteAt:NOW-25000,planCreatedAt:NOW-25000});
+  const rc1=mkRefreshCtx();rc1.DECIDE.slPolicyMode='structural_auto_lev';
+  const pC1=mkWide('structural_auto_lev');
+  await rc1.refreshFinalPlansQuotes([pC1]);
+  a.equal(pC1._quoteInvalid,false,'C1 宽结构止损(5%)市价单按 3x 核算风险 $76.5 ≤ $100，刷新后必须保留');
+  a.equal(pC1.recommendedLev,3,'刷新后须按新止损重推 C1 推荐杠杆');
+  const c1Risk=500*pC1.recommendedLev*(pC1.stopPct+pC1.costPct/100);
+  a.ok(c1Risk<=100.01,`C1 刷新后单笔计划风险须 ≤ $100，实际 $${c1Risk}`);
+  const rcP=mkRefreshCtx();rcP.DECIDE.slPolicyMode='precision_tight';
+  const pP=mkWide('precision_tight');
+  await rcP.refreshFinalPlansQuotes([pP]);
+  a.equal(pP._quoteInvalid,true,'精准模式下 5x×5% 止损超出 $100 预算，必须继续拦截');
+
+  /* ---------- 5) 扫描期间政策被改：本轮计划标记陈旧并禁止自动入账，结束后自动重扫 ---------- */
+  const src=fs.readFileSync(__dirname+'/decision.js','utf8');
+  a.match(src,/const policyDrifted=!!\(scanStartSha&&scanEndSha!==scanStartSha\)/);
+  a.match(src,/if\(effAutoMode!=='off'&&!policyDrifted\)/);
+  a.match(src,/host\.querySelectorAll\('\[data-dc-sm\]'\)\.forEach\(b=>b\.onclick=\(\)=>\{\n\s*if\(busyGuard\(\)\)return;/);
 });

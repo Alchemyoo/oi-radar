@@ -562,7 +562,7 @@ const SmcCore=(function(){
 /* ---------- 详情页面板 + 以损定量风控速算 ---------- */
 const clampRiskLev=v=>{const n=Math.round(parseFloat(v));return (Number.isFinite(n)&&n>=1)?Math.min(20,n):10;};
 const SMCUI={cache:new Map(),loading:false,sym:null,showFar:false,tf:'15m',reqId:0};
-const RISK={sym:null,side:'long',entry:'',sl:'',tp:'',tp2:'',accountUsd:5000,maxLossUsd:100,leverage:10,riskUsd:100,feePct:0.08,riskScale:1,planCtx:null,note:''};
+const RISK={sym:null,side:'long',entry:'',sl:'',tp:'',tp2:'',accountUsd:500,maxLossUsd:100,leverage:10,riskUsd:100,feePct:0.08,riskScale:1,planCtx:null,note:''};
 try{
   const savedRisk=JSON.parse(localStorage.getItem('oif_risk_cfg')||'null');
   if(savedRisk){
@@ -818,7 +818,8 @@ function riskAutoSeed(sym,r,force){
   riskRender();
 }
 
-function riskSaveCfg(){
+function riskSaveCfg(opts){
+  opts=opts||{};
   try{
     const prev=JSON.parse(localStorage.getItem('oif_risk_cfg')||'{}')||{};
     const sMode=RISK.sizingMode||(typeof DECIDE!=='undefined'&&DECIDE?.sizingMode)||'risk_budget';
@@ -829,8 +830,11 @@ function riskSaveCfg(){
     RISK.accountUsd=acct;
     const maxLossVal=(Number.isFinite(+RISK.maxLossUsd)&&+RISK.maxLossUsd>=5)?+RISK.maxLossUsd:((typeof DECIDE!=='undefined'&&Number.isFinite(+DECIDE.maxLossUsd)&&+DECIDE.maxLossUsd>=5)?+DECIDE.maxLossUsd:100);
     RISK.maxLossUsd=maxLossVal;
-    const levVal=clampRiskLev(RISK.leverage||(typeof DECIDE!=='undefined'&&DECIDE?.orderLev)||prev.orderLev||10);
-    RISK.leverage=levVal;
+    /* 全局杠杆上限仅在用户显式点选/输入杠杆时才写回；从 C1 卡片带入的单笔推荐杠杆(RISK.leverage)只用于作战室试算，
+       修改本金/止损上限/费率等其它字段时严禁把它回写成全局 orderLev（否则政策指纹被切碎） */
+    const globalLev=clampRiskLev((typeof DECIDE!=='undefined'&&DECIDE?.orderLev)||prev.orderLev||RISK.leverage||10);
+    const levVal=opts.levExplicit?clampRiskLev(RISK.leverage||globalLev):globalLev;
+    if(opts.levExplicit)RISK.leverage=levVal;
     const baseRisk=+RISK.riskUsd;
     const next={...prev,accountUsd:acct,maxLossUsd:maxLossVal,orderLev:levVal,riskUsd:baseRisk,feePct:+RISK.feePct,sizingMode:sMode};
     localStorage.setItem('oif_risk_cfg',JSON.stringify(next));
@@ -984,7 +988,7 @@ function riskRender(){
     const lv=clampRiskLev(rawLev);
     RISK.leverage=lv;
     if(RISK.planCtx)RISK.planCtx={...RISK.planCtx,leverage:lv,maxLevCrypto:lv,maxLevStock:lv};
-    riskSaveCfg();
+    riskSaveCfg({levExplicit:true});
     riskRender();
     if(typeof dtTacticalDraw==='function')dtTacticalDraw();
   };
