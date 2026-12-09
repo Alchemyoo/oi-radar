@@ -168,6 +168,7 @@
     const cfList=Array.isArray(data.counterfactual)?data.counterfactual:(Array.isArray(data.counterfactualLedger)?data.counterfactualLedger:[]);
     const resEvents=Array.isArray(data.researchEligibleEvents)?data.researchEligibleEvents:(Array.isArray(data.researchEvents)?data.researchEvents:[]);
     const curPolicySha=opts.currentPolicySha256||data.policySha256||data.currentPolicySha256||null;
+    const policySnapshot=opts.policySnapshot||data.policySnapshot||null;
     const freezeEpoch=opts.freezeEpoch||data.freezeEpoch||null;
 
     const all=dedupeRecords(mainList,arcList);
@@ -265,6 +266,22 @@
       hitTp1:!!t.hitTp1
     }));
 
+    const closedDetails=closedAll.slice().sort((a,b)=>(fin(b.closedAt)?b.closedAt:(b.openedAt||0))-(fin(a.closedAt)?a.closedAt:(a.openedAt||0))).slice(0,15).map(t=>{
+      const startTs=fin(t.filledAt)?t.filledAt:t.openedAt;
+      const endTs=fin(t.closedAt)?t.closedAt:null;
+      const holdMin=(fin(startTs)&&fin(endTs)&&endTs>=startTs)?Math.round((endTs-startTs)/60000):null;
+      return {
+        sym:t.sym,base:t.base,side:t.side,execMode:t.execMode||'market',style:t.style||'swing',
+        leverage:t.leverage||10,sizingMode:t.sizingMode||'legacy_risk_budget',
+        tag:t.tag||'未标注战法',assetClass:classifyAsset(t),status:t.status,
+        stopPct:tradeStopPct(t)!=null?Number((tradeStopPct(t)*100).toFixed(2)):null,
+        holdMin,
+        realizedR:fin(t.realizedR)?Number(t.realizedR.toFixed(2)):0,
+        pnlUsd:Number(tradePnlUsd(t,false).toFixed(2)),
+        policyShort:t.policySha256?String(t.policySha256).slice(0,8):'legacy'
+      };
+    });
+
     /* 5) 反事实状态门控有效性评估 */
     const cfClosed=cfList.filter(isVerifiedClosed);
     const cfSummary=summarizeGroup(cfClosed,'state_gate_blocked_cf');
@@ -353,6 +370,18 @@
         suggestion:`${guardPrefix}达到 30 笔后应复验 1h high/trend 状态门控阈值是否过严。`
       });
     }
+    if(policySnapshot&&fin(+policySnapshot.feePct)){
+      const fp=+policySnapshot.feePct;
+      if(Math.abs(Math.round(fp*100)-fp*100)>1e-4){
+        findings.push({
+          id:'FEE_PCT_SPREAD_POLLUTION',
+          severity:'warn',
+          title:`检测到基础双边费率异常小数 (${fp}%)，可能残留旧版点差回写`,
+          evidence:`当前配置基础费率 ${fp}%（常规交易所双边费率为 0.08% 或 0.10%）`,
+          suggestion:`建议点开任意币种详情页「以损定量」面板将「双边费率%」重置为 0.08（避免重复计提点差及意外改变政策指纹）。`
+        });
+      }
+    }
     if(!findings.length){
       findings.push({
         id:'SAMPLE_ACCUMULATING',
@@ -364,9 +393,10 @@
     }
 
     return {
-      schemaVersion:'self-review-v1',
+      schemaVersion:'self-review-v2',
       generatedAt:new Date().toISOString(),
       currentPolicySha256:curPolicySha,
+      policySnapshot,
       freezeEpoch,
       readiness:{
         stage,stageLabel,
@@ -389,10 +419,29 @@
       stopLossAudit,
       exitAudit,
       breakdowns,
+      closedDetails,
       openSnapshot,
       counterfactualAudit,
       findings
     };
+  }
+
+  function formatPolicySummary(ps){
+    if(!ps||typeof ps!=='object')return '';
+    const st=ps.style==='intraday'?'日内(1h+15m)':'波段(4h+1h)';
+    const fee=fin(+ps.feePct)?`${+ps.feePct}%`:'0.08%';
+    if(ps.sizingMode==='risk_budget'){
+      return `${st} · 以损定仓 $${ps.riskUsd??'—'}/笔（本金$${ps.accountUsd??'—'} × ${ps.orderLev??'—'}x）· 基础费率 ${fee}`;
+    }
+    const slTxt=ps.slPolicyMode==='structural_auto_lev'?'🛡️结构优先·自选杠杆(C1)':'🎯固定杠杆·精准SL';
+    const levTxt=ps.slPolicyMode==='structural_auto_lev'?`上限${ps.orderLev??'—'}x`:`${ps.orderLev??'—'}x`;
+    return `${st} · 等额本金 $${ps.accountUsd??'—'} × ${levTxt} · 止损上限 $${ps.maxLossUsd??'—'} · ${slTxt} · 基础费率 ${fee}`;
+  }
+
+  function fmtHold(min){
+    if(!fin(min)||min<0)return '—';
+    if(min<60)return `${min}m`;
+    return `${(min/60).toFixed(1)}h`;
   }
 
   function buildMarkdownReport(a){
@@ -400,10 +449,14 @@
     const r=a.readiness;
     const ex=a.executionAudit;
     const sl=a.stopLossAudit;
+    const polLine=formatPolicySummary(a.policySnapshot);
+    const closedRows=Array.isArray(a.closedDetails)?a.closedDetails:[];
+    const missedRows=Array.isArray(ex.missedSamples)?ex.missedSamples:[];
     const lines=[
       `# OI Radar 影子账本自我纠错复盘包`,
       `- 生成时间：${a.generatedAt}`,
       `- 当前政策指纹：\`${a.currentPolicySha256||'unknown'}\` · 冻结纪元：\`${a.freezeEpoch||'—'}\``,
+      ...(polLine?[`- 当前政策参数：${polLine}`]:[]),
       `- 成熟度阶段：**${r.stageLabel}**（当前政策已结 ${r.currentVerifiedN}/30 · 全量已结 ${r.allVerifiedN} · 在途 ${r.activeN} · 撤单 ${r.cancelledN} · 研究队列 ${r.researchEventsN}）`,
       ``,
       `## 1. 四份核心指标快照`,
@@ -421,7 +474,11 @@
       ...(a.breakdowns.byTag.length?a.breakdowns.byTag.map(g=>`- 战法「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd} · 美元PF ${g.usdPf??'—'}`):['- 暂无已结战法样本']),
       ...(a.breakdowns.byAssetClass.length?a.breakdowns.byAssetClass.map(g=>`- 资产「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd} · 美元PF ${g.usdPf??'—'}`):[]),
       ``,
-      `## 4. 在途持仓观察（未计入已结战绩）`,
+      `## 4. 最近已结交易明细（最多 15 笔 · 已核验）`,
+      ...(closedRows.length?closedRows.map(c=>`- ${c.base} ${c.side==='long'?'多':'空'} ${c.leverage}x ${c.execMode==='limit'?'限':'市'} [${c.tag}]：SL -${c.stopPct??'—'}% · 持仓 ${fmtHold(c.holdMin)} · ${c.status} · ${c.realizedR>=0?'+':''}${c.realizedR}R (${c.pnlUsd>=0?'+$':'-$'}${Math.abs(c.pnlUsd)}) · 政策 ${c.policyShort}`):['- 暂无已结明细']),
+      ...(missedRows.length?['',`## 5. 限价踏空明细`,...missedRows.map(m=>`- ${m.base} ${m.side==='long'?'多':'空'} ${m.leverage}x 限：入场 ${m.entry} / SL ${m.sl} (-${m.stopPct??'—'}%) / TP1 ${m.tp1} · ${m.note||'未成交先达TP1'}`)]:[]),
+      ``,
+      `## ${missedRows.length?'6':'5'}. 在途持仓观察（未计入已结战绩）`,
       ...(a.openSnapshot.length?a.openSnapshot.map(o=>`- ${o.base} ${o.side==='long'?'多':'空'} ${o.leverage}x ${o.execMode==='limit'?'限':'市'} (${o.status})：SL -${o.stopPct??'—'}% · 浮动 ${o.floatUsd>=0?'+$':'-$'}${Math.abs(Math.round(o.floatUsd))} (${o.floatR>=0?'+':''}${o.floatR}R)`):['- 当前无在途持仓']),
       ``,
       `> 使用说明：将本复盘包直接发送给 AI 助手，即可结合离线 \`offline-validator.py\` 多政策配对验证开展下一轮代码迭代（改后生成新 \`policySha256\` 与 \`freezeEpoch\`）。`
@@ -432,6 +489,7 @@
   function buildPanelHtml(a){
     if(!a)return '';
     const r=a.readiness,ex=a.executionAudit,sl=a.stopLossAudit;
+    const polLine=formatPolicySummary(a.policySnapshot);
     const stageCls=r.stage==='actionable'?'border-color:rgba(46,189,133,.55);color:var(--up)':(r.stage==='early_diagnostic'?'border-color:rgba(240,185,11,.55);color:var(--acc)':'border-color:rgba(139,148,169,.4);color:var(--mut)');
     const findHtml=a.findings.map(f=>{
       const col=f.severity==='warn'?'var(--acc)':'var(--txt)';
@@ -447,6 +505,7 @@
         `</div>`+
         `<button type="button" class="btn mini pri" id="dcCopySelfReview" title="一键复制结构化纠错复盘包，直接发给 AI 执行数据驱动迭代">📋 复制纠错复盘包</button>`+
       `</div>`+
+      (polLine?`<p class="mut" style="margin:4px 0 0;font-size:11px">当前冻结政策：${esc(polLine)}</p>`:'')+
       (tagRow?`<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:6px"><span class="mut" style="font-size:11px">战法归因：</span>${tagRow}</div>`:'')+
       `<ul style="margin:6px 0 0 16px;padding:0;font-size:11.5px">${findHtml}</ul>`+
     `</div>`;
@@ -455,6 +514,7 @@
   return Object.freeze({
     analyze,
     utcDayBlockBootstrap,
+    formatPolicySummary,
     buildMarkdownReport,
     buildPanelHtml
   });

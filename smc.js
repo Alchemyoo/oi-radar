@@ -835,12 +835,14 @@ function riskSaveCfg(){
     const next={...prev,accountUsd:acct,maxLossUsd:maxLossVal,orderLev:levVal,riskUsd:baseRisk,feePct:+RISK.feePct,sizingMode:sMode};
     localStorage.setItem('oif_risk_cfg',JSON.stringify(next));
     if(typeof DECIDE!=='undefined'&&DECIDE){
+      const nextFee=(Number.isFinite(+RISK.feePct)&&+RISK.feePct>=0)?+RISK.feePct:DECIDE.feePct;
       const policyChanged=(
         DECIDE.accountUsd!==acct||
-        DECIDE.maxLossUsd!==maxLossVal||
+        (sMode==='fixed_margin'&&DECIDE.maxLossUsd!==maxLossVal)||
+        (sMode==='risk_budget'&&Number.isFinite(baseRisk)&&baseRisk>0&&DECIDE.riskUsd!==baseRisk)||
         DECIDE.orderLev!==levVal||
         DECIDE.sizingMode!==sMode||
-        (Number.isFinite(+RISK.feePct)&&+RISK.feePct>=0&&DECIDE.feePct!==+RISK.feePct)
+        DECIDE.feePct!==nextFee
       );
       if(Number.isFinite(baseRisk)&&baseRisk>0)DECIDE.riskUsd=baseRisk;
       if(Number.isFinite(+RISK.feePct)&&+RISK.feePct>=0)DECIDE.feePct=+RISK.feePct;
@@ -961,7 +963,7 @@ function riskRender(){
       '<span class="mut" style="margin-left:4px">杠杆</span>'+levPresets+
       '<input id="rkLev" type="number" step="1" min="1" max="20" value="'+levNow+'" style="width:48px;padding:4px 5px;font-size:12px;text-align:center" title="自定义杠杆倍数 (1x~20x)"><span class="mut">x</span>'+
       (isFixed?'<span class="mut" style="margin-left:4px">止损上限U</span><input id="rkMaxLoss" type="number" step="10" min="5" value="'+Math.round(maxLossNow)+'" style="width:62px;padding:4px 6px;font-size:12px">':'')+
-      '<span class="mut" style="margin-left:auto">双边费率%</span><input id="rkFee" type="number" step="0.01" min="0" max="1" value="'+(RISK.planCtx?RISK.planCtx.costPct:RISK.feePct)+'" style="width:62px;padding:4px 6px;font-size:12px">'+
+      '<span class="mut" style="margin-left:auto">双边费率%</span><input id="rkFee" type="number" step="0.01" min="0" max="1" value="'+(RISK.planCtx&&Number.isFinite(+RISK.planCtx.baseFeePct)?RISK.planCtx.baseFeePct:RISK.feePct)+'" style="width:62px;padding:4px 6px;font-size:12px" title="基础双边手续费率（不含单币瞬时点差）">'+(RISK.planCtx&&Number.isFinite(+RISK.planCtx.baseFeePct)&&Number.isFinite(+RISK.planCtx.costPct)&&(RISK.planCtx.costPct-RISK.planCtx.baseFeePct)>0.0005?'<span class="mut" style="font-size:10.5px" title="当前预览单已叠加该币瞬时盘口点差，绝不覆写全局基础费率">(+'+(RISK.planCtx.costPct-RISK.planCtx.baseFeePct).toFixed(3)+'%点差)</span>':'')+
     '</div>'+
     (RISK.note?'<p class="muted hint" style="margin-top:4px;font-size:10.5px">点位来源：'+escHtml(RISK.note)+'</p>':'')+
     resHtml;
@@ -994,7 +996,8 @@ function riskRender(){
     el.onchange=()=>{
       const prevScale=RISK.planCtx?RISK.planCtx.riskScale:(+RISK.riskScale>0?+RISK.riskScale:1);
       if(RISK.planCtx){
-        if(key!=='feePct'&&Number.isFinite(+RISK.planCtx.costPct))RISK.feePct=RISK.planCtx.costPct;
+        /* 仅同步基础双边费率，严禁把单币瞬时盘口点差(planCtx.costPct)回写污染全局 RISK.feePct 与政策指纹 */
+        if(key!=='feePct'&&Number.isFinite(+RISK.planCtx.baseFeePct))RISK.feePct=+RISK.planCtx.baseFeePct;
         if(key!=='riskUsd'&&Number.isFinite(+RISK.planCtx.baseRiskUsd))RISK.riskUsd=RISK.planCtx.baseRiskUsd;
         if(key!=='accountUsd'&&Number.isFinite(+RISK.planCtx.accountUsd))RISK.accountUsd=RISK.planCtx.accountUsd;
         if(key!=='leverage'&&Number.isFinite(+RISK.planCtx.leverage))RISK.leverage=clampRiskLev(RISK.planCtx.leverage);

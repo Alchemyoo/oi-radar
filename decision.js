@@ -167,14 +167,13 @@
     const slMode=DECIDE.slPolicyMode==='structural_auto_lev'?'structural_auto_lev':'precision_tight';
     const mlMod=(typeof MetaLabelCore!=='undefined'&&MetaLabelCore&&typeof MetaLabelCore.getActiveModel==='function')?MetaLabelCore.getActiveModel():null;
     return {
-      policySchemaVersion:1,
+      policySchemaVersion:2,
       style:DECIDE.style||'swing',
-      scope:DECIDE.scope||'all',
       sizingMode:sMode,
       slPolicyMode:slMode,
       accountUsd:Math.round((parseFloat(DECIDE.accountUsd)||500)*100)/100,
-      maxLossUsd:Math.round((parseFloat(DECIDE.maxLossUsd)||100)*100)/100,
-      riskUsd:Math.round((parseFloat(DECIDE.riskUsd)||100)*100)/100,
+      maxLossUsd:sMode==='fixed_margin'?(Math.round((parseFloat(DECIDE.maxLossUsd)||100)*100)/100):null,
+      riskUsd:sMode==='risk_budget'?(Math.round((parseFloat(DECIDE.riskUsd)||100)*100)/100):null,
       orderLev:lev,
       feePct:Math.round((parseFloat(DECIDE.feePct)||0.08)*10000)/10000,
       metaLabelHardVeto:!!DECIDE.metaLabelHardVeto,
@@ -507,6 +506,7 @@
       counterfactual:DECIDE.counterfactualLedger.slice(),
       researchEligibleEvents:DECIDE.researchEvents.slice(),
       policySha256:currentPolicySha256(),
+      policySnapshot:currentPolicySnapshot(),
       freezeEpoch:DECIDE.freezeEpoch
     });
   }
@@ -3307,9 +3307,10 @@
         R.sizingMode=sz.sizingMode||DECIDE.sizingMode;
         R.riskScale=sz.scale;
         R.riskUsd=sz.sizingMode==='fixed_margin'?DECIDE.riskUsd:sz.baseRiskUsd;
+        R.feePct=DECIDE.feePct;
         R.planCtx={
           sym:plan.sym,sizingMode:sz.sizingMode||DECIDE.sizingMode,accountUsd:sz.acct,maxLossUsd:DECIDE.maxLossUsd,baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale,leverage:sz.leverage||clampLev(DECIDE.orderLev),
-          costPct:(plan.costPct!=null?plan.costPct:0.10),stopPct:plan.stopPct,
+          baseFeePct:DECIDE.feePct,costPct:(plan.costPct!=null?plan.costPct:0.10),stopPct:plan.stopPct,
           entryNum:plan.entry,slNum:plan.sl,tpNum:plan.tp1,
           isStock:!!plan.isStock,maxLevCrypto:sz.leverage||DECIDE.maxLevCrypto,maxLevStock:sz.leverage||DECIDE.maxLevStock
         };

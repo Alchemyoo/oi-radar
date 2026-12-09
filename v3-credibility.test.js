@@ -1939,3 +1939,113 @@ test('影子账本自我纠错引擎 (LedgerSelfReview)：防过拟合样本门�
     try{fs.unlinkSync(tmpFile)}catch(e){}
   }
 });
+
+test('防政策指纹漂移与作战室点差防污染：planCtx.costPct 绝不回写全局 feePct，浏览 scope 与非激活资金字段不切裂前向队列，复盘包输出参数与交易明细',()=>{
+  const SelfReview=require('./ledger-self-review.js');
+  const storage=new Map();
+  const makeMockEl=(val)=>{const el={value:String(val),onchange:null,onclick:null,dataset:{}};return el;};
+  const els={
+    '#rkEntry':makeMockEl('100'),
+    '#rkSl':makeMockEl('97.5'),
+    '#rkTp':makeMockEl('106'),
+    '#rkMargin':makeMockEl('500'),
+    '#rkMaxLoss':makeMockEl('100'),
+    '#rkUsd':makeMockEl('10'),
+    '#rkFee':makeMockEl('0.08'),
+    '#rkLev':makeMockEl('5')
+  };
+  const rkBody={
+    innerHTML:'',
+    querySelector:sel=>els[sel]||null,
+    querySelectorAll:()=>[]
+  };
+  const ctx=vm.createContext({
+    console,Date,Map,Set,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,setTimeout:fn=>fn(),clearTimeout:()=>{},setInterval:()=>{},clearInterval:()=>{},
+    encodeURIComponent,OrderFlowCore,MetaLabelCore,LedgerSelfReview:SelfReview,
+    localStorage:{getItem:k=>storage.has(k)?storage.get(k):null,setItem:(k,v)=>storage.set(k,String(v))},
+    $:sel=>sel==='#riskBody'?rkBody:null,$$:()=>[],document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:v=>String(Math.round(v)),fN:(v,d)=>Number(v).toFixed(d||2),
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),jget:async()=>[]
+  });
+  vm.runInContext(fs.readFileSync(__dirname+'/smc.js','utf8'),ctx);
+  vm.runInContext(
+    fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+      'root.currentPolicySnapshot=currentPolicySnapshot;',
+      'root.currentPolicySnapshot=currentPolicySnapshot;root.__rev2={currentPolicySha256,decideOpenInCockpit,getSelfReviewAnalysis};root.DECIDE=DECIDE;'
+    ),
+    ctx
+  );
+
+  /* 1) 验证作战室点差绝不回写全局 feePct 与政策指纹 */
+  ctx.DECIDE.sizingMode='fixed_margin';
+  ctx.DECIDE.slPolicyMode='precision_tight';
+  ctx.DECIDE.accountUsd=500;
+  ctx.DECIDE.maxLossUsd=100;
+  ctx.DECIDE.orderLev=5;
+  ctx.DECIDE.feePct=0.08;
+  const shaBefore=ctx.__rev2.currentPolicySha256();
+
+  const planWithSpread={
+    sym:'XRPUSDT',base:'XRP',name:'XRP',isStock:false,
+    side:'long',execMode:'market',tier:'A',tag:'顺势回踩闭线确认',
+    score:80,estExpR:0.25,close:1.0,entry:1.0,sl:0.975,tp1:1.03,tp2:1.07,
+    stopPct:0.025,tp1Pct:0.03,tp2Pct:0.07,spreadPct:0.0125,costPct:0.0925,netRR1:1.1,netRR2:2.6
+  };
+  ctx.__rev2.decideOpenInCockpit(planWithSpread,[planWithSpread]);
+  a.equal(ctx.SmcState.RISK.feePct,0.08,'打开卡片后 RISK.feePct 须保持纯基础费率 0.08%');
+  a.equal(ctx.SmcState.RISK.planCtx.baseFeePct,0.08);
+  a.equal(ctx.SmcState.RISK.planCtx.costPct,0.0925);
+  a.match(rkBody.innerHTML,/value="0\.08"/,'#rkFee 输入框须展示纯基础费率而非叠加点差后的 costPct');
+  a.match(rkBody.innerHTML,/\(\+0\.01[23]%点差\)/,'含瞬时点差的预览单须清晰标注点差而不污染输入框');
+
+  /* 模拟在作战室里修改止损上限并保存配置（历史上这一步会把 0.0925 写进 DECIDE.feePct 与 oif_risk_cfg） */
+  els['#rkMaxLoss'].value='100';
+  els['#rkMaxLoss'].onchange();
+  a.equal(ctx.SmcState.RISK.feePct,0.08,'修改作战室其他字段后 RISK.feePct 绝不得被 planCtx.costPct(0.0925) 污染');
+  a.equal(ctx.DECIDE.feePct,0.08,'DECIDE.feePct 绝不得被单币点差污染');
+  const savedCfg=JSON.parse(storage.get('oif_risk_cfg')||'{}');
+  a.equal(savedCfg.feePct,0.08,'localStorage oif_risk_cfg.feePct 绝不得持久化单币点差');
+  a.equal(ctx.__rev2.currentPolicySha256(),shaBefore,'未改策略参数时政策指纹必须严格不变');
+
+  /* 2) 验证浏览 scope 与非激活资金字段不切裂政策指纹 */
+  ctx.DECIDE.scope='crypto';
+  a.equal(ctx.__rev2.currentPolicySha256(),shaBefore,'切换仅加密视图不应改变单笔交易政策指纹');
+  ctx.DECIDE.scope='stock';
+  a.equal(ctx.__rev2.currentPolicySha256(),shaBefore,'切换仅股票视图不应改变单笔交易政策指纹');
+  ctx.DECIDE.scope='all';
+  ctx.DECIDE.riskUsd=10;
+  a.equal(ctx.__rev2.currentPolicySha256(),shaBefore,'等额模式下未使用的 riskUsd 变化不应改变政策指纹');
+  ctx.DECIDE.orderLev=3;
+  a.notEqual(ctx.__rev2.currentPolicySha256(),shaBefore,'修改有效杠杆 5x->3x 必须立即生成新政策指纹');
+  ctx.DECIDE.orderLev=5;
+  ctx.DECIDE.sizingMode='risk_budget';
+  const rbSha=ctx.__rev2.currentPolicySha256();
+  ctx.DECIDE.maxLossUsd=50;
+  a.equal(ctx.__rev2.currentPolicySha256(),rbSha,'以损定仓模式下未使用的 maxLossUsd 变化不应改变政策指纹');
+
+  /* 3) 验证增强版纠错复盘包：输出可读政策参数、最近已结交易明细、踏空明细，并能识别残留小数费率污染 */
+  const T0=Date.UTC(2026,11,9,0,0,0),H=3600000;
+  const cleanAna=SelfReview.analyze({
+    policySha256:shaBefore,
+    policySnapshot:{style:'swing',sizingMode:'fixed_margin',slPolicyMode:'precision_tight',accountUsd:500,maxLossUsd:100,riskUsd:null,orderLev:5,feePct:0.08},
+    freezeEpoch:T0,
+    activeAndMain:[
+      {id:'c1',sym:'XLMUSDT',base:'XLM',side:'long',execMode:'market',leverage:5,sizingMode:'fixed_margin',marginUsd:500,unitRiskAtFill:80,riskUsd:80,entry:0.12,sl:0.117,tp1:0.124,status:'be_win',realizedR:0.65,replayVersion:1,auditComplete:true,openedAt:T0,filledAt:T0,closedAt:T0+3*H,policySha256:shaBefore,tag:'顺势回踩闭线确认'},
+      {id:'m1',sym:'BNBUSDT',base:'BNB',side:'long',execMode:'limit',leverage:5,sizingMode:'fixed_margin',marginUsd:500,entry:600,sl:585,tp1:620,status:'cancelled',replayVersion:1,auditComplete:true,openedAt:T0+H,note:'未成交先达TP1，已自动撤单',policySha256:shaBefore}
+    ]
+  });
+  a.equal(cleanAna.findings.some(f=>f.id==='FEE_PCT_SPREAD_POLLUTION'),false,'标准 0.08% 费率不得误报污染');
+  const mdClean=SelfReview.buildMarkdownReport(cleanAna);
+  a.match(mdClean,/当前政策参数：波段\(4h\+1h\) · 等额本金 \$500 × 5x · 止损上限 \$100 · 🎯固定杠杆·精准SL · 基础费率 0\.08%/);
+  a.match(mdClean,/最近已结交易明细/);
+  a.match(mdClean,/XLM 多 5x 市 \[顺势回踩闭线确认\]/);
+  a.match(mdClean,/限价踏空明细/);
+  a.match(mdClean,/BNB 多 5x 限/);
+
+  const pollutedAna=SelfReview.analyze({
+    policySha256:'polluted_sha',
+    policySnapshot:{style:'swing',sizingMode:'fixed_margin',slPolicyMode:'precision_tight',accountUsd:500,maxLossUsd:100,riskUsd:null,orderLev:5,feePct:0.0925},
+    freezeEpoch:T0,activeAndMain:[]
+  });
+  a.ok(pollutedAna.findings.some(f=>f.id==='FEE_PCT_SPREAD_POLLUTION'),'异常 4 位小数基础费率(0.0925%)必须触发残留点差污染提示');
+});
