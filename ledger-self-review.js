@@ -107,8 +107,11 @@
     const lo=boot[Math.floor(nBoot*0.025)];
     const hi=boot[Math.min(nBoot-1,Math.floor(nBoot*0.975))];
     let verdict='未证实稳定正期望';
-    if(nb>=3&&lo>0)verdict='统计显著正期望';
-    else if(nb>=3&&hi<0)verdict='统计显著负期望(需纠偏)';
+    /* 数学防误报：nb=3 时 (1/3)^3=3.7% 高于 2.5% 分位，下界退化为 min(日均值)，且 3 日全正双尾符号检验 p=0.25 远未达显著；
+       因此至少需覆盖 >=5 个独立 UTC 日块且 >=20 笔样本才允许下「统计显著」结论 */
+    if(nb>=5&&vals.length>=20&&lo>0)verdict='统计显著正期望';
+    else if(nb>=5&&vals.length>=20&&hi<0)verdict='统计显著负期望(需纠偏)';
+    else if(lo>0||hi<0)verdict='样本/日块不足(<5日或<20笔)·暂不判显著';
     return {
       mean:Number(mean.toFixed(4)),
       ciLow:Number(lo.toFixed(4)),
@@ -319,6 +322,17 @@
         suggestion:`${guardPrefix}说明方向识别有效但挂单偏深（常见于高杠杆强压止损导致狙击挂单离现价过远）；建议对比「🛡️ 结构优先·自选杠杆 (C1)」保留结构止损与更优成交率，满 30 笔后在离线 C3 分支做配对净贡献对比。`
       });
     }
+    const mktGrp=breakdowns.byExecMode.find(g=>g.key==='市价执行');
+    const limGrp=breakdowns.byExecMode.find(g=>g.key==='限价挂单');
+    if(mktGrp&&limGrp&&mktGrp.n>=5&&limGrp.n>=5&&fin(mktGrp.meanNetR)&&fin(limGrp.meanNetR)&&(mktGrp.meanNetR-limGrp.meanNetR)>=0.35){
+      findings.push({
+        id:'LIMIT_ADVERSE_SELECTION',
+        severity:'warn',
+        title:`限价单出现逆向选择分化：市价均 ${mktGrp.meanNetR>=0?'+':''}${mktGrp.meanNetR}R vs 限价成交均 ${limGrp.meanNetR>=0?'+':''}${limGrp.meanNetR}R`,
+        evidence:`市价 n=${mktGrp.n} (胜率${mktGrp.wr}% · $${mktGrp.totUsd} · PF ${mktGrp.usdPf??'—'}) vs 限价成交 n=${limGrp.n} (胜率${limGrp.wr}% · $${limGrp.totUsd} · PF ${limGrp.usdPf??'—'})${tp1Missed.length?`，另有 ${tp1Missed.length} 笔限价未成交先达TP1`:''}`,
+        suggestion:`${guardPrefix}典型逆向选择信号（强势好单未接到，回头深接到的反而胜率偏低）；满 30 笔后在离线回测重点对照浅化回踩限价、区分主流币/山寨币挂单深度以及 C1 结构优先分支。`
+      });
+    }
     if(slTrades.length>=3&&stopLossAudit.fastNoiseStopRatePct>=45){
       findings.push({
         id:'FAST_NOISE_STOP',
@@ -475,7 +489,9 @@
       `## 2. 自我纠错诊断清单`,
       ...a.findings.map((f,i)=>`${i+1}. **[${f.id}] ${f.title}**\n   - 证据：${f.evidence}\n   - 建议：${f.suggestion}`),
       ``,
-      `## 3. 战法与资产分层归因（全量已核验）`,
+      `## 3. 战法、执行与资产分层归因（全量已核验）`,
+      ...(a.breakdowns.byExecMode.length?a.breakdowns.byExecMode.map(g=>`- 执行「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd} · 美元PF ${g.usdPf??'—'}`):[]),
+      ...(a.breakdowns.bySide.length?a.breakdowns.bySide.map(g=>`- 方向「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd} · 美元PF ${g.usdPf??'—'}`):[]),
       ...(a.breakdowns.byTag.length?a.breakdowns.byTag.map(g=>`- 战法「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd} · 美元PF ${g.usdPf??'—'}`):['- 暂无已结战法样本']),
       ...(a.breakdowns.byAssetClass.length?a.breakdowns.byAssetClass.map(g=>`- 资产「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd} · 美元PF ${g.usdPf??'—'}`):[]),
       ``,

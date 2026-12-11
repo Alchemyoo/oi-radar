@@ -2170,3 +2170,51 @@ test('验收整改 20261209：C1 作战室杠杆不回写全局、C1 同政策�
   a.match(src,/if\(effAutoMode!=='off'&&!policyDrifted\)/);
   a.match(src,/host\.querySelectorAll\('\[data-dc-sm\]'\)\.forEach\(b=>b\.onclick=\(\)=>\{\n\s*if\(busyGuard\(\)\)return;/);
 });
+
+test('复盘引擎统计学防误报与逆向选择诊断：3日块/14笔严禁误判统计显著，自动识别市价vs限价逆向选择并输出执行/方向分层',()=>{
+  const SelfReview=require('./ledger-self-review.js');
+  const DAY=86400000,H=3600000,T0=Date.UTC(2026,11,9,0,0,0);
+
+  /* 1) 3 个全部略正的 UTC 日块、共 14 笔样本：Bootstrap 下界虽 >0，但日块<5且样本<20，严禁误报「统计显著正期望」 */
+  const recs14=[];
+  for(let d=0;d<3;d++){
+    for(let i=0;i<(d===2?4:5);i++){
+      recs14.push({realizedR:d===0?0.07:(d===1?0.15:0.81),closedAt:T0+d*DAY+i*H});
+    }
+  }
+  const boot3=SelfReview.utcDayBlockBootstrap(recs14,t=>t.realizedR);
+  a.equal(boot3.nBlocks,3);
+  a.equal(boot3.nSamples,14);
+  a.ok(boot3.ciLow>0,'3 日块全正时下界必然 >0');
+  a.notEqual(boot3.verdict,'统计显著正期望','3 日块 14 笔严禁误判为统计显著正期望');
+  a.match(boot3.verdict,/暂不判显著/);
+
+  /* 5 个 UTC 日块、共 25 笔稳定正期望：应正常判为「统计显著正期望」 */
+  const recs25=[];
+  for(let d=0;d<5;d++){
+    for(let i=0;i<5;i++)recs25.push({realizedR:0.5+0.1*d,closedAt:T0+d*DAY+i*H});
+  }
+  const boot5=SelfReview.utcDayBlockBootstrap(recs25,t=>t.realizedR);
+  a.equal(boot5.verdict,'统计显著正期望','5 日块 25 笔且下界 >0 应判为统计显著正期望');
+
+  /* 2) 市价(6笔 83.3% +0.49R) vs 限价(8笔 50% -0.095R) + 踏空：触发 LIMIT_ADVERSE_SELECTION 并在报告展示执行与方向分层 */
+  const mk=(id,execMode,side,r,u=80)=>({
+    id,sym:id+'USDT',base:id,side,execMode,leverage:5,sizingMode:'fixed_margin',marginUsd:500,
+    unitRiskAtFill:u,riskUsd:u,entry:100,sl:98,tp1:103,status:r>0?'be_win':'sl_loss',realizedR:r,
+    replayVersion:1,auditComplete:true,openedAt:T0,filledAt:T0,closedAt:T0+4*H,policySha256:'pol_test',tag:'测试战法'
+  });
+  const trades=[
+    mk('M1','market','long',0.81),mk('M2','market','long',1.35),mk('M3','market','long',0.60),
+    mk('M4','market','short',0.53),mk('M5','market','long',0.65),mk('M6','market','long',-1.00),
+    mk('L1','limit','short',0.77),mk('L2','limit','short',0.77),mk('L3','limit','short',1.11,5),mk('L4','limit','short',0.59,5),
+    mk('L5','limit','short',-1.00),mk('L6','limit','short',-1.00),mk('L7','limit','long',-1.00),mk('L8','limit','long',-1.00,5),
+    {id:'C1',sym:'BNBUSDT',base:'BNB',side:'long',execMode:'limit',leverage:5,entry:450,sl:444,tp1:461,status:'cancelled',replayVersion:1,auditComplete:true,openedAt:T0,note:'未成交先达TP1，已自动撤单'}
+  ];
+  const ana=SelfReview.analyze({policySha256:'pol_test',activeAndMain:trades});
+  a.ok(ana.findings.some(f=>f.id==='LIMIT_ADVERSE_SELECTION'),'市价与限价收益剪刀差 >=0.35R 须触发逆向选择告警');
+  const md=SelfReview.buildMarkdownReport(ana);
+  a.match(md,/执行「市价执行」：n=6/);
+  a.match(md,/执行「限价挂单」：n=8/);
+  a.match(md,/方向「做多 long」/);
+  a.match(md,/方向「做空 short」/);
+});
