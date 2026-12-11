@@ -372,12 +372,17 @@
     }
     const weakAssets=breakdowns.byAssetClass.filter(g=>g.n>=5&&g.meanNetR!=null&&g.meanNetR<=-0.15);
     for(const wa of weakAssets){
+      const assetAdvice=wa.key==='加密核心主流'
+        ?'主流币回撤偏大时，优先检查宏观 4H 趋势一致性、避免多币种同方向高相关堆仓（启用「同因子限1单」）及逆势接多。'
+        :(wa.key==='美股与大宗'
+          ?'美股/大宗标的波动结构与隔夜跳空机制异于加密永续，建议复核跳空与止损宽度或先切换「仅加密」独立验证。'
+          :'山寨/Meme 波动噪声偏大，建议限制逆势市价追单、严控同因子并发或降低杠杆上限。');
       findings.push({
         id:'WEAK_ASSET_'+wa.key,
         severity:'warn',
         title:`资产分层分化：「${wa.key}」均值 ${wa.meanNetR}R (n=${wa.n})`,
         evidence:`胜率 ${wa.wr}% · 美元累计 ${wa.totUsd>=0?'+$':'-$'}${Math.abs(Math.round(wa.totUsd))}`,
-        suggestion:`${guardPrefix}若「加密山寨/Meme」显著弱于「加密核心主流」，建议在下一版按资产波动层差异化限制市价追单或降低默认杠杆上限。`
+        suggestion:`${guardPrefix}${assetAdvice}`
       });
     }
     if(cfClosed.length>=5&&cfSummary.meanNetR!=null&&cfSummary.meanNetR>0.15){

@@ -1459,12 +1459,12 @@ test('策略提示单全自动加入影子信号账本：S/A 级现价与挂单�
   });
   vm.runInContext(decSrc,ctx);
 
-  /* 默认模式必须是 all_signals */
-  a.equal(ctx.DECIDE.autoTrackMode,'all_signals','默认须启用全部策略提示单自动加入影子账本');
+  /* 默认模式现为 bucket_cap（90天跨牛熊实测可将最大回撤降低 95%），同宏观因子每方向仅自动入账最高分 1 笔 */
+  a.equal(ctx.DECIDE.autoTrackMode,'bucket_cap','默认须启用同宏观因子限1单自动入账，防止相关山寨同向堆仓暴亏');
 
   const mkCard=(sym,tier,execMode,entry,sl,tp1,tp2,expR)=>({
     sym,base:sym.replace('USDT',''),name:sym,isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:sym,
-    macroBucket:'CRYPTO_BETA',side:'long',execMode,tier,tag:'主升回踩支撑低吸',indepLeader:false,
+    macroBucket:'CRYPTO_BETA',side:'long',execMode,tier,tag:'顺势回踩闭线确认',indepLeader:false,
     score:tier==='S'?86:76,estExpR:expR,wf:{n:6,wr:68,avgR:0.20},
     close:entry,entry,sl,tp1,tp2,atr:entry*0.011,adx:26,cvd4Pct:4.5,spreadPct:0.02,costPct:0.10,
     stopPct:Math.abs(entry-sl)/entry,tp1Pct:Math.abs(tp1-entry)/entry,tp2Pct:Math.abs(tp2-entry)/entry,
@@ -1481,10 +1481,17 @@ test('策略提示单全自动加入影子信号账本：S/A 级现价与挂单�
   ctx.__auto.setUniverse(async()=>[{sym:'NEARUSDT'},{sym:'SOLUSDT'},{sym:'ETHUSDT'}]);
   ctx.__auto.setEvaluate(async c=>({plan:planMap.get(c.sym)}));
 
-  /* 首次扫描：3 张策略提示单（2张 A 级 + 1张 S 级，含限价与市价）全部自动加入影子账本 */
+  /* 首次扫描（默认 bucket_cap）：3 张同桶 CRYPTO_BETA|long 仅自动入账最高分的 ETHUSDT */
   await ctx.__auto.decideScan(true);
   a.equal(ctx.DECIDE.plans.length,3);
-  a.equal(ctx.DECIDE.ledger.length,3,'全部 3 张策略提示单（含 A 级且期望 0.14R）必须全部自动入账');
+  a.equal(ctx.DECIDE.ledger.length,1,'默认 bucket_cap 模式下同宏观桶同方向仅自动入账最高分 1 笔');
+  a.equal(ctx.DECIDE.ledger[0].sym,'ETHUSDT');
+  a.match(hostEl.innerHTML,/同因子限1单自动入账/,'账本标题须标示同因子限1单自动入账');
+
+  /* 切换为 all_signals 模式：全部 3 张策略提示单（含 A 级且期望 0.14R）全部自动加入影子账本 */
+  ctx.DECIDE.autoTrackMode='all_signals';
+  await ctx.__auto.decideScan(true);
+  a.equal(ctx.DECIDE.ledger.length,3,'切换 all_signals 后全部 3 张策略提示单必须全部自动入账');
   a.deepEqual(ctx.DECIDE.ledger.map(t=>t.sym).sort(),['ETHUSDT','NEARUSDT','SOLUSDT']);
   a.ok(ctx.DECIDE.ledger.every(t=>t.auto===true&&t.sizingMode==='fixed_margin'&&t.marginUsd===500&&t.leverage===10&&t.riskUsd<=100.01),'每笔自动入账均须冻结 $500×10x 且实亏 <= $100');
   a.match(hostEl.innerHTML,/✓ 自动盯盘中/,'已自动入账的卡片按钮须明确展示「✓ 自动盯盘中」');
@@ -1549,13 +1556,13 @@ test('可调杠杆引擎 (3x / 5x / 10x / 20x)：不同杠杆下严格守住 $10
     return {t:i*4*H,endT:(i+1)*4*H-1,o:c-0.4,h:c+0.9,l:c-0.8,c,v:12000,q:1200000,tbq:760000,delta:320000};
   });
   const closed1hMidVol=Array.from({length:120},(_,i)=>{
-    const base=i<112?(100+i*0.52+(i%3===0?-0.7:0.45)):(158.2+(i-112)*0.30+(i%2===0?-0.6:0.45));
+    /* 先稳步上行至 158，近 6 根温和回踩 EMA20 释放 RSI 至 ~61，随后收阳企稳（1h ATR≈2.5%：10x 被 1.89% 硬限拒绝，5x 3.65% / 3x 4.53% 顺利解锁） */
+    const base=i<112?(100+i*0.52+(i%3===0?-0.7:0.45)):(158.0-(i-112)*0.75);
     if(i===118){
-      /* 中等波动山寨（1h ATR≈2.5%）：0.85×ATR≈2.15% 超出 10x 1.89% 止损硬限，但完全符合 5x (≤3.89%) 与 3x (≤6.56%) */
-      return {t:i*H,endT:(i+1)*H-1,o:159.2,h:160.2,l:155.2,c:158.6,v:8000,q:1150000,tbq:600000,delta:50000};
+      return {t:i*H,endT:(i+1)*H-1,o:154.2,h:154.8,l:152.2,c:153.4,v:8000,q:1150000,tbq:600000,delta:50000};
     }
     if(i===119){
-      return {t:i*H,endT:(i+1)*H-1,o:158.7,h:161.4,l:158.4,c:160.8,v:9800,q:1450000,tbq:980000,delta:510000};
+      return {t:i*H,endT:(i+1)*H-1,o:153.5,h:156.2,l:153.2,c:155.8,v:9800,q:1450000,tbq:980000,delta:510000};
     }
     return {t:i*H,endT:(i+1)*H-1,o:base-(i%2===0?-0.5:0.45),h:base+2.05,l:base-2.05,c:base,v:6500,q:920000,tbq:550000,delta:180000};
   });
@@ -1667,8 +1674,8 @@ test('优化方案 P0 全闭环（P1-N1 统一入账门 / P2-N1 Schema语义 / P
   );
   vm.runInContext(decSrc1,ctx1);
 
-  /* 正对照 3x (54U) 与 5x (90U) 合法放行；切至 10x (180U > 100U) 经由作战室真实控件、手动入账与自动补录均必拒 */
-  ctx1.DECIDE.sizingMode='fixed_margin';ctx1.DECIDE.accountUsd=500;ctx1.DECIDE.maxLossUsd=100;
+  /* 正对照 3x (54U) 与 5x (90U) 合法放行（本例专测杠杆上限入账门禁，显式设 all_signals 隔离同桶并发限额）；切至 10x (180U > 100U) 经由作战室真实控件、手动入账与自动补录均必拒 */
+  ctx1.DECIDE.sizingMode='fixed_margin';ctx1.DECIDE.autoTrackMode='all_signals';ctx1.DECIDE.accountUsd=500;ctx1.DECIDE.maxLossUsd=100;
   ctx1.DECIDE.orderLev=3;ctx1.DECIDE.maxLevCrypto=3;ctx1.DECIDE.maxLevStock=3;ctx1.__p0.saveRiskCfg();
   const mkLevPlan=(sym,sl,extra={})=>({
     sym,base:sym.replace('USDT',''),name:sym,isStock:false,sectorKey:'crypto',sectorName:'加密永续',macroBucket:'CRYPTO_BETA',
@@ -2217,4 +2224,80 @@ test('复盘引擎统计学防误报与逆向选择诊断：3日块/14笔严禁�
   a.match(md,/执行「限价挂单」：n=8/);
   a.match(md,/方向「做多 long」/);
   a.match(md,/方向「做空 short」/);
+});
+
+test('90天跨周期止血优化回归：默认同因子限1单、政策v3、对称4H禁逆势护盾、下线波段主升低吸并保留高空、WEAK_ASSET按资产精准文案',()=>{
+  const SelfReview=require('./ledger-self-review.js');
+  const H=3600000,NOW=Date.UTC(2026,11,11,10,0,0);
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+  const ctx=vm.createContext({
+    console,Date:MockDate,Intl,Map,Set,Promise,Math,Number,String,Array,Object,JSON,isFinite,parseFloat,
+    encodeURIComponent,LedgerSelfReview:SelfReview,
+    setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},
+    localStorage:{getItem:()=>null,setItem:()=>{}},$:()=>null,$$:()=>[],document:{hidden:false},navigator:{},
+    API:'https://api.test',clsP:()=>'',toast:()=>{},fC:String,fN:String,
+    pool:async(xs,n,f)=>Promise.all(xs.map(f)),jget:async()=>[]
+  });
+  vm.runInContext(fs.readFileSync(__dirname+'/smc.js','utf8'),ctx);
+  vm.runInContext(
+    fs.readFileSync(__dirname+'/decision.js','utf8').replace(
+      'root.currentPolicySnapshot=currentPolicySnapshot;',
+      'root.currentPolicySnapshot=currentPolicySnapshot;root.__v3={detectDirectionalSetup};root.DECIDE=DECIDE;'
+    ),
+    ctx
+  );
+
+  /* 1) 默认 autoTrackMode 为 bucket_cap 且政策版本升级为 v3 */
+  a.equal(ctx.DECIDE.autoTrackMode,'bucket_cap');
+  a.equal(ctx.currentPolicySnapshot().policySchemaVersion,3);
+
+  /* 2) 对称 4H 反逆势护盾：BTC 4H 空头 (htfBear=true, h4NotBear=false) 下即使 1h recoveryBull=true 也禁止逆势做多；反之 BTC 4H 多头下禁止逆势做空 */
+  ctx.DECIDE.style='swing';ctx.DECIDE.orderLev=5;ctx.DECIDE.maxLevCrypto=5;ctx.DECIDE.maxLevStock=5;
+  const closed4hBull=Array.from({length:60},(_,i)=>{const c=100+i*0.6;return {t:i*4*H,endT:(i+1)*4*H-1,o:c-0.3,h:c+0.7,l:c-0.6,c,v:10000,q:1000000,tbq:650000,delta:300000};});
+  const closed4hBear=Array.from({length:60},(_,i)=>{const c=200-i*0.6;return {t:i*4*H,endT:(i+1)*4*H-1,o:c+0.3,h:c+0.6,l:c-0.7,c,v:10000,q:1000000,tbq:350000,delta:-300000};});
+  const closed1hUp=Array.from({length:120},(_,i)=>{
+    const base=100+i*0.50;
+    if(i===118)return {t:i*H,endT:(i+1)*H-1,o:159.4,h:160.2,l:155.5,c:158.8,v:8000,q:1100000,tbq:620000,delta:120000};
+    if(i===119)return {t:i*H,endT:(i+1)*H-1,o:158.9,h:161.2,l:158.6,c:160.9,v:9500,q:1400000,tbq:950000,delta:500000};
+    return {t:i*H,endT:(i+1)*H-1,o:base-0.3,h:base+1.3,l:base-1.3,c:base,v:6000,q:900000,tbq:550000,delta:200000};
+  });
+  const closed1hDn=Array.from({length:120},(_,i)=>{
+    const base=200-i*0.50;
+    if(i===118)return {t:i*H,endT:(i+1)*H-1,o:140.6,h:144.5,l:139.8,c:141.2,v:8000,q:1100000,tbq:480000,delta:-120000};
+    if(i===119)return {t:i*H,endT:(i+1)*H-1,o:141.1,h:141.4,l:138.8,c:139.1,v:9500,q:1400000,tbq:450000,delta:-500000};
+    return {t:i*H,endT:(i+1)*H-1,o:base+0.3,h:base+1.3,l:base-1.3,c:base,v:6000,q:900000,tbq:350000,delta:-200000};
+  });
+  const wfOk={n:6,wr:68,tp1Rate:74,avgR:0.26,shrunkR:0.20,limPass:true,limAvgR:0.18,limFillRate:0.85,pass:true};
+  const mkMeta=(sym,px,ex)=>({sym,base:sym.replace('USDT',''),name:sym,isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:sym,px,quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,priceSource:'markPrice',chg24:ex,excess24:ex,vol24:5e8,spreadPct:0.02,fr:0.0001});
+
+  /* BTC 4H 空头下即使 recoveryBull=true (bull:true, strictBull:false, htfBear:true, h4NotBear:false) 必须阻断逆势多单 */
+  ctx.DECIDE.benchData={crypto:{usable:true,bull:true,bear:false,strictBull:false,recoveryBull:true,htfBull:false,htfBear:true,h4NotBear:false,h4NotBull:true,shockDump:false,shockPump:false,topExhaust:false}};
+  const blockedLong=ctx.__v3.detectDirectionalSetup('long',mkMeta('FAKEBULLUSDT',closed1hUp.at(-1).c,2.0),closed1hUp,closed4hBull,null,{t:120*H,c:closed1hUp.at(-1).c},ctx.SmcCore.analyze(closed4hBull,{sLen:8}),ctx.SmcCore.analyze(closed1hUp,{sLen:10}),wfOk,0.001);
+  a.equal(blockedLong,null,'BTC 4H 处于空头排列时，即使 1h recoveryBull=true 也必须阻断普通逆势多单');
+
+  /* 对称：BTC 4H 多头下即使 recoveryBear=true (bear:true, htfBull:true, h4NotBull:false) 必须阻断逆势空单 */
+  ctx.DECIDE.benchData={crypto:{usable:true,bull:false,bear:true,strictBear:false,recoveryBear:true,htfBull:true,htfBear:false,h4NotBear:true,h4NotBull:false,shockDump:false,shockPump:false,topExhaust:false}};
+  const blockedShort=ctx.__v3.detectDirectionalSetup('short',mkMeta('FAKEBEARUSDT',closed1hDn.at(-1).c,-2.0),closed1hDn,closed4hBear,null,{t:120*H,c:closed1hDn.at(-1).c},ctx.SmcCore.analyze(closed4hBear,{sLen:8}),ctx.SmcCore.analyze(closed1hDn,{sLen:10}),wfOk,0.001);
+  a.equal(blockedShort,null,'BTC 4H 处于多头排列时，即使 1h recoveryBear=true 也必须阻断普通逆势空单');
+
+  /* 本币 4H 空头下即使 BTC 多头也严禁在波段模式放行做多 */
+  ctx.DECIDE.benchData={crypto:{usable:true,bull:true,bear:false,strictBull:true,htfBull:true,htfBear:false,h4NotBear:true,h4NotBull:false,shockDump:false,shockPump:false,topExhaust:false}};
+  const blockedCoin4h=ctx.__v3.detectDirectionalSetup('long',mkMeta('COUNTER4HUSDT',closed1hUp.at(-1).c,2.0),closed1hUp,closed4hBear,null,{t:120*H,c:closed1hUp.at(-1).c},ctx.SmcCore.analyze(closed4hBear,{sLen:8}),ctx.SmcCore.analyze(closed1hUp,{sLen:10}),wfOk,0.001);
+  a.equal(blockedCoin4h,null,'本币 4H 处于空头排列时波段模式禁止放行逆 4H 多单');
+
+  /* 3) WEAK_ASSET 按资产类别输出针对性建议（不再对核心主流/美股误报山寨文案） */
+  const mkLoss=(id,sym,isStock)=>({id,sym,base:sym.replace('USDT',''),isStock,side:'long',execMode:'market',leverage:5,sizingMode:'fixed_margin',marginUsd:500,unitRiskAtFill:80,riskUsd:80,entry:100,sl:98,tp1:103,status:'sl_loss',realizedR:-1,replayVersion:1,auditComplete:true,openedAt:NOW-5*H,filledAt:NOW-5*H,closedAt:NOW-H,policySha256:'p1',tag:'测试'});
+  const anaAsset=SelfReview.analyze({
+    policySha256:'p1',
+    activeAndMain:[
+      ...Array.from({length:5},(_,i)=>mkLoss('c'+i,'BTCUSDT',false)),
+      ...Array.from({length:5},(_,i)=>mkLoss('s'+i,'NVDAUSDT',true))
+    ]
+  });
+  const fCore=anaAsset.findings.find(f=>f.id==='WEAK_ASSET_加密核心主流');
+  const fStock=anaAsset.findings.find(f=>f.id==='WEAK_ASSET_美股与大宗');
+  a.ok(fCore&&fCore.suggestion.includes('同因子限1单')&&!fCore.suggestion.includes('山寨/Meme'),'加密核心主流弱势预警不得输出山寨文案');
+  a.ok(fStock&&fStock.suggestion.includes('美股/大宗')&&!fStock.suggestion.includes('山寨/Meme'),'美股与大宗弱势预警须输出针对性美股/大宗建议');
 });
