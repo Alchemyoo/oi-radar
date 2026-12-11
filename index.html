@@ -1952,7 +1952,7 @@ $('#idTbl').addEventListener('click',e=>{const a=e.target.closest('a[data-sym]')
 S.liveMeta=new Map();
 S.jumpCtx={list:[],label:'单币终端'};
 S.tac={sym:'',tf:'15m',bars:null,pocBars:null,rs:null,loading:false,err:'',layers:{gex:true,rs:true,smc:true,vwap:true,rk:true,liq:true}};
-S.res={preset:'squeeze',loading:false,rows:[],ready:false,ts:0};
+S.res={preset:'squeeze',loading:false,rows:[],ready:false,ts:0,cgFresh:false,cgSourceAt:null,capFresh:false,capSourceAt:null,premSourceAt:null};
 S.rtSound=store.get('oif_rtsound',false);
 
 function setJumpContext(list,label){
@@ -2473,40 +2473,89 @@ const RES_PRESETS={
   crowded:{title:'🩸 多头过热池',desc:'实时费率≥+0.025% · 基差>0 · 24h涨幅≥6%'}
 };
 
+const RES_CG_MAX_AGE_MS=7200000;
+function resFin(v){return typeof v==='number'&&Number.isFinite(v)}
+function resValidSourceTime(ts,maxAgeMs,nowMs){
+  const t=Number(ts);
+  const now=resFin(nowMs)?nowMs:Date.now();
+  return Number.isFinite(t)&&t>0&&t<=now+60000&&(now-t)<=maxAgeMs;
+}
+function resFmtSrcTime(ts){
+  const t=Number(ts);
+  if(!(Number.isFinite(t)&&t>0))return '源时间未知';
+  const d=new Date(t);
+  return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')} (${Math.max(0,Math.round((Date.now()-t)/60000))}m前)`;
+}
+
 async function resScreenerLoad(force=false){
   if(S.res.loading)return;
   if(S.res.ready&&!force&&Date.now()-S.res.ts<180000){resScreenerRender();return}
   S.res.loading=true;resScreenerRender();
   try{
+    const nowStart=Date.now();
+    /* 仅在非强制刷新且内存中 CG.snapT 经 2h 源时间门禁校验新鲜时才复用 CG.rows；绝不跳过源时间直接包装 */
+    const canReuseCg=!force&&typeof CG!=='undefined'&&Array.isArray(CG.rows)&&CG.rows.length>0&&resValidSourceTime(CG.snapT,RES_CG_MAX_AGE_MS,nowStart);
     const [capRows,cgRes,premList]=await Promise.all([
       typeof capEnsureQuiet==='function'?capEnsureQuiet():Promise.resolve(null),
-      (typeof CG!=='undefined'&&CG.rows)?Promise.resolve({coins:CG.rows}):jget('cg-snapshot.json',10000).catch(()=>null),
+      canReuseCg?Promise.resolve({coins:CG.rows,generatedAt:Number(CG.snapT)}):jget('cg-snapshot.json',10000).catch(()=>null),
       jget(API+'/fapi/v1/premiumIndex',20000).catch(()=>[])
     ]);
-    if(cgRes&&Array.isArray(cgRes.coins)&&typeof CG!=='undefined'&&!CG.rows){CG.rows=cgRes.coins;if(cgRes.generatedAt)CG.snapT=cgRes.generatedAt;if(cgRes.levels&&Object.keys(cgRes.levels).length)CG.levels=cgRes.levels}
+    const nowCheck=Date.now();
+    const cgRawSourceAt=Number(cgRes?.generatedAt??cgRes?.sourceAsOf??cgRes?.updatedAt)||0;
+    const cgFresh=!!(cgRes&&Array.isArray(cgRes.coins)&&resValidSourceTime(cgRawSourceAt,RES_CG_MAX_AGE_MS,nowCheck));
+    if(cgFresh&&typeof CG!=='undefined'){
+      if(!CG.rows||force||!(CG.snapT>=cgRawSourceAt)){
+        CG.rows=cgRes.coins;CG.snapT=cgRawSourceAt;
+        if(cgRes.levels&&Object.keys(cgRes.levels).length)CG.levels=cgRes.levels;
+      }
+    }
     const cgMap=new Map();
-    for(const c of (cgRes?.coins||[])){
-      const k=String(c.bs||c.s||'').toUpperCase();
-      if(k)cgMap.set(k,c);
+    if(cgFresh){
+      for(const c of cgRes.coins){
+        const k=String(c.bs||c.s||'').toUpperCase();
+        if(k)cgMap.set(k,c);
+      }
     }
     const prMap=new Map();
+    let premSourceAt=0;
     for(const p of (Array.isArray(premList)?premList:[])){
-      if(p.symbol)prMap.set(p.symbol,{fr:+p.lastFundingRate,mark:+p.markPrice,index:+p.indexPrice,basis:+p.indexPrice>0?(+p.markPrice/+p.indexPrice-1)*100:null});
+      if(p&&p.symbol){
+        const fr=+p.lastFundingRate,mk=+p.markPrice,ix=+p.indexPrice;
+        const basis=(Number.isFinite(mk)&&Number.isFinite(ix)&&ix>0)?(mk/ix-1)*100:null;
+        prMap.set(p.symbol,{fr:Number.isFinite(fr)?fr:null,mark:Number.isFinite(mk)&&mk>0?mk:null,index:Number.isFinite(ix)&&ix>0?ix:null,basis});
+        const pt=Number(p.time);
+        if(Number.isFinite(pt)&&pt>premSourceAt)premSourceAt=pt;
+      }
     }
-    const baseList=(capRows&&capRows.length)?capRows:(S.ov.list||[]).map(x=>({sym:x.sym,base:x.sym.slice(0,-4),px:x.px,chg:x.chg,vol:x.vol,oiv:null,mcap:null,ratio:null}));
-    const btcChg=S.tick.BTCUSDT?.chg ?? baseList.find(x=>x.sym==='BTCUSDT')?.chg ?? 0;
+    const capOk=typeof capFresh==='function'?capFresh():!!(capRows&&capRows.length);
+    const capSourceAt=(typeof CAP!=='undefined'&&Number(CAP.snapT)>0)?Number(CAP.snapT):null;
+    const baseList=(capOk&&capRows&&capRows.length)?capRows:(S.ov.list||[]).map(x=>({sym:x.sym,base:x.sym.slice(0,-4),px:x.px,chg:x.chg,vol:x.vol,oiv:null,mcap:null,ratio:null}));
+    const btcRaw=S.tick.BTCUSDT?.chg ?? baseList.find(x=>x.sym==='BTCUSDT')?.chg;
+    const btcChg=resFin(btcRaw)?btcRaw:null;
     S.res.btcChg=btcChg;
+    S.res.cgFresh=cgFresh;
+    S.res.cgSourceAt=cgRawSourceAt>0?cgRawSourceAt:null;
+    S.res.capFresh=capOk;
+    S.res.capSourceAt=capSourceAt;
+    S.res.premSourceAt=premSourceAt>0?premSourceAt:null;
     S.res.rows=baseList.filter(r=>r.sym&&r.sym.endsWith('USDT')&&!r.isStock&&!(typeof isTradFiSymbol==='function'&&isTradFiSymbol(r.sym))).map(r=>{
       const base=r.sym.slice(0,-4).replace(/^(1000000|10000|1000)/,'');
-      const cg=cgMap.get(base)||cgMap.get(r.sym.slice(0,-4))||null;
+      const cg=cgFresh?(cgMap.get(base)||cgMap.get(r.sym.slice(0,-4))||null):null;
       const pr=prMap.get(r.sym)||null;
-      const liqTot=cg?((cg.ll||0)+(cg.ls||0)):null;
-      const longLiqPct=liqTot&&liqTot>0?(cg.ll||0)/liqTot*100:null;
+      const ll=cg&&resFin(+cg.ll)?+cg.ll:null;
+      const ls=cg&&resFin(+cg.ls)?+cg.ls:null;
+      const liqTot=(ll!==null&&ls!==null)?(ll+ls):null;
+      const longLiqPct=(liqTot!==null&&liqTot>0)?(ll/liqTot*100):null;
+      const oiChg24=(cg&&cg.oc!==null&&cg.oc!==undefined&&cg.oc!==''&&resFin(+cg.oc))?+cg.oc:null;
+      const ratioPct=(r.ratio!=null&&resFin(+r.ratio))?(+r.ratio*100):((cg&&cg.omp!=null&&resFin(+cg.omp))?+cg.omp:null);
+      const chgRaw=S.tick[r.sym]?.chg??r.chg;
+      const volRaw=S.tick[r.sym]?.vol??r.vol;
       return {
-        sym:r.sym,base:r.sym.slice(0,-4),px:pr?.mark||r.px,chg:S.tick[r.sym]?.chg??r.chg,vol:S.tick[r.sym]?.vol??r.vol,
-        oiv:r.oiv,mcap:r.mcap,ratioPct:r.ratio!=null?r.ratio*100:(cg?.omp??null),
-        fr:pr&&isFinite(pr.fr)?pr.fr:null,basis:pr?.basis??null,
-        liqTot,longLiqPct,oiChg24:cg?.oc??null
+        sym:r.sym,base:r.sym.slice(0,-4),px:pr?.mark||r.px,
+        chg:resFin(chgRaw)?chgRaw:null,vol:resFin(volRaw)?volRaw:null,
+        oiv:r.oiv,mcap:r.mcap,ratioPct,
+        fr:pr&&resFin(pr.fr)?pr.fr:null,basis:pr&&resFin(pr.basis)?pr.basis:null,
+        liqTot,longLiqPct,oiChg24
       };
     });
     S.res.ready=true;S.res.ts=Date.now();
@@ -2514,21 +2563,39 @@ async function resScreenerLoad(force=false){
   S.res.loading=false;resScreenerRender();
 }
 
+/* 严格客观共振筛选：所有声明条件均要求有限数字且真实满足，缺值/NaN/Infinity 一律拒绝入池并归入「条件未核验」 */
 function resFilterBy(preset,rows,btcChg){
+  const list=Array.isArray(rows)?rows:[];
   if(preset==='squeeze'){
-    return rows.filter(r=>r.ratioPct!=null&&r.ratioPct>=12&&r.fr!=null&&r.fr<=-0.00005&&r.chg!=null&&r.chg>btcChg)
+    if(!resFin(btcChg))return [];
+    return list.filter(r=>r&&resFin(r.ratioPct)&&r.ratioPct>=12&&resFin(r.fr)&&r.fr<=-0.00005&&resFin(r.chg)&&r.chg>btcChg)
       .sort((a,b)=>(a.fr-b.fr)||((b.ratioPct||0)-(a.ratioPct||0)));
   }
   if(preset==='stealth'){
-    return rows.filter(r=>r.chg!=null&&Math.abs(r.chg)<=5&&r.ratioPct!=null&&r.ratioPct>=10&&(r.vol||0)>=1e7)
+    return list.filter(r=>r&&resFin(r.chg)&&Math.abs(r.chg)<=5&&resFin(r.ratioPct)&&r.ratioPct>=10&&resFin(r.vol)&&r.vol>=1e7)
       .sort((a,b)=>(b.ratioPct||0)-(a.ratioPct||0));
   }
   if(preset==='flush'){
-    return rows.filter(r=>r.longLiqPct!=null&&r.longLiqPct>=70&&(r.liqTot||0)>=300000&&(r.oiChg24==null||r.oiChg24<0))
+    return list.filter(r=>r&&resFin(r.longLiqPct)&&r.longLiqPct>=70&&resFin(r.liqTot)&&r.liqTot>=300000&&resFin(r.oiChg24)&&r.oiChg24<0)
       .sort((a,b)=>(b.liqTot||0)-(a.liqTot||0));
   }
-  return rows.filter(r=>r.fr!=null&&r.fr>=0.00025&&(r.basis==null||r.basis>0)&&r.chg!=null&&r.chg>=6)
+  return list.filter(r=>r&&resFin(r.fr)&&r.fr>=0.00025&&resFin(r.basis)&&r.basis>0&&resFin(r.chg)&&r.chg>=6)
     .sort((a,b)=>(b.fr-a.fr)||((b.chg||0)-(a.chg||0)));
+}
+
+/* 统计因必备字段缺失而未通过核验的候选数量（不纳入声明全部条件满足的池） */
+function resUnverifiedBy(preset,rows,btcChg){
+  const list=Array.isArray(rows)?rows:[];
+  if(preset==='flush'){
+    return list.filter(r=>r&&resFin(r.longLiqPct)&&r.longLiqPct>=70&&resFin(r.liqTot)&&r.liqTot>=300000&&!resFin(r.oiChg24));
+  }
+  if(preset==='crowded'){
+    return list.filter(r=>r&&resFin(r.fr)&&r.fr>=0.00025&&resFin(r.chg)&&r.chg>=6&&!resFin(r.basis));
+  }
+  if(preset==='squeeze'){
+    return list.filter(r=>r&&((resFin(r.ratioPct)&&r.ratioPct>=12&&resFin(r.fr)&&r.fr<=-0.00005&&(!resFin(r.chg)||!resFin(btcChg)))||(resFin(r.fr)&&r.fr<=-0.00005&&resFin(r.chg)&&resFin(btcChg)&&r.chg>btcChg&&!resFin(r.ratioPct))));
+  }
+  return list.filter(r=>r&&resFin(r.chg)&&Math.abs(r.chg)<=5&&resFin(r.vol)&&r.vol>=1e7&&!resFin(r.ratioPct));
 }
 
 function resScreenerRender(){
@@ -2537,30 +2604,39 @@ function resScreenerRender(){
     host.innerHTML='<p class="mut" style="padding:8px 0"><span class="spin"></span> 正在联查 OI/市值快照、Coinglass 爆仓与 Binance 实时费率…</p>';
     return;
   }
-  const all=S.res.rows||[],btc=S.res.btcChg||0;
+  const all=S.res.rows||[],btc=S.res.btcChg;
   const counts={};
   for(const k of Object.keys(RES_PRESETS))counts[k]=resFilterBy(k,all,btc).length;
   const cur=S.res.preset||'squeeze';
   const list=resFilterBy(cur,all,btc).slice(0,20);
+  const unverifiedList=resUnverifiedBy(cur,all,btc);
   const cards=Object.entries(RES_PRESETS).map(([k,v])=>
     `<button type="button" class="res-card${cur===k?' on':''}" data-res-p="${k}"><b>${v.title}<em>${counts[k]}</em></b><span>${v.desc}</span></button>`
   ).join('');
+  const cgWarn=(S.res.ready&&!S.res.cgFresh)
+    ?`<div class="banner on warn" style="margin:0 0 6px;font-size:11.5px">⚠️ Coinglass 爆仓/OI 快照${S.res.cgSourceAt?'已过期（源时间 '+resFmtSrcTime(S.res.cgSourceAt)+'，超过 2h 门禁）':'不可用或缺少有效源时间'}：已停用陈旧 CG 字段，多头洗盘池暂停纳入。</div>`
+    :'';
+  const unvNote=unverifiedList.length
+    ?`<p class="mut" style="margin:0 0 6px;font-size:11.5px;color:var(--acc)">ℹ️ 条件未核验：另有 <b>${unverifiedList.length}</b> 个标的因缺少必备字段（${cur==='flush'?'24h OI变化':(cur==='crowded'?'标记基差':'OI/市值或基准涨跌')}），按严格门禁未纳入当前池。</p>`
+    :'';
   const rowsHtml=list.map((r,i)=>
     `<tr><td>${i+1}</td><td><a href="javascript:void(0)" data-res-sym="${r.sym}"><b>${r.base}</b></a></td>`+
     `<td>${fPrice(r.px)}</td>`+
-    `<td class="${clsP(r.chg)}">${r.chg!=null?(r.chg>=0?'+':'')+r.chg.toFixed(2)+'%':'—'}</td>`+
-    `<td class="${r.ratioPct>=15?'up':''}">${r.ratioPct!=null?r.ratioPct.toFixed(1)+'%':'—'}</td>`+
-    `<td class="${r.fr>0.00025?'up':(r.fr<-0.00005?'down':'')}">${r.fr!=null?(r.fr*100).toFixed(4)+'%':'—'}</td>`+
-    `<td class="${clsP(r.basis)}">${r.basis!=null?(r.basis>=0?'+':'')+r.basis.toFixed(3)+'%':'—'}</td>`+
-    `<td>${r.liqTot!=null&&r.liqTot>0?'$'+fC(r.liqTot)+' (多'+r.longLiqPct.toFixed(0)+'%)':'—'}</td>`+
-    `<td>${r.vol!=null?'$'+fC(r.vol):'—'}</td></tr>`
-  ).join('')||`<tr><td colspan="9" style="text-align:center;color:var(--dim);padding:14px">当前市场无同时满足「${RES_PRESETS[cur].title}」严格客观阈值的合约</td></tr>`;
+    `<td class="${clsP(r.chg)}">${resFin(r.chg)?(r.chg>=0?'+':'')+r.chg.toFixed(2)+'%':'—'}</td>`+
+    `<td class="${resFin(r.ratioPct)&&r.ratioPct>=15?'up':''}">${resFin(r.ratioPct)?r.ratioPct.toFixed(1)+'%':'—'}</td>`+
+    `<td class="${resFin(r.fr)&&r.fr>0.00025?'up':(resFin(r.fr)&&r.fr<-0.00005?'down':'')}">${resFin(r.fr)?(r.fr*100).toFixed(4)+'%':'—'}</td>`+
+    `<td class="${clsP(r.basis)}">${resFin(r.basis)?(r.basis>=0?'+':'')+r.basis.toFixed(3)+'%':'—'}</td>`+
+    `<td>${resFin(r.liqTot)&&r.liqTot>0&&resFin(r.longLiqPct)?'$'+fC(r.liqTot)+' (多'+r.longLiqPct.toFixed(0)+'%)':'—'}</td>`+
+    `<td>${resFin(r.vol)?'$'+fC(r.vol):'—'}</td></tr>`
+  ).join('')||`<tr><td colspan="9" style="text-align:center;color:var(--dim);padding:14px">当前市场无同时满足「${RES_PRESETS[cur].title}」严格客观阈值的合约${unverifiedList.length?`（另有 ${unverifiedList.length} 个条件未核验已排除）`:''}</td></tr>`;
 
+  const srcMeta=`实时费率/基差(Binance ${S.res.premSourceAt?resFmtSrcTime(S.res.premSourceAt):'源时间未知'}) · OI/市值(cap-snapshot ${S.res.capFresh&&S.res.capSourceAt?resFmtSrcTime(S.res.capSourceAt):'停用/未知'}) · 24h爆仓与OI(cg-snapshot ${S.res.cgFresh&&S.res.cgSourceAt?resFmtSrcTime(S.res.cgSourceAt):'停用/超2h'})`;
   host.innerHTML=
     `<div class="res-presets">${cards}</div>`+
-    `<div class="row" style="margin-bottom:6px;justify-content:space-between"><span class="mut">BTC 24h 基准 <b class="${clsP(btc)}">${(btc>=0?'+':'')+btc.toFixed(2)}%</b> · 点击任意币种直达作战室看 15m SMC 与算仓（↑/↓ 连续扫榜）</span><button type="button" class="btn mini" id="resRefreshBtn">↻ 刷新联查</button></div>`+
+    cgWarn+unvNote+
+    `<div class="row" style="margin-bottom:6px;justify-content:space-between"><span class="mut">BTC 24h 基准 <b class="${clsP(btc)}">${resFin(btc)?(btc>=0?'+':'')+btc.toFixed(2)+'%':'—'}</b> · 点击任意币种直达作战室看 15m SMC 与算仓（↑/↓ 连续扫榜）</span><button type="button" class="btn mini" id="resRefreshBtn">↻ 刷新联查</button></div>`+
     `<div class="tblwrap"><table class="tbl"><thead><tr><th>#</th><th>币种</th><th>标记价</th><th>24h%</th><th>OI/市值(快照)</th><th>实时费率</th><th>标记基差</th><th>24h爆仓(CG)</th><th>24h成交</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`+
-    `<p class="mut" style="margin-top:6px">口径声明：各列保持原始独立窗口（实时费率/基差来自 Binance premiumIndex；OI/市值来自 cap-snapshot；24h 爆仓来自 cg-snapshot），仅做客观条件并列交集筛选，不合成主观总分。</p>`;
+    `<p class="mut" style="margin-top:6px">口径与源时间声明：${srcMeta}；缺失或超期字段一律标为「条件未核验」不入池，不以本地接收时间冒充源时间。</p>`;
 
   host.querySelectorAll('[data-res-p]').forEach(b=>b.onclick=()=>{S.res.preset=b.dataset.resP;resScreenerRender()});
   const rf=host.querySelector('#resRefreshBtn');if(rf)rf.onclick=()=>resScreenerLoad(true);

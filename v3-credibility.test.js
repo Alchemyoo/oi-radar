@@ -2301,3 +2301,73 @@ test('90天跨周期止血优化回归：默认同因子限1单、政策v3、对
   a.ok(fCore&&fCore.suggestion.includes('同因子限1单')&&!fCore.suggestion.includes('山寨/Meme'),'加密核心主流弱势预警不得输出山寨文案');
   a.ok(fStock&&fStock.suggestion.includes('美股/大宗')&&!fStock.suggestion.includes('山寨/Meme'),'美股与大宗弱势预警须输出针对性美股/大宗建议');
 });
+
+test('健康检查闭环回归：共振池严格拒收缺失/非有限字段并单列条件未核验、CG 复用与拉取强制执行 2h 源时间门禁且展示源时间',async()=>{
+  const html=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
+  const startIdx=html.indexOf('const RES_PRESETS={');
+  const endIdx=html.indexOf('/* ---------- 自选雷达声音与桌面通知 ---------- */');
+  a.ok(startIdx>0&&endIdx>startIdx,'须能从 index.html 提取共振池源码');
+  const resSrc=html.slice(startIdx,endIdx);
+
+  const H=3600000,NOW=Date.UTC(2026,11,11,12,0,0);
+  const RealDate=Date;
+  function MockDate(...args){return args.length?new RealDate(...args):new RealDate(NOW)}
+  MockDate.now=()=>NOW;MockDate.UTC=RealDate.UTC;MockDate.parse=RealDate.parse;
+
+  let cgFetchCnt=0;
+  let mockCgResp=null;
+  const hostEl={innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]};
+  const ctx=vm.createContext({
+    console,Date:MockDate,Map,Set,Array,Object,Number,Math,String,JSON,Promise,isFinite,parseFloat,
+    API:'https://api.test',
+    S:{tick:{BTCUSDT:{chg:1.0}},ov:{list:[]},res:{preset:'flush',loading:false,rows:[],ready:false,ts:0,cgFresh:false,cgSourceAt:null,capFresh:false,capSourceAt:null,premSourceAt:null}},
+    CG:{rows:[{s:'STALE',bs:'STALE',ll:900000,ls:100000,oc:-5.0,omp:20}],snapT:NOW-3*H},
+    CAP:{snapT:NOW-10*60000},
+    capFresh:()=>true,
+    capEnsureQuiet:async()=>[{sym:'TESTUSDT',base:'TEST',px:10,chg:8.0,vol:5e7,oiv:1e7,mcap:5e7,ratio:0.20}],
+    isTradFiSymbol:()=>false,
+    $:sel=>sel==='#opResHost'?hostEl:null,
+    fPrice:v=>String(v),fC:v=>String(Math.round(v)),clsP:()=>'',
+    setJumpContext:()=>{},jumpSym:()=>{},
+    jget:async(url)=>{
+      if(url==='cg-snapshot.json'){cgFetchCnt++;return mockCgResp;}
+      if(url.includes('/fapi/v1/premiumIndex')){
+        return [{symbol:'TESTUSDT',lastFundingRate:'0.0003',markPrice:'10.01',indexPrice:'10.00',time:NOW-5000}];
+      }
+      return [];
+    }
+  });
+  vm.runInContext(resSrc,ctx);
+
+  /* 1) 健康报告原样反例 + 非有限数反例：缺失 oiChg24 / basis / NaN / Infinity 严禁入池，须归入「条件未核验」 */
+  const flushMiss=[{sym:'TESTUSDT',base:'TEST',longLiqPct:80,liqTot:500000,oiChg24:null}];
+  a.equal(ctx.resFilterBy('flush',flushMiss,0).length,0,'多头洗盘池缺失 oiChg24 (null) 严禁入池');
+  a.equal(ctx.resUnverifiedBy('flush',flushMiss,0).length,1,'多头洗盘池缺失 oiChg24 须计入条件未核验');
+  a.equal(ctx.resFilterBy('flush',[{sym:'T2USDT',longLiqPct:80,liqTot:500000,oiChg24:NaN}],0).length,0,'NaN 严禁入池');
+  a.equal(ctx.resFilterBy('flush',[{sym:'T3USDT',longLiqPct:80,liqTot:500000,oiChg24:-Infinity}],0).length,0,'-Infinity 严禁入池');
+  a.equal(ctx.resFilterBy('flush',[{sym:'T4USDT',longLiqPct:80,liqTot:500000,oiChg24:-3.2}],0).length,1,'有效负 oiChg24 正常入池');
+
+  const crowdMiss=[{sym:'TESTUSDT',base:'TEST',fr:0.0003,basis:null,chg:7}];
+  a.equal(ctx.resFilterBy('crowded',crowdMiss,0).length,0,'多头过热池缺失 basis (null) 严禁入池');
+  a.equal(ctx.resUnverifiedBy('crowded',crowdMiss,0).length,1,'多头过热池缺失 basis 须计入条件未核验');
+  a.equal(ctx.resFilterBy('crowded',[{sym:'T2USDT',fr:0.0003,basis:NaN,chg:7}],0).length,0,'basis=NaN 严禁入池');
+  a.equal(ctx.resFilterBy('crowded',[{sym:'T3USDT',fr:0.0003,basis:Infinity,chg:7}],0).length,0,'basis=Infinity 严禁入池');
+  a.equal(ctx.resFilterBy('crowded',[{sym:'T4USDT',fr:0.0003,basis:0.08,chg:7}],0).length,1,'有效正基差正常入池');
+
+  /* 2) 动态陈旧 CG 源时间门禁：内存 CG.snapT 已超 2h 时禁止复用并触发重拉；若拉回快照同样超 2h，则停用 CG 字段并展示过期警告与源时间 */
+  mockCgResp={generatedAt:NOW-3*H,coins:[{s:'TEST',bs:'TEST',ll:900000,ls:100000,oc:-5.0,omp:25}]};
+  await ctx.resScreenerLoad(false);
+  a.equal(cgFetchCnt,1,'内存中超 2h 的旧 CG.rows 不得直接复用，必须重拉 cg-snapshot.json');
+  a.equal(ctx.S.res.cgFresh,false,'超 2h 的 cg-snapshot.json 必须判为过期');
+  a.equal(ctx.S.res.cgSourceAt,NOW-3*H,'必须单独记录 CG 源时间而非本地接收时间');
+  a.equal(ctx.resFilterBy('flush',ctx.S.res.rows,1.0).length,0,'CG 过期停用后严禁将旧 CG 爆仓/OI 数据纳入洗盘池');
+  a.match(hostEl.innerHTML,/Coinglass 爆仓\/OI 快照已过期.*超过 2h 门禁/,'渲染区必须显式提示 CG 快照过期停用');
+  a.match(hostEl.innerHTML,/源时间声明/,'渲染区须明确展示各数据源源时间');
+
+  /* 3) force=true 强制刷新拿到新鲜 CG (10 分钟前) 时，不复用旧缓存并正确放行合格洗盘标的 */
+  mockCgResp={generatedAt:NOW-10*60000,coins:[{s:'TEST',bs:'TEST',ll:900000,ls:100000,oc:-5.0,omp:25}]};
+  await ctx.resScreenerLoad(true);
+  a.equal(cgFetchCnt,2,'force=true 必须跳过内存缓存重新拉取 cg-snapshot.json');
+  a.equal(ctx.S.res.cgFresh,true,'10 分钟前的新鲜 CG 快照应通过 2h 源时间门禁');
+  a.equal(ctx.resFilterBy('flush',ctx.S.res.rows,1.0).length,1,'新鲜 CG 且字段齐全的洗盘标的应正常入池');
+});

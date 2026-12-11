@@ -1,5 +1,5 @@
 #!/bin/bash
-# tokyo-01 定时刷新多所 OI、离线统计验证与元标签模型 -> 原子推送至独立 data 分支
+# tokyo-01 每小时独立采集多所永续 OI 快照 -> 原子推送至独立 data 分支（与离线重训彻底解耦，绝不触碰生产模型）
 set -eu
 REPO=/opt/alpha-card/oi-radar
 export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/oiradar_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
@@ -10,7 +10,6 @@ if command -v flock >/dev/null 2>&1; then
 fi
 git pull --ff-only --quiet origin main
 python3 multi-oi-collector.py --use-ccxt --output multi-oi-snapshot.json
-python3 offline-validator.py --universe 30 --output validation.json --model-output meta-label-model.json
 DATA_GIT_NAME=alpha-collector DATA_GIT_EMAIL=alpha-collector@tokyo \
-  bash tools/push_data_branch.sh "chore(data): refresh multi-venue OI, validation and meta-label model" \
-    multi-oi-snapshot.json validation.json meta-label-model.json
+  bash tools/push_data_branch.sh "chore(data): refresh multi-venue OI snapshot" \
+    multi-oi-snapshot.json

@@ -1,8 +1,8 @@
 [Unit]
-Description=Multi-venue perp OI & offline validation snapshot (tokyo)
+Description=Multi-venue perp OI snapshot (tokyo, decoupled from offline training)
 
 [Service]
 Type=oneshot
 User=ubuntu
 ExecStart=/opt/alpha-card/oi-radar/tools/tokyo/multi-oi.sh
-TimeoutStartSec=900
+TimeoutStartSec=180

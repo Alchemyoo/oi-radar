@@ -1,8 +1,8 @@
 [Unit]
-Description=Hourly OI cache (on the 17th minute)
+Description=Binance OI cache every 10m (aligned to 15m TTL, +2m after 5m bar boundary)
 
 [Timer]
-OnCalendar=*-*-* *:17:00
+OnCalendar=*-*-* *:02,12,22,32,42,52:00
 Persistent=true
 
 [Install]

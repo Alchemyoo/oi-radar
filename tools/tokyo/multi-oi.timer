@@ -1,5 +1,5 @@
 [Unit]
-Description=Hourly multi-venue OI and offline validation (on the 38th minute)
+Description=Hourly multi-venue OI snapshot (on the 38th minute, within 2h TTL)
 
 [Timer]
 OnCalendar=*-*-* *:38:00

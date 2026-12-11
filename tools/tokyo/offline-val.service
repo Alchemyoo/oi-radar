@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily offline validation and candidate meta-label model (tokyo)
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/opt/alpha-card/oi-radar/tools/tokyo/offline-val.sh
+TimeoutStartSec=900

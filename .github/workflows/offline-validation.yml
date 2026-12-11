@@ -7,18 +7,68 @@ on:
         description: 'Top liquid symbols for offline validation'
         required: false
         default: '30'
+      run_offline_validation:
+        description: 'Also run daily offline validation & candidate model generation'
+        required: false
+        default: 'true'
   schedule:
+    # 独立实时多所 OI：每小时 :38 采集发布（严格在前端 2h 有效期门禁内，不受离线训练阻塞）
+    - cron: '38 * * * *'
+    # 独立离线统计验证与候选模型生成：每日 02:35 UTC 产出 candidate，评审后再晋升生产模型
     - cron: '35 2 * * *'
 
 permissions:
   contents: write
 
 concurrency:
-  group: oi-radar-offline-validation
+  group: oi-radar-data-pipelines-${{ github.event.schedule || github.event_name }}
   cancel-in-progress: true
 
 jobs:
-  validate:
+  collect-multi-oi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install lightweight multi-venue OI dependency
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "ccxt>=4.4.0"
+          python3 -m py_compile multi-oi-collector.py
+
+      - name: Collect multi-venue OI snapshot
+        run: |
+          python3 multi-oi-collector.py --use-ccxt --output multi-oi-snapshot.json
+
+      - name: Validate refreshed multi-venue OI schema independently
+        run: |
+          node --test --test-name-pattern="multi-oi-snapshot" v4-offline.test.js
+
+      - name: Push multi-venue OI snapshot to isolated data branch
+        run: |
+          DATA_GIT_NAME='oi-radar-validator[bot]' \
+          DATA_GIT_EMAIL='oi-radar-validator[bot]@users.noreply.github.com' \
+          bash tools/push_data_branch.sh "chore(data): refresh multi-venue OI snapshot" \
+            multi-oi-snapshot.json
+
+  offline-validation:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '35 2 * * *') ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_offline_validation != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -39,31 +89,28 @@ jobs:
           cache: 'pip'
           cache-dependency-path: requirements.txt
 
-      - name: Install scientific and exchange packages
+      - name: Install scientific packages
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -r requirements.txt
-          python3 -m py_compile multi-oi-collector.py offline-validator.py tools/gen_smc_golden.py tools/build_deploy_zip.py
+          python3 -m py_compile offline-validator.py tools/gen_smc_golden.py tools/build_deploy_zip.py
 
-      - name: Collect multi-venue OI snapshot
-        run: |
-          python3 multi-oi-collector.py --use-ccxt --output multi-oi-snapshot.json
-
-      - name: Run vectorized offline validation
+      - name: Run vectorized offline validation (candidate model only, never overwrites prod meta-label-model.json)
         env:
           UNIVERSE: ${{ inputs.universe || '30' }}
         run: |
-          python3 offline-validator.py --universe "$UNIVERSE" --output validation.json --model-output meta-label-model.json
+          python3 offline-validator.py --universe "$UNIVERSE" --output validation.json --model-output meta-label-model.candidate.json
 
-      - name: Run schema and parity checks for refreshed snapshots
+      - name: Run schema and parity checks for refreshed offline validation
         env:
           ALLOW_MODEL_DRIFT: '1'
+          OFFLINE_MODEL_FILE: 'meta-label-model.candidate.json'
         run: |
           node --test v2-realtime.test.js v3-credibility.test.js v4-offline.test.js
 
-      - name: Push updated snapshots to isolated data branch
+      - name: Push validation report and candidate model to isolated data branch
         run: |
           DATA_GIT_NAME='oi-radar-validator[bot]' \
           DATA_GIT_EMAIL='oi-radar-validator[bot]@users.noreply.github.com' \
-          bash tools/push_data_branch.sh "chore(data): refresh offline validation and multi-venue OI" \
-            multi-oi-snapshot.json validation.json meta-label-model.json
+          bash tools/push_data_branch.sh "chore(data): refresh offline validation and candidate model" \
+            validation.json meta-label-model.candidate.json
