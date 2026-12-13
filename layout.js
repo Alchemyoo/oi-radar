@@ -22,7 +22,7 @@ function layoutSyncWatchBtn(){
   const live=!!(S.rt&&S.rt.on);
   btn.classList.toggle('on',Layout.current==='market');
   btn.classList.toggle('live',live);
-  btn.innerHTML=(live?'📡 ':'⭐ ')+'自选'+(n?`(${n})`:'')+'/费率';
+  btn.innerHTML=(live?'📡 ':'⭐ ')+'自选'+(n?`(${n})`:'');
 }
 function layoutOp(k){
   if(!['strong','scan'].includes(k))k='strong';
@@ -31,6 +31,23 @@ function layoutOp(k){
   $$('#opTabs button').forEach(b=>{const on=b.dataset.op===k;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on))});
   $('#opHelp').textContent={strong:'先找跑赢 BTC 的币（支持 ⚡极速扫主流），再点币种进入单币作战室。',scan:'寻找持仓变化异常、价格尚未明显跟随的币（支持 ⚡直连扫描兜底）。',signal:'结合价格与持仓验证方向；日内监测默认关闭。'}[k];
   if(k==='strong'&&typeof stRender==='function')stRender();
+}
+const workspaces={
+  market:{market:'行情与自选',opportunity:'强势与异动',signal:'OI 榜单',stock:'股票'},
+  cg:{cg:'清算与期权',whale:'巨鲸持仓',studies:'单币资金流'},
+  review:{review:'模拟账本',evidence:'历史象限',model:'模型对照'}
+};
+function workspaceFor(v){return Object.keys(workspaces).find(k=>Object.hasOwn(workspaces[k],v))||'decide'}
+function openStudies(){
+  const base=Layout.current==='cg'&&typeof CG!=='undefined'&&CG.sym;
+  jumpSym(base?base.replace(/USDT$/,'')+'USDT':S.dt.sym||'BTCUSDT');
+  const box=$('#mbStudies');box.open=true;
+  requestAnimationFrame(()=>box.scrollIntoView({block:'start'}));
+}
+function openResearch(){
+  jumpSym(S.dt.sym||'BTCUSDT');
+  const box=$('#metaLabelFold');if(!box)return;
+  box.open=true;requestAnimationFrame(()=>box.scrollIntoView({block:'start'}));
 }
 function layoutNavigate(v,restore=false){
   if(v==='overview')v='market';
@@ -41,15 +58,31 @@ function layoutNavigate(v,restore=false){
     $('#marketTools').open=true;
     const box=$(v==='fund'?'#toolFund':'#toolHeat');box.open=true;return;
   }
-  if(!['market','decide','opportunity','stock','signal','evidence','whale','cg','detail'].includes(v))return;
+  if(!['market','decide','opportunity','stock','signal','evidence','whale','cg','detail','review'].includes(v))return;
   layoutSaveList();Layout.scroll[Layout.current]=$('#main').scrollTop;
   if(['decide','opportunity','stock','cg','whale'].includes(v))Layout.lastPrimary=v;
   if(v==='detail'&&Layout.current!=='detail')Layout.returnTo={view:Layout.current,op:Layout.op,scroll:$('#main').scrollTop};
   Layout.current=v;
-  for(const id of ['market','decide','opportunity','stock','signal','evidence','whale','cg','detail'])$('#v-'+id).classList.toggle('on',id===v);
-  const active=v==='detail'?(Layout.returnTo?.view||'market'):(v==='market'?Layout.lastPrimary:v);
-  $$('#tabbar button').forEach(b=>{const on=b.dataset.v===active&&v!=='market';b.classList.toggle('on',on);b.setAttribute('aria-current',on?'page':'false')});
-  $('#hdr h1').textContent=v==='detail'?'单币作战室':(v==='decide'?'实战交易决策总台':(v==='market'?'自选雷达 · 资金费率':(v==='stock'?'币安股票合约':(v==='whale'?'巨鲸持仓':(v==='cg'?'清算与资金':'OI 雷达')))));
+  for(const id of ['market','decide','opportunity','stock','signal','evidence','whale','cg','detail','review'])$('#v-'+id).classList.toggle('on',id===v);
+  const parent=v==='detail'?(Layout.returnTo?.view||'market'):v;
+  const active=workspaceFor(parent);
+  $$('#tabbar button').forEach(b=>{const on=b.dataset.v===active;b.classList.toggle('on',on);b.setAttribute('aria-current',on?'page':'false')});
+  $('#hdr h1').textContent={detail:'单币作战室',decide:'OI Radar 2.0',market:'市场',cg:'资金',review:'复盘'}[v]||{market:'市场',cg:'资金',review:'复盘'}[active];
+  const strip=$('#workspaceSwitch');
+  strip.hidden=v==='detail'||!workspaces[active];
+  strip.replaceChildren();
+  if(!strip.hidden){
+    for(const [key,label] of Object.entries(workspaces[active])){
+      const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.route=key;
+      b.setAttribute('aria-pressed',String(key===v));
+      b.onclick=()=>{
+        if(key==='studies')return openStudies();
+        if(key==='model')return openResearch();
+        layoutNavigate(key);
+      };
+      strip.append(b);
+    }
+  }
   $('#detailBack').hidden=v!=='detail';
   layoutSyncWatchBtn();
   $('#main').scrollTop=restore?(Layout.scroll[v]||0):0;
@@ -59,7 +92,7 @@ function layoutNavigate(v,restore=false){
   if(v==='stock'&&typeof stockInit==='function')stockInit();
   if(v==='whale'&&typeof whaleInit==='function')whaleInit();
   if(v==='cg'&&typeof cgInit==='function')cgInit();
-  if(v==='detail'){setTimeout(dtChartRender,60);if(typeof dtTacticalDraw==='function')setTimeout(dtTacticalDraw,60)}
+  if(v==='detail'){if($('#lsFold').open&&typeof lsRender==='function')lsRender();setTimeout(dtChartRender,60);if(typeof dtTacticalDraw==='function')setTimeout(dtTacticalDraw,60)}
   if(typeof ValidationView!=='undefined')ValidationView.onNavigate(v);
 }
 function layoutBack(){
@@ -78,9 +111,12 @@ function layoutFavoritesChanged(render=true){
 }
 function layoutInit(){
   const main=$('#main');
-  const market=layoutNode('section','v-market','<div class="workspace-heading"><h2>自选雷达与全市场费率</h2><p>60秒高频自选OI盯盘 · 全市场资金费率与基差极值</p></div><div class="row" style="margin-bottom:10px;gap:6px"><button type="button" class="btn mini pri" id="mkQuickWatch">📡 展开60s自选雷达</button><button type="button" class="btn mini" id="mkQuickFund">💰 展开全市场资金费率榜</button><button type="button" class="btn mini" id="mkBackPrimary" style="margin-left:auto">‹ 返回主视图</button></div><div id="marketListHost"></div><details id="marketTools" class="fold" open><summary>辅助数据 <span>自选雷达 · 资金费率 · 热度</span></summary><div class="fold-body"><details id="toolFund" class="fold"><summary>资金费率 <span>看多空持仓成本与结算倒计时</span></summary></details><details id="toolHeat" class="fold"><summary>热度 / 清算 <span>MegaGlass · 外部数据</span></summary></details></div></details>');
+  const strip=layoutNode('div','workspaceSwitch');main.before(strip);
+  const review=layoutNode('section','v-review','<div id="reviewBook"></div><div id="reviewStudy"></div>');
+  review.className='view';main.append(review);
+  const market=layoutNode('section','v-market','<div class="workspace-heading"><h2>自选雷达与全市场费率</h2><p>60秒高频自选OI盯盘 · 全市场资金费率与基差极值</p></div><div class="row" style="margin-bottom:10px;gap:6px"><button type="button" class="btn mini pri" id="mkQuickWatch">📡 展开60s自选雷达</button><button type="button" class="btn mini" id="mkQuickFund">💰 展开全市场资金费率榜</button><button type="button" class="btn mini" id="mkBackPrimary" style="margin-left:auto">返回决策</button></div><div id="marketListHost"></div><details id="marketTools" class="fold" open><summary>辅助数据 <span>自选雷达 · 资金费率 · 热度</span></summary><div class="fold-body"><details id="toolFund" class="fold"><summary>资金费率 <span>看多空持仓成本与结算倒计时</span></summary></details><details id="toolHeat" class="fold"><summary>热度 / 清算 <span>MegaGlass · 外部数据</span></summary></details></div></details>');
   market.className='view';main.prepend(market);
-  const decide=layoutNode('section','v-decide','<div class="workspace-heading"><h2>交易结构与风险预算</h2><p>闭线结构筛选 · 参考入场/止损/目标 · 前向验证</p></div><div id="decideHost"></div>');
+  const decide=layoutNode('section','v-decide','<div class="workspace-heading"><h2>交易决策</h2><p>按闭线数据筛选 · 仅模拟跟踪</p></div><div id="decideHost"></div>');
   decide.className='view';main.append(decide);
   const op=layoutNode('section','v-opportunity','<div class="workspace-heading"><h2>机会</h2><p>跨源客观共振战法池 → 强势选币 → 滚动持仓异动</p></div><details id="opResFold" class="fold" open><summary>多维客观共振战法池 <span>秒级联查：OI/市值 × 实时费率 × 24h爆仓 × 强弱</span></summary><div id="opResHost" class="fold-body"></div></details><div class="workspace-tabs seg" id="opTabs" role="tablist" aria-label="机会分析方式"><button class="on" data-op="strong" role="tab">强势选币</button><button data-op="scan" role="tab">持仓异动</button></div><p class="workspace-help" id="opHelp"></p>');
   op.className='view';main.append(op);
@@ -119,12 +155,12 @@ function layoutInit(){
     $('#'+host).ontoggle=()=>{if($('#'+host).open)loader()};
   }
   $('#rtTbl').addEventListener('click',e=>{const a=e.target.closest('a[data-sym]');if(a)jumpSym(a.dataset.sym)});
-  const tb=$('#tabbar');if(tb)tb.onclick=e=>{const b=e.target.closest('button[data-v]');if(b)layoutNavigate(b.dataset.v)};
+
   $$('#opTabs button').forEach(b=>b.onclick=()=>{layoutOp(b.dataset.op);$('#main').scrollTop=0});
   const back=layoutNode('button','detailBack','‹ 返回');back.className='btn mini';back.hidden=true;back.onclick=layoutBack;$('#hdr').insertBefore(back,$('#hdr .logo'));
   const wbtn=layoutNode('button','hdrWatchBtn','⭐ 自选/费率');wbtn.className='hdr-watch-btn';
   wbtn.onclick=()=>{
-    if(Layout.current==='market')layoutNavigate(Layout.lastPrimary||'opportunity',true);
+    if(Layout.current==='market'){S.ov.favOnly=!S.ov.favOnly;S.ov.page=1;layoutFavoritesChanged();$('#main').scrollTop=0}
     else{
       S.ov.favOnly=S.fav.size>0;
       layoutNavigate('market');
@@ -134,8 +170,62 @@ function layoutInit(){
   $('#hdr').insertBefore(wbtn,$('#netDot'));
   $('#mkQuickWatch').onclick=()=>{$('#marketTools').open=true;$('#marketWatch').open=true;$('#marketWatch').scrollIntoView({behavior:'smooth'})};
   $('#mkQuickFund').onclick=()=>{$('#marketTools').open=true;$('#toolFund').open=true;fdLoad();$('#toolFund').scrollIntoView({behavior:'smooth'})};
-  $('#mkBackPrimary').onclick=()=>layoutNavigate(Layout.lastPrimary||'opportunity',true);
+  $('#mkBackPrimary').onclick=()=>layoutNavigate('decide',true);
   $('#fdStat').insertAdjacentHTML('afterend','<div class="banner" id="fdBan"></div>');
   if(typeof smcMount==='function')smcMount();
+  $('#dtTacBox').after($('#riskFold'),$('#smcFold'));
+  $('#dtHistory').ontoggle=()=>{
+    if(!$('#dtHistory').open)return;
+    if(S.dt.dataSym!==S.dt.sym&&!S.dt.loading)dtLoad();
+    else dtChartRender();
+  };
+  $('#lsFold').ontoggle=()=>lsRender();
+  $('#dtPreset').onchange=applyChartPreset;
   layoutOp('strong');layoutFavoritesChanged(false);layoutList('market');layoutNavigate('decide');
+  if(['#review','#market','#cg'].includes(location.hash))layoutNavigate(location.hash.slice(1));
+}
+
+function applyChartPreset(){
+  const presets={structure:['smc','vwap','rk'],flow:['pressure','oflow','liq','rk'],trend:['rs','vwap','rk'],options:['gex','vwap','rk']};
+  const active=presets[$('#dtPreset').value];if(!active)return;
+  for(const b of $$('#dtTacLayers button')){
+    const k=b.dataset.ly;S.tac.layers[k]=active.includes(k);b.classList.toggle('on',S.tac.layers[k]);
+  }
+  if(S.tac.layers.oflow&&$('#orderflowFold'))$('#orderflowFold').open=true;
+  if(S.tac.layers.gex)$('#dtOptions').open=true;
+  dtTacticalDraw();
+}
+
+// Display-only. Indicators share the same symbol and selected timeframe.
+function focusMetrics(bars,tf,now){
+  const step=({'15m':900000,'1h':3600000,'4h':14400000})[tf];
+  const closed=(bars||[]).filter(x=>x.endT<now),last=closed.at(-1);
+  if(!step||!last||now-last.endT>step+60000)return null;
+  const span=closed.slice(-12);
+  const valid=xs=>xs.every((x,i)=>!i||x.endT-xs[i-1].endT===step);
+  const validFlow=x=>Number.isFinite(x.tbq)&&x.q>0&&x.tbq>=0&&x.tbq<=x.q;
+  const delta=x=>2*x.tbq-x.q;
+  const cvd=span.length===12&&valid(span)&&span.every(validFlow)?span.reduce((a,x)=>a+delta(x),0):null;
+  let ema=null;
+  if(closed.length>=200&&valid(closed)&&closed.every(x=>x.c>0)){
+    ema=closed.slice(0,200).reduce((a,x)=>a+x.c,0)/200;
+    for(const x of closed.slice(200))ema+=(x.c-ema)*2/201;
+  }
+  return {ema,cvd,delta:validFlow(last)?delta(last):null,last};
+}
+function drawOverview(t){
+  const host=$('#dtFocus');if(!host)return;
+  const data=focusMetrics(t.bars,t.tf,Date.now());
+  if(!data){host.textContent=t.loading?'读取闭线数据…':'暂无有效闭线数据';return}
+  const {ema,cvd,delta,last}=data;
+  const px=last.c,sm=typeof SmcState==='undefined'?null:SmcState.SMCUI.cache.get(t.sym+'|'+t.tf);
+  const rows=sm&&Date.now()-sm.t<180000?SmcState.smcBuildRows(sm.res):[];
+  const near=rows.filter(x=>Math.abs((x.top+x.bottom)/2-px)<=Math.max(sm.res.atr*4,px*.08));
+  const low=Math.max(...near.filter(x=>x.top<px&&x.dir!==-1).map(x=>x.top));
+  const high=Math.min(...near.filter(x=>x.bottom>px&&x.dir!==1).map(x=>x.bottom));
+  const price=x=>Number.isFinite(x)?fPrice(x):'—';
+  const money=x=>x==null?'—':(x<0?'−':x>0?'+':'')+'$'+fC(Math.abs(x));
+  const close=new Date(last.endT+1).toISOString().slice(11,16);
+  const html=[['趋势 · '+t.tf,ema==null?'—':px===ema?'贴近 EMA200':px>ema?'EMA200 上方':'EMA200 下方'],['下方 / 上方关键位',price(low)+' / '+price(high)],['合约 CVD · 12 根',money(cvd)],['上根 Delta · '+close+' UTC',money(delta)]].map(([k,v])=>`<div><small>${k}</small><b>${v}</b></div>`).join('');
+  if(host._last!==html||!host.firstElementChild){host.innerHTML=html;host._last=html}
 }

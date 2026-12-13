@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="oi-cap-radar.css?v=20261007-adv1">
 <link rel="apple-touch-icon" href="icon-180.png">
 <meta name="theme-color" content="#0a0d13">
-<title>OI 雷达 · Binance 持仓</title>
+<title>OI Radar 2.0 · 交易决策</title>
 <style>
 :root{
   --bg:#0a0d13; --card:#121722; --card2:#182031; --line:#232c3f;
@@ -139,7 +139,7 @@ input[type=number]{text-align:right}
 #stTime{overflow-wrap:anywhere;max-width:100%}
 #toast.on{opacity:1;transform:translateX(-50%)}
 </style>
-<link rel="stylesheet" href="layout.css?v=20261115-cg112">
+<link rel="stylesheet" href="layout.css?v=20261115-cg112-r203">
 <link rel="stylesheet" href="mb-studies.css?v=20261213-v11">
 </head>
 <body>
@@ -213,16 +213,23 @@ input[type=number]{text-align:right}
     <div class="dt-live-strip" id="dtLiveStrip"></div>
     <div class="dt-tac-card" id="dtTacBox">
       <div class="row" style="justify-content:space-between;gap:6px">
-        <b style="font-size:12px">实战合约 K 线 <span class="mut" id="dtTacNote">叠加 GEX墙/正负Γ · 盘口压力 · 吸收L()/大单 · AVWAP/筹码 · 吊灯云带 · SMC · 算仓</span></b>
+        <b style="font-size:12px">合约 K 线 <span class="mut" id="dtTacNote"></span></b>
         <div class="row" style="gap:5px;flex-wrap:wrap">
           <div class="seg" id="dtTacTf"><button type="button" data-tf="15m" class="on">15m</button><button type="button" data-tf="1h">1h</button><button type="button" data-tf="4h">4h</button></div>
-          <div class="seg" id="dtGexExp" title="Deribit 期权 GEX 到期口径切换"><button type="button" data-gexp="ALL" class="on">ALL</button><button type="button" data-gexp="0">0DTE</button><button type="button" data-gexp="1">次近</button><button type="button" data-gexp="w1">7D</button><button type="button" data-gexp="M1">30D</button></div>
-          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex" class="on">GEX墙</button><button type="button" data-ly="rs" class="on">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on" title="叠加滚动VWAP、零前视多空波段锚定AVWAP与72柱成交量分布POC/VAH/VAL">AVWAP/筹码</button><button type="button" data-ly="pressure" class="on" title="叠加 Megaboard 盘口/主动买卖压力带 (1%~2.5%)">压力带</button><button type="button" data-ly="oflow" class="on" title="叠加逐笔完全吸收 L() 带、大单扩展带与六周期关键位">吸收/大单</button><button type="button" data-ly="rk" class="on">算仓线</button><button type="button" data-ly="liq" class="on" title="叠加币安 !forceOrder@arr 实时强平气泡（单柱 ≥$10K，统计下限）">爆仓流</button></div>
+          <select id="dtPreset" aria-label="图层组合"><option value="structure">结构与风险</option><option value="flow">订单流确认</option><option value="trend">波动趋势</option><option value="options">期权墙</option><option value="custom" disabled>自定义</option></select>
+          <details id="dtOptions"><summary>自选图层</summary>
+          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex">GEX墙</button><button type="button" data-ly="rs">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on" title="叠加滚动VWAP、零前视多空波段锚定AVWAP与72柱成交量分布POC/VAH/VAL">AVWAP/筹码</button><button type="button" data-ly="pressure" title="叠加 Megaboard 盘口/主动买卖压力带 (1%~2.5%)">压力带</button><button type="button" data-ly="oflow" title="叠加逐笔完全吸收 L() 带、大单扩展带与六周期关键位">吸收/大单</button><button type="button" data-ly="rk" class="on">算仓线</button><button type="button" data-ly="liq" title="叠加币安 !forceOrder@arr 实时强平气泡（单柱 ≥$10K，统计下限）">爆仓流</button></div>
+          <div class="seg" id="dtGexExp" title="Deribit 期权 GEX 到期口径切换"><button type="button" data-gexp="ALL" class="on">ALL</button><button type="button" data-gexp="0">最近</button><button type="button" data-gexp="1">次近</button><button type="button" data-gexp="w1">≤7天</button><button type="button" data-gexp="M1">≤30天</button></div>
+          </details>
         </div>
       </div>
       <div class="dt-tac-wrap"><canvas id="dtTacCanvas"></canvas></div>
+      <div id="dtFocus" aria-live="polite"></div>
     </div>
     <details class="fold" id="mbStudies"><summary>MegaBoard · 资金与清算 <span>展开查看</span></summary><div class="fold-body"></div></details>
+    <details id="lsFold" class="fold"><summary>多空比与背离 <span id="lsStamp">近 72 小时 · 按需加载</span></summary><div id="lsBody" class="fold-body"></div></details>
+    <details id="dtEvidence" class="fold"><summary>单币证据摘要 <span>已有数据 · 不混合时间窗口</span></summary><div id="dtEvidenceBody" class="fold-body"></div></details>
+    <details class="fold" id="dtHistory"><summary>历史查询 <span>归档 OI · 多空比 · 资金费率 · CSV</span></summary><div class="fold-body">
     <div class="row" style="margin-bottom:8px">
       <input type="date" id="dtStart"><span class="mut">→</span><input type="date" id="dtEnd">
       <button class="btn mini pri" id="dtLoad">加载</button>
@@ -232,8 +239,6 @@ input[type=number]{text-align:right}
       <span class="mut" id="dtCap"></span>
     </div>
     <div class="chips" id="dtChips" style="display:none"></div>
-    <details id="lsFold" class="fold" open><summary>多空比 <span id="lsStamp">Binance 归档 · 待加载</span></summary><div id="lsBody" class="fold-body"></div></details>
-    <details id="dtEvidence" class="fold"><summary>单币证据摘要 <span>已有数据 · 不混合时间窗口</span></summary><div id="dtEvidenceBody" class="fold-body"></div></details>
     <div class="banner" id="dtBan"></div>
     <div class="pbar" id="dtBar"><i></i></div>
     <div class="seg" id="dtTab" style="margin:8px 0"><button data-t="day" class="on">日汇总</button><button data-t="min">5分钟明细</button><button data-t="fh">资金费</button></div>
@@ -262,6 +267,7 @@ input[type=number]{text-align:right}
         <thead><tr><th>时间UTC</th><th>费率/周期</th><th>标记价</th></tr></thead>
         <tbody></tbody></table></div>
     </div>
+    </div></details>
   </div>
 </section>
 
@@ -431,31 +437,30 @@ input[type=number]{text-align:right}
 </main>
 <nav id="tabbar" aria-label="主导航">
   <button data-v="decide" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>决策</button>
-  <button data-v="opportunity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m13 2-8 12h6l-1 8 9-13h-6z"/></svg>机会</button>
-  <button data-v="stock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19h16M6 15l4-5 4 3 5-7"/><circle cx="19" cy="6" r="2"/></svg>股票</button>
-  <button data-v="cg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m7 14 4-5 3 4 4-6"/></svg>清算</button>
-  <button data-v="whale"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17c3 0 4-2 5-4 1 2 2 3 4 3s3-1 4-3c1 2 2 4 5 4"/><circle cx="17" cy="6" r="2"/></svg>巨鲸</button>
+  <button data-v="market"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19h16M6 15l4-5 4 3 5-7"/><circle cx="19" cy="6" r="2"/></svg>市场</button>
+  <button data-v="cg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m7 14 4-5 3 4 4-6"/></svg>资金</button>
+  <button data-v="review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v16H4z M8 9h8 M8 14h5"/></svg>复盘</button>
 </nav>
 <div id="toast"></div>
 <script src="radar.js?v=20261004-3"></script>
 <script src="rolling-oi.js?v=20261007-rolling1"></script>
 <script src="rolling-scan.js?v=20261125-rs2"></script>
 <script src="whale.js?v=20261206-acc1"></script>
-<script src="stock.js?v=20261213-mb1"></script>
+<script src="stock.js?v=20261213-mb1-r203"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
 <script src="live-liq.js?v=20261213-mb1"></script>
-<script src="cg.js?v=20261115-cg34"></script>
-<script src="smc.js?v=20261209-rev3"></script>
+<script src="cg.js?v=20261115-cg34-r203"></script>
+<script src="smc.js?v=20261209-rev3-r203"></script>
 <script src="tac-chart.js?v=20261213-mb1"></script>
 <script src="market-state.js?v=20261206-state1"></script>
 <script src="market-state-ui.js?v=20261213-id1"></script>
 <script src="ledger-replay.js?v=20261206-v3cred"></script>
 <script src="ledger-audit.js?v=20261206-integrity1"></script>
 <script src="ledger-self-review.js?v=20261211-rev5"></script>
-<script src="orderflow.js?v=20261213-mb1"></script>
-<script src="meta-label.js?v=20261208-p0opt1"></script>
-<script src="decision.js?v=20261213-mb1"></script>
-<script src="validation-view.js?v=20261208-acc5"></script>
+<script src="orderflow.js?v=20261213-mb1-r203"></script>
+<script src="meta-label.js?v=20261208-p0opt1-r203"></script>
+<script src="decision.js?v=20261213-mb1-r203"></script>
+<script src="validation-view.js?v=20261208-acc5-r203"></script>
 <script>
 'use strict';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
@@ -1007,7 +1012,8 @@ function dtOpen(sym){
   if(typeof cgDetail==='function')cgDetail(S.dt.sym);
   if(typeof renderCoinEvidence==='function')renderCoinEvidence(S.dt.sym);
   if(!$('#dtStart').value||!$('#dtEnd').value)dtQuick(30);
-  dtLoad();
+  if($('#dtHistory').open)dtLoad();
+  if(typeof lsRender==='function')lsRender();
 }
 function dtStarToggle(){
   if(!S.dt.sym)return;
@@ -1147,6 +1153,7 @@ function bind(){
   const si=$('#dtSym');
   si.oninput=dtDropRender;
   si.onfocus=dtDropRender;
+  si.onkeydown=e=>{if(e.key==='Enter'&&si.value.trim()){e.preventDefault();$('#dtDrop').classList.remove('on');dtOpen(si.value)}};
   $('#dtDrop').onclick=e=>{
     const d=e.target.closest('div[data-s]');
     if(d){$('#dtDrop').classList.remove('on');dtOpen(d.dataset.s)}
@@ -1955,7 +1962,7 @@ $('#idTbl').addEventListener('click',e=>{const a=e.target.closest('a[data-sym]')
 /* ================= 交易向增强模块：直连5m扫描 / 单币作战室 / 实战K线 / 共振战法池 / 异动提示音 ================= */
 S.liveMeta=new Map();
 S.jumpCtx={list:[],label:'单币终端'};
-S.tac={sym:'',tf:'15m',bars:null,pocBars:null,rs:null,loading:false,err:'',gexExpiry:'ALL',layers:{gex:true,rs:true,smc:true,vwap:true,pressure:true,oflow:true,rk:true,liq:true}};
+S.tac={sym:'',tf:'15m',bars:null,pocBars:null,rs:null,loading:false,err:'',gexExpiry:'ALL',layers:{gex:false,rs:false,smc:true,vwap:true,pressure:false,oflow:false,rk:true,liq:false}};
 S.res={preset:'squeeze',loading:false,rows:[],ready:false,ts:0,cgFresh:false,cgSourceAt:null,capFresh:false,capSourceAt:null,premSourceAt:null};
 S.rtSound=store.get('oif_rtsound',false);
 
@@ -2111,8 +2118,9 @@ async function dtTacticalLoad(sym,tf){
 function dtTacticalState(){
   const T=S.tac;
   const smcHit=(typeof SmcState!=='undefined')?(SmcState.SMCUI.cache.get(T.sym+'|'+T.tf)||SmcState.SMCUI.cache.get(T.sym+'|15m')):null;
-  const gx=(typeof GexState!=='undefined'&&typeof GexState.freshOf==='function')?GexState.freshOf(T.sym):null;
-  const effGx=(gx&&T.gexExpiry&&T.gexExpiry!=='ALL'&&gx.byExpiry&&gx.byExpiry[T.gexExpiry])?{...gx,...gx.byExpiry[T.gexExpiry]}:gx;
+  const effGx=typeof GexState==='undefined'?null:GexState.sliceOf?GexState.sliceOf(T.sym,T.gexExpiry):(!T.gexExpiry||T.gexExpiry==='ALL')&&GexState.freshOf?GexState.freshOf(T.sym):null;
+  const note=$('#dtTacNote');
+  if(note)note.textContent=T.layers.gex?(effGx?'GEX · '+(effGx.expiryLabel||'全部到期'):'GEX · 所选期限暂无有效数据'):'';
   const gxReady=!!(typeof GexState!=='undefined'&&GexState.raw?.list?.length);
   const gexBtn=$('#dtTacLayers [data-ly="gex"]');
   if(gexBtn){
@@ -2132,6 +2140,7 @@ function dtTacticalState(){
 }
 
 function dtTacticalDraw(){
+  if(typeof drawOverview==='function')drawOverview(S.tac);
   /* V1：优先使用 TradingView Lightweight Charts（可缩放/拖动/十字光标）；库未就绪或加载失败时走下方 canvas 兼底 */
   if(typeof TacChart!=='undefined'&&TacChart.renderTactical(dtTacticalState(),dtTacticalDraw))return;
   const cv=$('#dtTacCanvas');if(!cv)return;
@@ -2157,7 +2166,7 @@ function dtTacticalDraw(){
   const smcHit=(typeof SmcState!=='undefined')?(SmcState.SMCUI.cache.get(T.sym+'|'+T.tf)||SmcState.SMCUI.cache.get(T.sym+'|15m')):null;
   const smcRes=smcHit?.res||null;
   const rs=T.rs;
-  const gx=(typeof GexState!=='undefined'&&typeof GexState.freshOf==='function')?GexState.freshOf(T.sym):null;
+  const gx=typeof GexState==='undefined'?null:GexState.sliceOf?GexState.sliceOf(T.sym,T.gexExpiry):(!T.gexExpiry||T.gexExpiry==='ALL')&&GexState.freshOf?GexState.freshOf(T.sym):null;
   const gxReady=!!(typeof GexState!=='undefined'&&GexState.raw?.list?.length);
   const gexBtn=$('#dtTacLayers [data-ly="gex"]');
   if(gexBtn){
@@ -2717,10 +2726,12 @@ try{
   });
   $$('#dtTacLayers button').forEach(b=>b.onclick=()=>{
     const k=b.dataset.ly;S.tac.layers[k]=!S.tac.layers[k];
+    $('#dtPreset').value='custom';if(S.tac.layers.oflow&&$('#orderflowFold'))$('#orderflowFold').open=true;
     b.classList.toggle('on',S.tac.layers[k]);dtTacticalDraw();
   });
   $$('#dtGexExp button').forEach(b=>b.onclick=()=>{
     S.tac.gexExpiry=b.dataset.gexp||'ALL';
+    S.tac.layers.gex=true;$('#dtTacLayers [data-ly="gex"]').classList.add('on');$('#dtPreset').value='custom';
     $$('#dtGexExp button').forEach(x=>x.classList.toggle('on',x===b));
     dtTacticalDraw();
   });
@@ -2735,10 +2746,10 @@ try{
 })();
 </script>
 <script src="strong.js?v=20261125-smc3"></script>
-<script src="layout.js?v=20261027-cap1-20261208"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
+<script src="layout.js?v=20261027-cap1-20261208-r203"></script><script src="oi-cap-radar.js?v=20261007-adv1"></script>
 <script src="coin-evidence.js?v=20261125-rolling2"></script>
-<script src="ls-ratio.js?v=20261207-acc4"></script>
+<script src="ls-ratio.js?v=20261207-acc4-r203"></script>
 <script>stBind(false);layoutInit();window.capRadar=OiCapRadar.init(document.querySelector('#oiMarketCapRadar'),{cacheURL:'oi-radar-live.json',fetchJSON:(u,sig)=>jget(u,18000,sig?{signal:sig}:undefined),onCollect:true,getUniverse:()=>S.ov.list,relaySymbols:()=>[...S.ov.list].sort((a,b)=>b.vol-a.vol).slice(0,50).map(x=>x.sym),onSymbol:jumpSym});</script>
-<script src="mb-studies.js?v=20261213-v112"></script>
+<script src="mb-studies.js?v=20261213-v112-r203"></script>
 </body>
 </html>

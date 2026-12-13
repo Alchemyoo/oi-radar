@@ -241,11 +241,14 @@
   function gexSliceOf(sym,expiry='ALL',maxAgeMs=6*3600000,now=Date.now()){
     const row=gexFreshOf(sym,maxAgeMs,now);
     if(!row)return null;
-    const key=GEX_EXPIRY_ENUM.includes(expiry)?expiry:'ALL';
-    if(row.byExpiry&&row.byExpiry[key]){
-      return {...row,...row.byExpiry[key],expiry:key};
+    if(!GEX_EXPIRY_ENUM.includes(expiry))return null;
+    const slice=row.byExpiry?.[expiry];
+    if(!slice)return expiry==='ALL'?{...row,expiry:'ALL'}:null;
+    if(expiry!=='ALL'){
+      const end=gexMainExpUtcMs({...row,mainExp:slice.expiryLabel||slice.mainExp});
+      if(end===null||end<=now)return null;
     }
-    return {...row,expiry:'ALL'};
+    return {...row,...slice,expiry};
   }
 
   /* 浏览器直连 Deribit CORS 实时刷新 BTC/ETH/SOL/XRP 期权 GEX（含 5 主位、多到期切片与次级梯队） */
@@ -261,24 +264,18 @@
   }
 
   function selectGexExpiryContracts(contracts,expiry='ALL',nowMs=Date.now()){
-    if(!Array.isArray(contracts)||!contracts.length)return {picked:[],expiryLabel:'ALL'};
-    const key=GEX_EXPIRY_ENUM.includes(expiry)?expiry:'ALL';
-    const exps=[...new Set(contracts.map(c=>c.exp))].sort();
-    if(key==='ALL'||!exps.length)return {picked:contracts,expiryLabel:'ALL'};
-    const todayStr=new Date(nowMs).toISOString().slice(0,10);
-    let target=exps[0];
-    if(key==='0')target=exps[0];
-    else if(key==='1')target=exps.length>1?exps[1]:exps[0];
-    else if(key==='w1'){
-      const wMax=new Date(nowMs+7*86400000).toISOString().slice(0,10);
-      const cand=exps.filter(e=>e>=todayStr&&e<=wMax);
-      target=cand[0]||exps[0];
-    }else if(key==='M1'){
-      const mMax=new Date(nowMs+30*86400000).toISOString().slice(0,10);
-      const cand=exps.filter(e=>e>=todayStr&&e<=mMax);
-      target=cand[0]||exps[exps.length-1];
+    const empty={picked:[],expiryLabel:null};
+    if(!Array.isArray(contracts)||!GEX_EXPIRY_ENUM.includes(expiry))return empty;
+    const valid=contracts.filter(c=>Date.parse(c.exp+'T08:00:00Z')>nowMs);
+    const exps=[...new Set(valid.map(c=>c.exp))].sort();
+    if(expiry==='ALL')return {picked:valid,expiryLabel:'ALL'};
+    let target=exps[expiry==='1'?1:0];
+    // 单一到期日：取窗口内最远的一档。稀疏链明确显示实际日期。
+    if(expiry==='w1'||expiry==='M1'){
+      const end=nowMs+(expiry==='w1'?7:30)*86400000;
+      target=exps.filter(e=>Date.parse(e+'T08:00:00Z')<=end).at(-1);
     }
-    return {picked:contracts.filter(c=>c.exp===target),expiryLabel:target};
+    return target?{picked:valid.filter(c=>c.exp===target),expiryLabel:target}:empty;
   }
 
   function aggregateGexSlice(contracts,spot,sym,expiryKey,expiryLabel,nowMs){

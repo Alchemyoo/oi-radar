@@ -140,6 +140,8 @@
     const {stale,ageText}=moiFreshness(ST.moi);
     const row=coinOfMultiOi(sym,ST.moi);
     if(!row){box.style.display='none';return}
+    const archive=document.querySelector('#dtHistory .fold-body');
+    if(stale&&archive)archive.prepend(box);else strip.insertAdjacentElement('afterend',box);
     box.style.display='';
     const vs=ST.moi.venueStats||{};
     const pills=VENUE_ORDER.map(k=>{
@@ -394,7 +396,7 @@
       card.id=cardId;
       card.className='card fold';
       if(defaultOpen)card.open=true;
-      card.innerHTML='<summary><b>📊 离线大样本向量化实证校准（validation.json）</b><span>AVWAP筹码 · 5m订单流 · LightGBM vs LR 元标签</span></summary><div class="fold-body v4-val-body"></div>';
+      card.innerHTML='<summary><b>样本外验证与消融分析</b><span>AVWAP筹码 · 5m订单流 · LightGBM vs LR 元标签</span></summary><div class="fold-body v4-val-body"></div>';
       parent.appendChild(card);
       card.ontoggle=()=>{if(card.open)paintValidationInto(card)};
     }
@@ -420,11 +422,11 @@
 
   function onNavigate(view){
     const curS=resolveStateS();
-    if(view==='opportunity'){renderOpMultiOi();mountValidationCard('v-opportunity','v4ValOpportunity',false)}
+    if(view==='opportunity'){renderOpMultiOi()}
     else if(view==='detail'&&curS?.dt?.sym)renderDetailMultiOi(curS.dt.sym);
-    else if(view==='evidence')mountValidationCard('v-evidence','v4ValEvidence',true);
-    else if(view==='signal')mountValidationCard('v-signal','v4ValSignal',false);
-    else if(view==='decide')mountValidationCard('decideHost','v4ValDecide',false);
+
+
+    else if(view==='review')mountValidationCard('reviewStudy','v4ValDecide',false);
   }
 
   return Object.freeze({

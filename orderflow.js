@@ -1273,12 +1273,15 @@
       fold=document.createElement('details');
       fold.id='orderflowFold';
       fold.className='fold';
-      fold.open=true;
-      fold.innerHTML='<summary>微观已成交订单流 · 吸收 · 足迹 · 关键位 <span id="ofStamp">5m + 1m 闭线 · 待加载</span></summary><div id="ofBody" class="fold-body"></div>';
+      fold.open=false;
+      fold.innerHTML='<summary>订单流 · 吸收与足迹 <span id="ofStamp">5m + 1m 闭线 · 待加载</span></summary><div id="ofBody" class="fold-body"></div>';
       anchor.parentNode.insertBefore(fold,anchor.nextSibling);
       fold.ontoggle=()=>{if(fold.open){const curS=resolveStateS();if(curS?.dt?.sym)renderDetailPanel(curS.dt.sym,false)}};
     }
-    if(!fold.open)return;
+    if(!fold.open){
+      const tag=fold.querySelector('summary span');if(tag)tag.textContent=sym+' · 展开加载';
+      return;
+    }
     const body=document.getElementById('ofBody');
     const stamp=document.getElementById('ofStamp');
     if(!body)return;

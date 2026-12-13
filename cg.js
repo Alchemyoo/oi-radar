@@ -646,10 +646,10 @@ function cgOptHeatHtml(r){
   const gx=(typeof GexState!=='undefined'&&typeof GexState.sliceOf==='function')
     ?GexState.sliceOf(sym+'USDT',exp,24*3600000)
     :((typeof GexState!=='undefined'&&typeof GexState.freshOf==='function')?GexState.freshOf(sym+'USDT',24*3600000):null);
-  const exps=['ALL','0','1','w1','M1'].map(k=>`<button type="button" data-cg-gexp="${k}"${exp===k?' class="on"':''}>${k==='0'?'0DTE':(k==='1'?'次近':(k==='w1'?'7D':(k==='M1'?'30D':'ALL')))}</button>`).join('');
+  const exps=['ALL','0','1','w1','M1'].map(k=>`<button type="button" data-cg-gexp="${k}"${exp===k?' class="on"':''}>${k==='0'?'最近':(k==='1'?'次近':(k==='w1'?'≤7天':(k==='M1'?'≤30天':'ALL')))}</button>`).join('');
   let gexBody='';
   if(gx){
-    gexBody=`<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:11px;margin-top:6px">`+
+    gexBody=`<p class="mut">${exp==='ALL'?'全到期合计':'到期日 '+cgEsc(gx.expiryLabel||gx.mainExp)} · 周/月窗口取范围内最远一期</p><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:11px;margin-top:6px">`+
       `<div><span class="mut" style="display:block;font-size:10px">Call Wall 压力</span><b class="down">${cgPx(gx.cw)}</b></div>`+
       `<div><span class="mut" style="display:block;font-size:10px">Put Wall 支撑</span><b class="up">${cgPx(gx.pw)}</b></div>`+
       `<div><span class="mut" style="display:block;font-size:10px">HVL 零Γ翻转</span><b style="color:#fbbf24">${gx.hvl?cgPx(gx.hvl):'—'}</b></div>`+
@@ -658,7 +658,7 @@ function cgOptHeatHtml(r){
       `<div><span class="mut" style="display:block;font-size:10px">净GEX / PCR</span><b>${gx.netGex!=null?(gx.netGex>=0?'+':'')+gx.netGex.toFixed(1)+'M':'—'} · ${gx.pcr!=null?gx.pcr:'—'}</b></div>`+
     `</div>`;
   }else{
-    gexBody=`<p class="mut hint" style="margin:6px 0 0">当前标的 (${cgEsc(sym)}) 暂无有效 Deribit/Yahoo 期权链或已过期；BTC / ETH / SOL / XRP 可点击右侧实时 BS 重算。</p>`;
+    gexBody=`<p class="mut hint" style="margin:6px 0 0">当前标的 (${cgEsc(sym)}) 所选期限缺少有效数据或已到期；BTC / ETH / SOL / XRP 可点击右侧实时 BS 重算。</p>`;
   }
 
   const heat=CG.heatCache?.[sym];
@@ -688,7 +688,7 @@ function cgOptHeatHtml(r){
 
   return `<section class="cg-bentos" style="grid-template-columns:repeat(auto-fit,minmax(290px,1fr));margin-bottom:9px">`+
     `<article class="cg-bento"><div class="row" style="justify-content:space-between;gap:6px;flex-wrap:wrap"><h4 style="margin:0">Deribit 期权 GEX 到期切面</h4><div class="row" style="gap:4px"><div class="seg">${exps}</div><button type="button" class="btn mini" data-cg-gex-live="1" style="padding:2px 6px;font-size:10.5px">↻ 实时BS</button></div></div>${gexBody}</article>`+
-    `<article class="cg-bento"><div class="row" style="justify-content:space-between;gap:6px"><h4 style="margin:0">清算热力图（OI×杠杆近似）</h4><button type="button" class="btn mini" data-cg-heat-go="${cgEsc(sym)}" style="padding:2px 7px;font-size:10.5px">↻ OI清算热力图</button></div>${heatBody}</article>`+
+    `<article class="cg-bento"><div class="row" style="justify-content:space-between;gap:6px"><h4 style="margin:0">清算热力图（OI×杠杆近似）</h4><button type="button" class="btn mini" data-map-study="map">分杠杆地图</button><button type="button" class="btn mini" data-map-study="real">实际强平</button><button type="button" class="btn mini" data-cg-heat-go="${cgEsc(sym)}" style="padding:2px 7px;font-size:10.5px">↻ OI清算热力图</button></div>${heatBody}</article>`+
   `</section>`;
 }
 
@@ -1173,6 +1173,8 @@ function cgInit(){
       if(gExp){CG.gexExp=gExp.dataset.cgGexp||'ALL';cgRender();return}
       const gLive=e.target.closest('[data-cg-gex-live]');
       if(gLive&&typeof GexState!=='undefined'&&typeof GexState.refreshCryptoLive==='function'){GexState.refreshCryptoLive(false);return}
+      const study=e.target.closest('[data-map-study]');
+      if(study){openStudies();document.querySelector('#mbStudies [data-study="'+study.dataset.mapStudy+'"]')?.click();return}
       const hGo=e.target.closest('[data-cg-heat-go]');
       if(hGo){cgLoadHeatmap(hGo.dataset.cgHeatGo);return}
       const llToggle=e.target.closest('[data-ll-toggle]');

@@ -1105,7 +1105,7 @@ print('CG_MATH_OK')
 
   const lsBody={innerHTML:''},lsStamp={textContent:''};
   const lsCtx=vm.createContext({
-    Date,Math,Number,String,Array,Object,Map,Set,Promise,isFinite,encodeURIComponent,AbortSignal,
+    Date:class extends Date{static now(){return Date.UTC(2026,11,7,9,48)}},Math,Number,String,Array,Object,Map,Set,Promise,isFinite,encodeURIComponent,AbortSignal,
     setTimeout:()=>1,clearTimeout:()=>{},
     window:{},
     S:{dt:{sym:'SOLUSDT',rows:[{t:Date.UTC(2026,10,14,23,55),ret:1.2,top:1.3,pos:1.4,taker:0.98}]}},

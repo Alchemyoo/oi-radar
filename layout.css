@@ -395,3 +395,46 @@
 .sk-gex-panel h4{font-size:11.5px;color:var(--txt);margin:0 0 6px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px;min-width:0}
 #skGexStrikeCv{width:100%;max-width:100%;height:220px;display:block}
 .sk-gex-sel{max-width:100%;background:var(--card2);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:4px 8px;font-size:12px;font-weight:700;outline:none}
+
+#riskBody #rkSettings>summary{padding:6px 0;min-height:30px;font-size:12px;color:var(--sub)}
+#riskBody>.row:first-child .seg button{font-size:12px;padding:7px 9px}
+@media(max-width:680px){#v-detail>.card>.fold{margin-bottom:6px}#v-detail>.card>.fold>summary{font-size:12px}}
+/* 2.0 · stable, compact defaults; detail tools stay keyboard-accessible */
+#workspaceSwitch{display:flex;gap:5px;padding:7px 12px;align-self:center;max-width:100%;overflow:auto;flex:none}
+#workspaceSwitch button{font-size:13px;white-space:nowrap;border-radius:8px;padding:9px 13px;background:var(--card);color:var(--sub)}
+#workspaceSwitch button[aria-pressed=true]{background:var(--acc);color:var(--bg);font-weight:700}
+#workspaceSwitch[hidden],.dc-controls .seg[hidden],#v-detail details:not([open])>:not(summary){display:none!important}
+#main{min-width:0;min-height:0;padding-bottom:18px}
+#dcRiskSettings,#dtOptions{min-width:0;max-width:100%;font-size:12px;color:var(--sub)}
+#dcRiskSettings summary,#dtOptions summary,.dc-why summary{cursor:pointer;padding:8px 0;color:var(--sub);font-weight:600;font-size:12px}
+#dcRiskSettings[open] summary,#dtOptions[open] summary,#goReview{color:var(--acc)}
+#dcRiskSettings .mut{line-height:1.6}
+#goReview{font-weight:700;font-size:13px}
+.dc-controls>.row{flex-wrap:wrap}
+#dtOptions[open]{width:100%}
+#dtOptions .seg{max-width:100%;flex-wrap:wrap;margin:4px 0}
+#dtPreset{font-size:12px;padding:6px 8px}
+#dtFocus{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;font-size:12px;margin:9px 0 1px;line-height:1.55;font-variant-numeric:tabular-nums}
+#dtFocus small{display:block;font-size:11px;color:var(--sub)}
+#v-detail>.card>h3{display:none}
+#v-detail .fold summary{flex-wrap:wrap;gap:4px 8px;padding:10px 12px;min-height:42px}
+.riskNote{padding:5px 12px 10px;line-height:1.6}
+.dc-wait{padding:26px 15px;text-align:center;border-top:2px solid var(--acc);line-height:1.65}
+.dc-wait b{font-size:17px}.dc-wait p{font-size:13px;margin-top:9px}.dc-wait small{font-size:12px;color:var(--sub)}
+.dc-why{padding-top:3px}.dc-why summary{overflow-wrap:anywhere}
+#reviewBook,#reviewStudy{min-width:0;overflow-wrap:anywhere}
+@media(max-width:680px){
+ #workspaceSwitch button{padding:8px 9px;font-size:12px}
+ #dtFocus{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #v-detail>.card{padding:6px;border:0}
+ #dtLiveStrip{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #v-detail .dt-lkpi:last-child{grid-column:1/-1;flex-direction:row;gap:6px;align-items:center}
+ #dtOptions{flex-basis:100%}#dtOptions:not([open]){flex-basis:auto}
+ .dt-tac-wrap{height:265px}
+ #v-detail .fold summary{padding:9px 8px}
+ #v-detail .rk-inputs,#v-detail .rk-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #v-detail .rk-kpi{min-width:0;overflow-wrap:anywhere}
+ #dtTacBox>.row>.row{max-width:100%}
+ #v-decide .workspace-heading{display:none}
+ #main{padding:8px}#hdr{gap:5px}#hdr h1{font-size:14px}
+}

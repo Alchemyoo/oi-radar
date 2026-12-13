@@ -919,12 +919,15 @@
       fold=document.createElement('details');
       fold.id='metaLabelFold';
       fold.className='fold';
-      fold.open=true;
-      fold.innerHTML='<summary>路线三 · LightGBM 元标签开仓过滤器 vs 逻辑回归对照 <span id="mlStamp">1h + 5m 闭线 · 待加载</span></summary><div id="mlBody" class="fold-body"></div>';
+      fold.open=false;
+      fold.innerHTML='<summary>模型研究 · LGB 与 LR <span id="mlStamp">1h + 5m 闭线 · 待加载</span></summary><div id="mlBody" class="fold-body"></div>';
       anchor.parentNode.insertBefore(fold,anchor.nextSibling);
       fold.ontoggle=()=>{if(fold.open){const curS=resolveStateS();if(curS?.dt?.sym)renderDetailPanel(curS.dt.sym,false)}};
     }
-    if(!fold.open)return;
+    if(!fold.open){
+      const tag=fold.querySelector('summary span');if(tag)tag.textContent=sym+' · 展开加载';
+      return;
+    }
     const body=document.getElementById('mlBody');
     const stamp=document.getElementById('mlStamp');
     if(!body)return;

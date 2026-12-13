@@ -56,7 +56,7 @@
     if (cur == null || !isFinite(cur)) return null;
     const cut = refT - 86400000;
     let prev = null;
-    for (let i = s.length - 1; i >= 0; i--) if (s[i].t <= cut) { prev = s[i].v; break; }
+    for(let i=s.length-1;i>=0;i--)if(s[i].t<=cut){if(cut-s[i].t<=300000)prev=s[i].v;break}
     if (prev == null || !isFinite(prev) || prev === 0) return null;
     return (cur / prev - 1) * 100;
   }
@@ -91,7 +91,7 @@
   }
 
   function lsBadge(isLive, ts) {
-    if (!isLive) return '<span class="mut" style="font-size:11px">归档 T-1</span>';
+    if (!isLive) return '<span class="mut" style="font-size:11px">历史归档</span>';
     const d = new Date(ts || Date.now());
     return `<span class="lsLive"><i></i>实时 · Binance fapi · UTC ${('0' + d.getUTCHours()).slice(-2)}:${('0' + d.getUTCMinutes()).slice(-2)}</span>`;
   }
@@ -99,12 +99,12 @@
   function divergenceHtml(tpVal, gVal, takerVal) {
     if (!(tpVal > 0 && gVal > 0)) return '';
     const ratio = tpVal / gVal;
-    let cls = 'mut', desc = '大户持仓与全网账户多空倾向接近';
-    if (ratio >= 1.20) { cls = 'up'; desc = '正背离：大户持仓偏多而全网散户偏空（主力多头集中）'; }
-    else if (ratio <= 0.82) { cls = 'down'; desc = '负背离：全网散户扎堆做多而大户持仓偏空（警惕多头拥挤）'; }
+    let cls = 'mut', desc = '大户持仓与全体账户多空倾向接近';
+    if (ratio >= 1.20) { cls = 'up'; desc = '正背离：大户持仓偏多而全体账户偏空（主力多头集中）'; }
+    else if (ratio <= 0.82) { cls = 'down'; desc = '负背离：全体账户扎堆做多而大户持仓偏空（警惕多头拥挤）'; }
     const takerNote = takerVal != null && isFinite(takerVal)
       ? ` · 主动买卖比 <b class="${takerVal > 1.04 ? 'up' : (takerVal < 0.96 ? 'down' : '')}">${takerVal.toFixed(2)}</b>` : '';
-    return `<div class="lsDivBox"><div class="row" style="justify-content:space-between;gap:6px"><span class="mut">主力/全网多空背离度（大户持仓比 ÷ 全网账户比）</span><b class="${cls}" style="font-size:14px">${ratio.toFixed(2)}x</b></div><div class="mut" style="font-size:11px;margin-top:2px"><span class="${cls}">${desc}</span>${takerNote}</div></div>`;
+    return `<div class="lsDivBox"><div class="row" style="justify-content:space-between;gap:6px"><span class="mut">大户/全体多空背离度（大户持仓比 ÷ 全体账户比）</span><b class="${cls}" style="font-size:14px">${ratio.toFixed(2)}x</b></div><div class="mut" style="font-size:11px;margin-top:2px"><span class="${cls}">${desc}</span>${takerNote}</div></div>`;
   }
 
   const lsRender = function () {
@@ -112,20 +112,41 @@
     if (!el) return;
     const stamp = document.querySelector('#lsStamp');
     const dt = (typeof S !== 'undefined') ? S.dt : {};
-    const rows = dt.rows || [];
     const sym = dt.sym || '';
-    const hit = sym ? RT.cache.get(sym) : null;
-    const live = hit ? hit.j : null;
+    const panel=document.querySelector('#lsFold');
+    if(panel&&(!panel.open||!panel.closest('.view.on'))){
+      clearTimeout(RT.timer);stamp.textContent=sym+' · 展开加载';return;
+    }
+    if(!sym)return;
+    const now=Date.now(),day=Math.floor(now/86400000);
+    if(typeof fetchDay==='function'&&(RT.histSym!==sym||RT.day!==day)){
+      const id=RT.histId=(RT.histId||0)+1;
+      RT.histSym=sym;RT.day=day;RT.rows=[];RT.pending=true;
+      Promise.all([1,2,3,4].map(n=>fetchDay(sym,new Date((day-n)*86400000).toISOString().slice(0,10)).catch(()=>[]))).then(batches=>{
+        if(id!==RT.histId)return;
+        RT.rows=batches.flat().filter(r=>r.t>0&&r.t<=Date.now()).sort((a,b)=>a.t-b.t);
+        RT.pending=false;if(S.dt.sym===sym)lsRender();
+      });
+    }
+    const rows=RT.rows||dt.rows||[];
+    const hit=RT.cache.get(sym),src=hit?.j,t=Number(src?.global?.timestamp);
+    const live=t>0&&now>=t&&now-t<=15*60000&&['global','topAccount','topPosition'].every(k=>Number(src[k]?.timestamp)===t&&Number.isFinite(+src[k].longShortRatio)&&+src[k].longShortRatio>0)?src:null;
     const stale = sym && (!hit || (Date.now() - hit.at >= 45000));
     if (stale) {
-      fetchLive(sym).then(d => { if (d) lsRender(); else scheduleRetry(sym); }).catch(() => scheduleRetry(sym));
+      fetchLive(sym).then(d => { if (d) lsRender(); else {if(!RT.rows?.length&&!RT.pending&&S.dt.sym===sym){stamp.textContent="暂无有效比率";el.textContent="等待行情源恢复"}scheduleRetry(sym);} }).catch(() => scheduleRetry(sym));
     }
+    if(hit)scheduleRefresh(sym);
+    if(!rows.length&&!live&&hit&&!RT.pending){stamp.textContent='缺少有效样本';el.innerHTML='<p class="mut">数据不可用，已隔离过期或错时记录。</p>';return}
     if (!rows.length && !live) {
       if (stamp) stamp.textContent = 'Binance 归档/实时 · 加载中';
       el.innerHTML = '<p class="mut">正在获取实时多空比与 72 小时归档走势…</p>';
       return;
     }
-    const last = rows.length ? rows[rows.length - 1] : null;
+    const last=rows.at(-1)||null;
+    if(!live&&last&&now-last.t>3*86400000){
+      stamp.textContent='数据过期 · '+new Date(last.t).toISOString().slice(0,16).replace('T',' ')+' UTC';
+      el.innerHTML='<p class="mut">当前比率不可用。旧数据请在历史查询中查看。</p>';return;
+    }
     const g = pickVal(live, 'global', last, 'ret');
     const ta = pickVal(live, 'topAccount', last, 'top');
     const tp = pickVal(live, 'topPosition', last, 'pos');
@@ -159,27 +180,27 @@
       return out;
     };
     let sp = dsampled('ret');
-    if (g.live && g.t > (sp.length ? sp[sp.length - 1].t : 0)) sp = sp.concat([{ t: g.t, v: g.v }]);
+    if(g.live&&sp.length&&g.t-sp.at(-1).t>86400000)sp=[];
     const cg = (p, key) => rows.length ? chgMix(rows, key, p.t, p.v) : null;
     const takerCur = last ? last.taker : null;
     const html = `
       <div class="lsMain">
         <div class="row" style="align-items:center;gap:8px;margin-bottom:2px">
           <b class="lsBig">${f4(g.v)}</b>
-          <span class="mut">全网账户多空比</span>
+          <span class="mut">全体账户多空比</span>
           <em class="${cg(g, 'ret') == null ? 'mut' : (cg(g, 'ret') > 0 ? 'up' : 'down')}" style="font-style:normal;font-size:12px;font-weight:600">${cg(g, 'ret') == null ? '' : pct1(cg(g, 'ret')) + ' / 24h'}</em>
           <span style="margin-left:auto">${lsBadge(g.live, g.t)}</span>
         </div>
         ${bar(g.v)}
         ${spark(sp)}
       </div>
-      ${divergenceHtml(tp.v, g.v, takerCur)}
+      ${divergenceHtml(tp.v,g.v,g.live?null:takerCur)}
       <div class="lsGrid">
         ${cell('大户账户多空比', ta.v, cg(ta, 'top'))}
         ${cell('大户持仓多空比', tp.v, cg(tp, 'pos'))}
         ${cell('Taker 主动买卖比', takerCur, last ? chgMix(rows, 'taker', last.t, takerCur) : null, (last && last.t > 0) ? `<span class="mut" style="font-size:10.5px;display:block;margin-top:2px">归档截至 UTC ${fmtUtcShort(last.t)}</span>` : '')}
       </div>
-      <p class="mut" style="margin-top:8px">口径：Binance 单所；实时值经 vps-01 中继（5m 粒度、40s 缓存），背离度 = 大户持仓多空比 ÷ 全网账户多空比（客观集中度比值）。</p>`;
+      <p class="mut" style="margin-top:8px">口径：Binance 单所；实时值经 vps-01 中继（5m 粒度、40s 缓存），背离度 = 大户持仓多空比 ÷ 全体账户多空比（客观集中度比值）。</p>`;
     el.innerHTML = html;
     if (g.live) scheduleRefresh(sym);
   };

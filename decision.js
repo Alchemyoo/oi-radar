@@ -1318,7 +1318,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         session:stockSess,
         shockDump:sBench.shockDump,shockPump:sBench.shockPump,topExhaust:!!sBench.topExhaust,
         label:sBench.usable!==true?'美股基准K线不可用 · 暂停方向判定'
-             :(stockSess.code==='weekend'||stockSess.code==='holiday')?'⚠️ 美股休市时段（已自动剥离夜间零成交平盘K线，仅限高胜率确认限价/次日开盘结构）'
+             :(stockSess.code==='weekend'||stockSess.code==='holiday')?'⚠️ 美股休市时段（已自动剥离夜间零成交平盘K线，仅限确认限价/次日开盘结构）'
              :sBench.topExhaust?`⚠️ 美股指数冲顶力竭预警（高位偏离 ${(sBench.peakDist4||0).toFixed(2)}ATR）：已暂停市价追多，解锁过热破 EMA10 回调做空`
              :stockBias>=1?'美股风险偏好走强（4h+1h 剥离平盘K线预处理 + QQQ过滤，优选高胜率科技/大宗）'
              :stockBias<=-1?'美股指数承压（优选 4h+1h 顺势做空破位股或对冲大宗）'
@@ -1891,7 +1891,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
 
     /* 精准止损硬上限 + 狙击挂单优化器：
        1) 绝不硬砍真实结构止损位；若真实结构止损距离在 (effMaxStopPct, 1.85×effMaxStopPct] 且标的波动率允许（ATR 呼吸空间足够），
-          则保留真实结构 sl 不变，自动将入场价优化为更贴近支撑/阻力的回踩/反抽狙击挂单，实现「高胜率 + 真结构止损 + 单笔实亏严格 <=$maxLossUsd」；
+          则保留真实结构 sl 不变，自动将入场价优化为更贴近支撑/阻力的回踩/反抽狙击挂单，实现「高胜率 + 真结构止损 + 单笔计划风险严格 <=$maxLossUsd」；
        2) 若标的本身单柱噪音过大（ATR×minBreathAtr 超过止损上限）或结构止损过宽，坚决淘汰，避免高噪插针币拉低精准度。 */
     if(allowSniper&&stopPct>effMaxStopPct){
       const canBreathe=!isTight||!(atr>0&&(atr*minBreathAtr)/sl>effMaxStopPct);
@@ -2024,7 +2024,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       reasons.unshift(`🎯 精准止损狙击挂单：保留真实结构止损 (${fmtScale(sl,entry)}) 不妥协，入场优化至 ${fmtScale(entry,entry)}（止损 -${(stopPct*100).toFixed(2)}%，计划 ${fmBudget.lev}x 含费风险 ≤$${Math.round(fmBudget.maxLossUsd)}）`);
     }else if(recommendedLev!=null&&fmBudget){
       const estRiskC1=Math.round(fmBudget.margin*recommendedLev*(stopPct+costFrac));
-      reasons.unshift(`🛡️ 结构优先·自选杠杆 (C1)：完整保留结构止损 (${fmtScale(sl,entry)}，-${(stopPct*100).toFixed(2)}%)，按 $${Math.round(fmBudget.maxLossUsd)} 计划预算匹配 ${recommendedLev}x 杠杆（计划风险 $${estRiskC1}，不含跳价/资费保证）`);
+      reasons.unshift(`结构优先 (C1)：完整保留结构止损 (${fmtScale(sl,entry)}，-${(stopPct*100).toFixed(2)}%)，按 $${Math.round(fmBudget.maxLossUsd)} 计划预算匹配 ${recommendedLev}x 杠杆（计划风险 $${estRiskC1}，不含跳价/资费保证）`);
     }
 
     if(pathVp){
@@ -3440,11 +3440,11 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const slUsd=Math.round(sz.effectiveRiskUsd);
     const txt=`[${plan.tier}级·${isFixed?`等额$${Math.round(sz.margin10x)}×${lev}x`:`${lev}x杠杆`}] ${dir}${plan.sym} (${plan.name}) · ${mode} · 评分${plan.score} · 期望+${plan.estExpR.toFixed(2)}R/笔\n`+
       `📍 入场：${fmtScale(plan.entry,ref)}（现价 ${fmtScale(plan.close,ref)} · 点差 ${plan.spreadPct.toFixed(3)}%）\n`+
-      `🛑 ${isFixed?`精准硬止损(≤$${Math.round(DECIDE.maxLossUsd)})`:'硬止损'}：${fmtScale(plan.sl,ref)}（-${(plan.stopPct*100).toFixed(2)}% / ${lev}x回撤-${(plan.stopPct*lev*100).toFixed(0)}% · 实亏-$${slUsd} · ${plan.slReason}）\n`+
-      `🎯 止盈TP1：${fmtScale(plan.tp1,ref)}（+${(plan.tp1Pct*100).toFixed(2)}% / ${lev}x收益+${(plan.tp1Pct*lev*100).toFixed(0)}% · 平${tp1PctLabel}%落袋+$${Math.round(tp1Usd)} · 净${plan.netRR1.toFixed(2)}R）\n`+
-      `🚀 止盈TP2：${fmtScale(plan.tp2,ref)}（+${(plan.tp2Pct*100).toFixed(2)}% / ${lev}x收益+${(plan.tp2Pct*lev*100).toFixed(0)}% · 全胜+$${Math.round(tp2Usd)} · 净${plan.netRR2.toFixed(2)}R）\n`+
+      `🛑 ${isFixed?`计划止损(≤$${Math.round(DECIDE.maxLossUsd)})`:'硬止损'}：${fmtScale(plan.sl,ref)}（-${(plan.stopPct*100).toFixed(2)}% / ${lev}x回撤-${(plan.stopPct*lev*100).toFixed(0)}% · 计划风险-$${slUsd} · ${plan.slReason}）\n`+
+      `🎯 止盈TP1：${fmtScale(plan.tp1,ref)}（+${(plan.tp1Pct*100).toFixed(2)}% / ${lev}x收益+${(plan.tp1Pct*lev*100).toFixed(0)}% · 平${tp1PctLabel}%预计+$${Math.round(tp1Usd)} · 净${plan.netRR1.toFixed(2)}R）\n`+
+      `🚀 止盈TP2：${fmtScale(plan.tp2,ref)}（+${(plan.tp2Pct*100).toFixed(2)}% / ${lev}x收益+${(plan.tp2Pct*lev*100).toFixed(0)}% · 预计+$${Math.round(tp2Usd)} · 净${plan.netRR2.toFixed(2)}R）\n`+
       `💰 ${lev}x仓位：每笔本金 $${Math.round(sz.margin10x)} × ${lev}x → 名义仓位 $${Math.round(sz.notional)}（约 ${sz.qty.toPrecision(4)} ${plan.base} · ${lev}x逐仓预估强平 ${liqStr}）\n`+
-      `⚠️ 铁律：${plan.invalidNote}`;
+      `失效条件 · ${plan.invalidNote}\n计划风险为估算，跳价、滑点和资金费可能使实际损失超出预算。`;
     if(navigator.clipboard?.writeText)navigator.clipboard.writeText(txt).then(()=>toast(`已复制 ${lev}x 杠杆完整下单与风控指令`)).catch(()=>toast(txt));
     else toast(txt);
   }
@@ -3479,7 +3479,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
 
     let h=`<details class="card dc-ledger" ${DECIDE.ledgerOpen?'open':''} id="dcLedgerFold">`+
       `<summary class="dc-ledger-sum">`+
-        `<span>📋 <b>影子信号账本 · 前向验证进度</b>${autoBadge} <small class="mut">（本地OHLC模拟记录，非交易所成交；方向/路径/兑现/风险分列）</small></span>`+
+        `<span>📋 <b>模拟账本 · 前向验证</b>${autoBadge} <small class="mut">（本地OHLC模拟记录，非交易所成交）</small></span>`+
         `<span class="dc-ledger-kpis">`+
           `<span>当前政策 <b>${Math.min(30,curVerCnt)}/30笔</b>${otherVerCnt?` (另含历史/异模式${otherVerCnt}笔不混算)`:''}${lgSum.archivedCnt?` · 归档${lgSum.archivedCnt}笔`:''}${lgSum.legacyCnt?` · ${lgSum.legacyCnt}笔未核验`:''}</span>`+
           `<span>进行中 <b>${lgSum.activeCnt}</b></span>`+
@@ -3540,7 +3540,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
           pending:['⏳ 待回踩成交','mut'],
           open:[t.hitTp1?'🛡️ 已达TP1(保本持仓)':'🟢 持仓盯盘中','up'],
           tp2_win:['🏆 TP1+TP2全胜','up'],
-          be_win:['⚖️ TP1落袋+保本赢','up'],
+          be_win:['⚖️ TP1预计+保本赢','up'],
           sl_loss:['🛑 止损离场','down'],
           time_exit:['⏱️ 时间止损平仓','mut'],
           cancelled:['⚪ 踏空自动撤单','mut'],
@@ -3645,7 +3645,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       `</div>`+
     `</div>`;
 
-    html+=`<div class="dc-evidence" role="status"><b>影子验证 ${lgSum.currentCohortVerifiedCnt||0}/30</b><span>${(lgSum.currentCohortVerifiedCnt||0)<30?'当前政策样本积累中 · 未完成前向验证':'已积累30笔 · 仍须独立核验'}${lgSum.verifiedCnt>(lgSum.currentCohortVerifiedCnt||0)?`（另保留历史/旧模式 ${lgSum.verifiedCnt-(lgSum.currentCohortVerifiedCnt||0)} 笔不混算）`:''}</span><small>历史回测不等于前向结果；下列价位与计划风险均不含跳价/资金费保证。</small></div>`;
+    html+=`<div class="dc-evidence"><button type="button" id="goReview">影子验证 ${lgSum.currentCohortVerifiedCnt||0}/30 ›</button><span>模拟跟踪 ${lgSum.activeCnt} 笔 · ${(lgSum.currentCohortVerifiedCnt||0)<30?'未完成前向验证':'仍需独立核验'}</span></div>`;
 
     html+=`<div class="card dc-controls" style="padding:10px 12px">`+
       `<div class="row" style="gap:6px;margin-bottom:8px">`+
@@ -3662,16 +3662,17 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         `<button type="button" class="btn mini${DECIDE.autoRefresh?' pri':''}" id="dcAutoBtn">${DECIDE.autoRefresh?'⏱ 90s自动刷新中':'⏱ 自动刷新'}</button>`+
       `</div>`+
       `<div class="row" style="gap:8px;justify-content:space-between">`+
-        `<div class="seg">`+
+        `<div class="seg" ${DECIDE.plans.length?'':'hidden'}>`+
           `<button type="button" data-dc-sd="all" class="${DECIDE.sideFilter==='all'?'on':''}">全部合格 (${DECIDE.plans.length})</button>`+
-          `<button type="button" data-dc-sd="s_tier" class="${DECIDE.sideFilter==='s_tier'?'on':''}">🔥 S级主战 (${cntS})</button>`+
-          `<button type="button" data-dc-sd="market" class="${DECIDE.sideFilter==='market'?'on':''}">⚡ 现价可入 (${cntMkt})</button>`+
+          `<button type="button" data-dc-sd="s_tier" class="${DECIDE.sideFilter==='s_tier'?'on':''}">S 级 (${cntS})</button>`+
+          `<button type="button" data-dc-sd="market" class="${DECIDE.sideFilter==='market'?'on':''}">现价计划 (${cntMkt})</button>`+
           `<button type="button" data-dc-sd="long" class="${DECIDE.sideFilter==='long'?'on':''}">🟢 做多 (${cntLong})</button>`+
           `<button type="button" data-dc-sd="short" class="${DECIDE.sideFilter==='short'?'on':''}">🔴 做空 (${cntShort})</button>`+
         `</div>`+
+        `<details id="dcRiskSettings" ${$('#dcRiskSettings')?.open?'open':''}><summary>风险设置 · ${isFixedMode?(DECIDE.slPolicyMode==='structural_auto_lev'?'结构优先 ≤':'等额 ')+levNow+'x':'以损定仓'} · 计划预算 $${isFixedMode?fixedMaxLoss:DECIDE.riskUsd} / 笔</summary>`+
         `<div class="row" style="gap:5px;flex-wrap:wrap">`+
           `<div class="seg" style="margin-right:2px">`+
-            `<button type="button" data-dc-sm="fixed_margin" class="${isFixedMode?'on':''}" title="每笔建议统一用同等本金 × ${levNow}x 杠杆开仓，直观对照每单真实盈亏与胜率">⚡ 等额×${levNow}x</button>`+
+            `<button type="button" data-dc-sm="fixed_margin" class="${isFixedMode?'on':''}" title="每笔建议统一用同等本金 × ${levNow}x 杠杆开仓，直观对照每单真实盈亏与胜率">等额×${levNow}x</button>`+
             `<button type="button" data-dc-sm="risk_budget" class="${!isFixedMode?'on':''}" title="按单笔固定止损金额反推名义仓位">以损定仓</button>`+
           `</div>`+
           `<span style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap"><span class="mut">${isFixedMode?'每笔本金':'账户本金'}</span>`+
@@ -3679,8 +3680,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
           (isFixedMode?`<span class="mut">U</span>`:'')+`</span>`+
           (isFixedMode
             ?`<div class="seg" style="margin:0 1px" title="对比两种止损政策：精准止损按所选固定杠杆压控价差；结构优先(C1)保留完整结构SL并反推允许杠杆">`+
-               `<button type="button" data-dc-slm="precision_tight" class="${DECIDE.slPolicyMode!=='structural_auto_lev'?'on':''}" style="padding:4px 7px;font-size:11.5px">🎯 固定杠杆·精准SL</button>`+
-               `<button type="button" data-dc-slm="structural_auto_lev" class="${DECIDE.slPolicyMode==='structural_auto_lev'?'on':''}" style="padding:4px 7px;font-size:11.5px">🛡️ 结构优先·自选杠杆</button>`+
+               `<button type="button" data-dc-slm="precision_tight" class="${DECIDE.slPolicyMode!=='structural_auto_lev'?'on':''}" style="padding:4px 7px;font-size:11.5px">固定杠杆</button>`+
+               `<button type="button" data-dc-slm="structural_auto_lev" class="${DECIDE.slPolicyMode==='structural_auto_lev'?'on':''}" style="padding:4px 7px;font-size:11.5px">结构优先</button>`+
              `</div>`+
              `<span class="mut">×</span>`+levSegHtml+
              `<span class="dc-setup-tag" style="margin:0;border-color:rgba(240,185,11,.6);color:var(--acc);font-weight:700" title="${DECIDE.slPolicyMode==='structural_auto_lev'?`结构优先(C1)模式：最高杠杆上限 ${levNow}x，每单保留完整结构 SL 后自动选择 ≤L_allowed 的杠杆档位`:`每张开单建议均按 $${DECIDE.accountUsd} 本金 × ${levNow}x 杠杆 = 固定 $${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)} 名义仓位核算真实盈亏与胜率`}">${DECIDE.slPolicyMode==='structural_auto_lev'?`上限${levNow}x`:`= $${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)}`}</span>`+
@@ -3693,7 +3694,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
              `<span class="mut">· 杠杆</span>`+levSegHtml+
              `<span class="dc-setup-tag" style="margin:0;border-color:rgba(240,185,11,.55);color:var(--acc);font-weight:700" title="全部开单建议统一基于交易所 ${levNow}x 杠杆核算保证金与 ROE，并硬控最大止损 <=${baseStopCapUiPct}% 位于 ${levNow}x 逐仓强平线（约${liqDistUiPct}%）内侧">⚡ ${levNow}x杠杆基准</span>`)+
           `<span class="mut">· ${upStr}${DECIDE.rejected?` (拦截低质/高滑点 ${DECIDE.rejected} 个${DECIDE.rejectedStopCap?`，超$${Math.round(fixedMaxLoss)}止损过滤 ${DECIDE.rejectedStopCap} 个`:''}${DECIDE.vetoedChop?`，回测否决 ${DECIDE.vetoedChop} 个`:''}${DECIDE.microVetoed?`，5m假承接拦截 ${DECIDE.microVetoed} 个`:''}${DECIDE.metaVetoed?`，LGB元标签拦截 ${DECIDE.metaVetoed} 个`:''})`:''}${DECIDE.microDelayed?` · 1m逆流转挂单 ${DECIDE.microDelayed} 个`:''}${DECIDE.stateBlocked?` · 高波/趋势门控 ${DECIDE.stateBlocked} 个`:''}</span>`+
-        `</div>`+
+        `</div><p class="mut">结构优先按失效位反推可用杠杆。预算包含估算交易成本，成交滑点、跳价和资金费可能使实际损失更高。</p></details>`+
       `</div>`+
       (DECIDE.loading?`<div class="pbar on" id="dcProgBar" style="margin-top:8px"><i></i></div><p class="mut" id="dcProgTxt" style="margin-top:4px"><span class="spin"></span> ${esc(DECIDE.progress.phase)}…</p>`:'')+
       (DECIDE.err?`<div class="banner on err" style="margin-top:8px">${esc(DECIDE.err)}</div>`:'')+
@@ -3701,19 +3702,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     if(DECIDE.style==='swing')html+=`<p class="mut" style="margin:6px 2px 0;font-size:11px">状态门控：1h高波/趋势效率高时暂停加密新开仓（回顾性规则，尚待前向验证）${DECIDE.stateBlocked?` · 本轮拦截 ${DECIDE.stateBlocked} 个`:''}。</p>`;
 
     if(!DECIDE.loading&&!shown.length){
-      const altSt=DECIDE.style==='swing'?'intraday':'swing';
-      const altTxt=DECIDE.style==='swing'?'切换日内 · 1h+15m':'切换波段 · 4h+1h';
-      const unknown=!!DECIDE.err;
-      const emptyTitle=DECIDE.plans.length?'当前筛选没有结果':unknown?'数据不完整，暂不能判断结构机会':'本轮已完成评估的候选中，暂无合格结构';
-      html+=`<div class="card" style="text-align:center;padding:18px 14px">`+
-        `<b style="font-size:14px;color:var(--acc)">${emptyTitle}</b>`+
-        `<p class="mut" style="margin-top:7px">本轮候选 ${DECIDE.scanned} 个，评估失败 ${DECIDE.failed} 个，规则未通过 ${DECIDE.rejected} 个${DECIDE.rejectedStopCap?`（含超 $${Math.round(fixedMaxLoss)} 止损硬限过滤 ${DECIDE.rejectedStopCap} 个）`:''}${DECIDE.microVetoed?`（含 5m 微观假承接拦截 ${DECIDE.microVetoed} 个）`:''}${DECIDE.stateBlocked?`，高波/趋势门控 ${DECIDE.stateBlocked} 个`:''}。${isFixedMode&&levNow>5?`当前 ${levNow}x 杠杆下 $${Math.round(fixedMaxLoss)} 硬止损仅允许 ≤${fixedMaxStopPctUi.toFixed(2)}% 价差，可一键调低至 5x / 3x 杠杆放宽结构止损空间（单笔实亏仍严格 ≤$${Math.round(fixedMaxLoss)}），或切换「日内 · 1h+15m」。`:(isFixedMode&&DECIDE.style==='swing'?`高波动山寨 1h 止损易超 $${Math.round(fixedMaxLoss)} 硬限，可尝试调低杠杆或切换「日内 · 1h+15m」。`:'扫描是筛选子集，不代表全市场。')}</p>`+
-        `<div class="row" style="margin-top:10px;justify-content:center;gap:6px;flex-wrap:wrap">`+
-          (isFixedMode&&levNow>5?`<button type="button" class="btn mini pri" data-dc-lv="5">⚡ 降为 5x 杠杆重扫</button><button type="button" class="btn mini" data-dc-lv="3">🛡️ 降为 3x 杠杆重扫</button>`:'')+
-          (isFixedMode&&levNow<=5&&levNow>3?`<button type="button" class="btn mini pri" data-dc-lv="3">🛡️ 降为 3x 杠杆重扫</button>`:'')+
-          `<button type="button" class="btn mini${isFixedMode&&levNow>5?'':' pri'}" id="dcAltStyleBtn" data-alt-st="${altSt}">${altTxt}</button>`+
-        `</div>`+
-      `</div>`;
+      const incomplete=!!DECIDE.err||!DECIDE.scanned||DECIDE.failed>=DECIDE.scanned;
+      const emptyTitle=DECIDE.plans.length?'当前筛选没有结果':incomplete?'数据不完整，暂时无法判断':'已评估的候选中暂无合格机会，继续等待';
+      const reasons=[['超出止损预算',DECIDE.rejectedStopCap],['微观确认未通过',DECIDE.microVetoed],['市场状态限制',DECIDE.stateBlocked],['历史模拟未通过',DECIDE.vetoedChop]].filter(x=>x[1]>0).map(([k,n])=>`${k} ${n}`).join(' · ');
+      html+=`<div class="card dc-wait" role="status"><b>${emptyTitle}</b>`+
+        `<p>候选 ${DECIDE.scanned} · 合格 ${DECIDE.plans.length} · 未通过 ${DECIDE.rejected} · 评估失败 ${DECIDE.failed}</p>`+
+        `<small>${DECIDE.plans.length?'切回「全部合格」查看其他计划':incomplete?'请检查行情源后重新扫描':reasons?'规则触发次数 · '+reasons:'闭线结构、成本与风险条件未同时满足'}</small></div>`;
     }else{
       html+=`<div class="dc-cards">`;
       shown.forEach((p,idx)=>{
@@ -3726,8 +3720,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         const tp2UsdCard=Math.round(Math.max(0,sz.notional*(TP1_WEIGHT*(p.tp1Pct-costFracCard)+REM_WEIGHT*(p.tp2Pct-costFracCard))));
         const distFromNow=(p.entry/p.close-1)*100;
         const badgeCls=isLong?(p.execMode==='market'?'dc-b-long':'dc-b-long-lim'):(p.execMode==='market'?'dc-b-short':'dc-b-short-lim');
-        const badgeTxt=(isLong?'做多 LONG':'做空 SHORT')+' · '+(p.execMode==='market'?'⚡ 现价可入':'⏳ 确认挂单');
-        const tierBadge=p.tier==='S'?`<span class="dc-tier-s">🔥 S级主战</span>`:`<span class="dc-tier-a">🎯 A级严选</span>`;
+        const badgeTxt=(isLong?'做多 LONG':'做空 SHORT')+' · '+(p.execMode==='market'?'现价计划':'⏳ 确认挂单');
+        const tierBadge=p.tier==='S'?`<span class="dc-tier-s">S 级</span>`:`<span class="dc-tier-a">🎯 A级严选</span>`;
         const slotBadge=sz.sizingMode==='fixed_margin'
           ?(p.slotRank>0
             ?(p.indepLeader?`<span class="dc-slot-ok" title="右侧拐头/独立信号；当前为等额本金×${lvCard}x对照模式，统一按 $${Math.round(sz.margin10x)} × ${lvCard}x 核算收益与胜率">⚡ 右侧信号 · 等额${lvCard}x</span>`:`<span class="dc-slot-ok" title="当前为等额本金×${lvCard}x对照模式，每笔统一按 $${Math.round(sz.margin10x)} × ${lvCard}x = $${fC(sz.notional)} 名义仓位核算收益与胜率">✅ 等额 $${Math.round(sz.margin10x)}×${lvCard}x</span>`)
@@ -3769,37 +3763,37 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
               `<b>${enStr}</b>`+
               `<small>现价 ${curStr} (${p.execMode==='market'?'点差 '+p.spreadPct.toFixed(3)+'%':'距挂单 '+pct(distFromNow,2)})</small>`+
             `</div>`+
-            `<div class="dc-lv sl" data-copy="${slStr}" title="点击复制止损价（${isFixedMode?`严控单笔实亏 ≤$${Math.round(fixedMaxLoss)} 且`:''}严格位于 ${lvCard}x 逐仓强平安全区内）">`+
-              `<span>🛑 ${isFixedMode?`精准硬止损 SL (≤$${Math.round(fixedMaxLoss)})`:`硬止损 SL (${lvCard}x安全内侧 ≤${baseStopCapUiPct}%)`}</span>`+
+            `<div class="dc-lv sl" data-copy="${slStr}" title="点击复制计划止损价。跳空、滑点和资金费可能使损失超出预算。">`+
+              `<span>计划止损 SL · ${lvCard}x</span>`+
               `<b>${slStr} <em>-${(p.stopPct*100).toFixed(2)}% (${lvCard}x -${(p.stopPct*lvCard*100).toFixed(0)}% · -$${slUsdCard})</em></b>`+
               `<small>${esc(p.slReason)}</small>`+
             `</div>`+
             `<div class="dc-lv tp1" data-copy="${tp1Str}" title="点击复制第一止盈价">`+
               `<span>🎯 止盈 TP1 (平${Math.round(TP1_WEIGHT*100)}%推保本)</span>`+
-              `<b>${tp1Str} <em>+${(p.tp1Pct*100).toFixed(2)}% (${lvCard}x +${(p.tp1Pct*lvCard*100).toFixed(0)}% · 落袋+$${tp1UsdCard})</em></b>`+
+              `<b>${tp1Str} <em>+${(p.tp1Pct*100).toFixed(2)}% (${lvCard}x +${(p.tp1Pct*lvCard*100).toFixed(0)}% · 预计+$${tp1UsdCard})</em></b>`+
               `<small>${esc(p.tp1Src)} · 净${p.netRR1.toFixed(2)}R</small>`+
             `</div>`+
             `<div class="dc-lv tp2" data-copy="${tp2Str}" title="点击复制第二止盈价">`+
               `<span>🚀 止盈 TP2 (余${Math.round(REM_WEIGHT*100)}%博趋势)</span>`+
-              `<b>${tp2Str} <em>+${(p.tp2Pct*100).toFixed(2)}% (${lvCard}x +${(p.tp2Pct*lvCard*100).toFixed(0)}% · 全胜+$${tp2UsdCard})</em></b>`+
+              `<b>${tp2Str} <em>+${(p.tp2Pct*100).toFixed(2)}% (${lvCard}x +${(p.tp2Pct*lvCard*100).toFixed(0)}% · 预计+$${tp2UsdCard})</em></b>`+
               `<small>${esc(p.tp2Src)} · 净${p.netRR2.toFixed(2)}R</small>`+
             `</div>`+
           `</div>`+
 
           `<div class="dc-sizing">`+
             (sz.sizingMode==='fixed_margin'
-              ?`<span>💰 <b>固定等额 ${lvCard}x 开仓</b>（单笔本金 <b style="color:var(--acc)">$${fC(sz.margin10x)}</b> × <b>${lvCard}x</b>）：名义仓位 <b style="color:var(--acc)">$${fC(sz.notional)}</b>（约 <b>${fN(sz.qty,sz.qty>=10?1:4)}</b> ${esc(p.base)} · 止损实亏 <b class="down">-$${slUsdCard}</b> · TP1落袋 <b class="up">+$${tp1UsdCard}</b> · 全胜TP2 <b class="up">+$${tp2UsdCard}</b> · ${lvCard}x逐仓强平≈<b>${fmtScale(sz.liqPrice,ref)}</b>）</span>`
+              ?`<span>💰 <b>固定等额 ${lvCard}x 开仓</b>（单笔本金 <b style="color:var(--acc)">$${fC(sz.margin10x)}</b> × <b>${lvCard}x</b>）：名义仓位 <b style="color:var(--acc)">$${fC(sz.notional)}</b>（约 <b>${fN(sz.qty,sz.qty>=10?1:4)}</b> ${esc(p.base)} · 计划风险 <b class="down">-$${slUsdCard}</b> · TP1预计 <b class="up">+$${tp1UsdCard}</b> · 触及TP2预计 <b class="up">+$${tp2UsdCard}</b> · ${lvCard}x逐仓强平≈<b>${fmtScale(sz.liqPrice,ref)}</b>）</span>`
               :`<span>💰 <b>${lvCard}x 杠杆算仓</b>（本金 $${fC(sz.acct)} · 实担风险 $${slUsdCard}）：<b>${lvCard}x 保证金 <em style="color:var(--acc);font-style:normal">$${fC(sz.margin10x)}</em></b> (${sz.marginPctOfAcct.toFixed(1)}%本金) → ${lvCard}x 名义开仓 <b style="color:var(--acc)">$${fC(sz.notional)}</b>（约 <b>${fN(sz.qty,sz.qty>=10?1:4)}</b> ${esc(p.base)} · 总敞口 ${sz.realLev.toFixed(2)}x · ${lvCard}x逐仓预估强平 <b>${fmtScale(sz.liqPrice,ref)}</b>${sz.capped?` · <em style="color:#ffd479;font-style:normal">已触发${sz.maxLev}x安全封顶</em>`:''}）</span>`)+
             `<span class="mut">CVD ${pct(p.cvd4Pct,1)}${p.microFlow&&fin(p.microFlow.tail3DeltaPct)?` · 5m尾Delta ${pct(p.microFlow.tail3DeltaPct,1)}`:''} · ADX ${p.adx.toFixed(0)}${fin(p.avwap)?` · AVWAP ${fmtScale(p.avwap,ref)}`:''}${fin(p.vpPoc)?` · POC ${fmtScale(p.vpPoc,ref)}`:''} · ${wfTxt}</span>`+
           `</div>`+
 
-          `<ul class="dc-reasons">${p.reasons.map(r=>`<li>${esc(r)}</li>`).join('')}</ul>`+
+          `<details class="dc-why"><summary>交易依据 · ${esc(p.reasons[0]||p.tag)}</summary><ul class="dc-reasons">${p.reasons.slice(1).map(r=>`<li>${esc(r)}</li>`).join('')}</ul></details>`+
           `<div class="dc-foot">`+
-            `<span class="dc-invalid">⚠️ 铁律：${esc(p.invalidNote)}</span>`+
+            `<span class="dc-invalid">失效条件 · ${esc(p.invalidNote)}</span>`+
             `<div class="row" style="gap:6px;margin-left:auto">`+
               `<button type="button" class="btn mini${tracked?' on':''}" data-dc-track="${idx}">${tracked?(trackedRec.auto?'✓ 自动盯盘中':'✓ 盯盘中'):'📌 加入盯盘'}</button>`+
-              `<button type="button" class="btn mini" data-dc-copy="${idx}">📋 复制指令</button>`+
-              `<button type="button" class="btn mini pri" data-dc-chart="${idx}">📊 看K线点位图 ›</button>`+
+              `<button type="button" class="btn mini" data-dc-copy="${idx}">复制计划</button>`+
+              `<button type="button" class="btn mini pri" data-dc-chart="${idx}">查看图表 ›</button>`+
               `<a class="btn mini" href="https://www.binance.com/zh-CN/futures/${encodeURIComponent(p.sym)}" target="_blank" rel="noopener" style="text-decoration:none">🔶 下单</a>`+
             `</div>`+
           `</div>`+
@@ -3815,14 +3809,18 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     html+=`<details class="card dc-playbook" style="margin-top:10px;padding:10px 13px">`+
       `<summary><b>风险预算与模拟核算规则</b></summary>`+
       `<div class="dc-rules-grid" style="margin-top:8px">`+
-        `<div><b>1. 可调杠杆基准 (${levNow}x) 与单笔止损硬上限</b><p>支持 3x / 5x / 10x 一键切换及 1x~20x 自定义杠杆；当前 ${levNow}x 下按 $${DECIDE.accountUsd}×${levNow}x=$${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)} 核算保证金、ROE 与逐仓强平（约 ${liqDistUiPct}%），并硬控最大止损 ≤${isFixedMode?fixedMaxStopPctUi.toFixed(2):baseStopCapUiPct}% 以兼顾防爆仓与实亏上限。</p></div>`+
+        `<div><b>1. 可调杠杆基准 (${levNow}x) 与单笔止损硬上限</b><p>支持 3x / 5x / 10x 一键切换及 1x~20x 自定义杠杆；当前 ${levNow}x 下按 $${DECIDE.accountUsd}×${levNow}x=$${typeof fC==='function'?fC(fixedNotional):Math.round(fixedNotional)} 核算保证金、ROE 与逐仓强平（约 ${liqDistUiPct}%），并硬控最大止损 ≤${isFixedMode?fixedMaxStopPctUi.toFixed(2):baseStopCapUiPct}% 以兼顾结构与计划风险预算。</p></div>`+
         `<div><b>2. 策略单自动入账与相关性说明</b><p>默认「策略单全自动入账」：每次扫描产出的全部合格策略提示单自动按当前本金×${levNow}x入账并按完整 5m 闭线追踪盈亏（账本标明每单杠杆，同币持仓自动去重）。跨币信号具同向相关性，可随时切为「同因子限1单」约束并发敞口。</p></div>`+
         `<div><b>3. TP1分仓与Bar级保守回放</b><p>历史滚动筛选（1h/15m OHLC）与影子账本复盘（5m OHLC）统一采用相同Bar级规则：同根先判SL；挂单成交当根仅可触发SL或TP1平72%推保本，BE/TP2须下一根完整闭线起生效。两者K线粒度不同，均不推断逐笔tick成交顺序。</p></div>`+
         `<div><b>4. 单日影子回撤提示</b><p>今日已结记录累计低于-2R时显示提示；本页不会向交易所发单、平仓或强制停止真实交易。</p></div>`+
       `</div>`+
     `</details>`;
 
+    const book=$('#reviewBook'),study=$('#reviewStudy');
+    const wasOpen=$('#dcLedgerFold')?.open??true,reportOpen=$('#dcStateReport')?.open;
+    if(book)book.replaceChildren();
     host.innerHTML=html;
+    const go=$('#goReview');if(go)go.onclick=()=>layoutNavigate('review');
 
     const lgFold=$('#dcLedgerFold');
     if(lgFold)lgFold.ontoggle=()=>{DECIDE.ledgerOpen=lgFold.open};
@@ -3883,13 +3881,6 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       if(DECIDE.scope==='stock'&&DECIDE.style==='intraday'){DECIDE.style='swing';toast('美股永续仅在 4h+1h 去平盘波段模式保持高胜率，已自动切换至「稳健波段(4h+1h)」')}
       decideScan(true);
     });
-    const altBtn=$('#dcAltStyleBtn');
-    if(altBtn)altBtn.onclick=()=>{
-      if(DECIDE.loading)return;
-      DECIDE.style=altBtn.dataset.altSt;
-      DECIDE.onPolicyChanged('style_changed');
-      decideScan(true);
-    };
     host.querySelectorAll('[data-dc-st]').forEach(b=>b.onclick=()=>{
       if(DECIDE.loading)return;
       const st=b.dataset.dcSt;
@@ -4003,7 +3994,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       if(navigator.clipboard?.writeText)navigator.clipboard.writeText(v).then(()=>toast('已复制价格 '+v));
     });
     if(typeof MarketStateUi!=='undefined')MarketStateUi.render(host,DECIDE,shown);
-    if(typeof ValidationView!=='undefined')ValidationView.mountValidationCard('decideHost','v4ValDecide',false);
+    if(book&&lgFold){
+      lgFold.open=wasOpen;book.append(lgFold);
+      const report=$('#dcStateReport');if(report){report.open=!!reportOpen;book.append(report)}
+      const rules=host.querySelector('.dc-playbook');if(rules)book.append(rules);
+    }
+    if(study&&typeof ValidationView!=='undefined')ValidationView.mountValidationCard('reviewStudy','v4ValDecide',false);
   }
 
   function decideInit(){
