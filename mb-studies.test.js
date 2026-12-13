@@ -37,3 +37,14 @@ test('Depth samples isolated by instrument and duplicate source times ignored',(
   const d={T:t,bids:[[10,2]],asks:[[11,1]]};m.book(d,'BTCUSDT','depth');a.equal(m.book(d,'BTCUSDT','depth').rows.length,1);
   a.equal(m.book({...d,T:t+1},'ETHUSDT','depth').rows.length,1);a.equal(m.book(d,'BTCUSDT','orders').rows[0][3].text,'20');
 });
+test('Whale ratio pair uses matched timestamps, labelled archive and missing states',async ctx=>{
+  const now=Date.now(),ac=new AbortController();let skew=3600000;
+  globalThis.whaleEnsureQuiet=async()=>({generatedAt:now,coins:[{coin:'BTC',holders:[{s:'L',sz:1,e:1,v:1}]}]});
+  globalThis.jget=async u=>[{timestamp:now-(u.includes('Position')?skew:0),longShortRatio:'1.25'}];
+  globalThis.fetchDay=async()=>[{t:now-86400000,top:2.34,pos:1.23}];
+  ctx.after(()=>{for(const k of ['jget','fetchDay','whaleEnsureQuiet'])delete globalThis[k]});
+  const run=()=>m.load('BTCUSDT','whales',{period:'15m'},ac.signal);
+  const old=await run();a.match(m.render(old),/归档 5m/);a.deepEqual(old.stats.slice(1).map(x=>x[1]),['1.23','2.34']);
+  globalThis.fetchDay=async()=>[];const empty=await run();a.equal(empty.stats[1][1],'—');a.equal(empty.stats[2][1],'—');
+  skew=0;const fresh=await run();a.match(fresh.ratioStamp,/1h/);a.equal(fresh.stats[1][1],'1.25');
+});

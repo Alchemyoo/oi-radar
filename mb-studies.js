@@ -91,7 +91,7 @@ function whales(d,base,ratios){
     const q=sum(a.map(h=>Math.abs(h.sz)));
     return [side==='L'?'多头':'空头',a.length,short(sum(a.map(h=>+h.v))),short(q),px(sum(a.map(h=>Math.abs(h.sz)*h.e))/q)];
   });
-  return {ts:+d.generatedAt,stats:[['HL 扫描账户',d.usersScanned],['持仓多空比',ratios[0]],['账户多空比',ratios[1]]],headers:['方向','样本数','价值 $','数量','加权入场价'],rows,note:`Hyperliquid 榜单快照，仅统计已公开的 ${c.holders.length} 个持仓样本。两项多空比取 Binance 大户最近 1h 口径，缺失显示 —。`};
+  return {ts:+d.generatedAt,stats:[['HL 扫描账户',d.usersScanned],['持仓多空比',ratios[0]],['账户多空比',ratios[1]]],headers:['方向','样本数','价值 $','数量','加权入场价'],rows,note:`Hyperliquid 榜单快照，仅统计已公开的 ${c.holders.length} 个持仓样本。两项多空比来自 Binance 大户统计，缺失显示 —。`};
 }
 function real(data,inst){
   check(data.code==='0','OKX 暂未提供强平记录');
@@ -144,8 +144,20 @@ async function load(sym,key,opts,signal){
       const latest=await get('https://raw.githubusercontent.com/Alchemyoo/oi-radar/data/hl-whale-cache.json');
       const age=Date.now()-num(latest.generatedAt);return age>=0&&age<=7200000?latest:null;
     };
-    const [d,...ratios]=await Promise.all([snapshot(),...['topLongShortPositionRatio','topLongShortAccountRatio'].map(p=>stats(p,'1h',1).then(a=>{const r=a.at(-1);return now-r.timestamp<7200000&&r.timestamp<=now?fmt(num(r.longShortRatio),3):'—'}).catch(()=>'—'))]);
-    return whales(d,base,ratios);
+    const [d,pos,acc]=await Promise.all([snapshot(),...['topLongShortPositionRatio','topLongShortAccountRatio'].map(p=>stats(p,'1h',1).then(a=>a.at(-1)).catch(()=>null))]);
+    let pairData=null;
+    if(positive(pos?.timestamp)&&+pos.timestamp===num(acc?.timestamp)&&now>=pos.timestamp&&now-pos.timestamp<7200000&&positive(pos.longShortRatio)&&positive(acc.longShortRatio)){
+      pairData={label:'1h',t:+pos.timestamp,values:[+pos.longShortRatio,+acc.longShortRatio]};
+    }else if(typeof fetchDay==='function'){
+      for(let i=1;i<=3&&!signal.aborted;i++){
+        const rows=await fetchDay(sym,new Date(now-i*86400000).toISOString().slice(0,10)).catch(()=>[]);
+        const x=rows.slice().reverse().find(r=>positive(r.pos)&&positive(r.top)&&r.t<=now&&now-r.t<3*86400000);
+        if(x){pairData={label:'归档 5m',t:x.t,values:[+x.pos,+x.top]};break}
+      }
+    }
+    const r=whales(d,base,pairData?pairData.values.map(x=>fmt(x,4)):['—','—']);
+    if(pairData)r.ratioStamp=`Binance 大户双比率 · ${pairData.label} · ${stamp(pairData.t)} UTC`;
+    return r;
   }
   if(key==='orders'||key==='depth')return book(await api(`depth?symbol=${pair}&limit=500`),sym,key);
   const map=key==='map',[p,n]=map?windows[opts.range]:['5m',500],ms=periods[p];
@@ -196,7 +208,7 @@ function chart(r){
 }
 function render(r){
   const td=x=>typeof x==='object'&&x?`<td style="background:rgba(${x.up?'46,189,133':'246,70,93'},${.6*x.weight})">${esc(x.text)}</td>`:`<td>${esc(x)}</td>`;
-  return `<div class="mbStats">${r.stats.map(([k,v])=>`<div>${esc(k)}<b>${esc(v)}</b></div>`).join('')}</div>${chart(r)}<p class="mut">${esc(r.note)}</p><div class="tblwrap"><table class="tbl"><thead><tr>${r.headers.map(v=>`<th>${esc(v)}</th>`).join('')}</tr></thead><tbody>${r.rows.map(a=>`<tr>${a.map(td).join('')}</tr>`).join('')}</tbody></table>${r.rows.length?'':'<p>窗口内暂无符合条件的样本</p>'}</div>`;
+  return `${r.ratioStamp?`<p style="color:var(--acc)">${esc(r.ratioStamp)}</p>`:''}<div class="mbStats">${r.stats.map(([k,v])=>`<div>${esc(k)}<b>${esc(v)}</b></div>`).join('')}</div>${chart(r)}<p class="mut">${esc(r.note)}</p><div class="tblwrap"><table class="tbl"><thead><tr>${r.headers.map(v=>`<th>${esc(v)}</th>`).join('')}</tr></thead><tbody>${r.rows.map(a=>`<tr>${a.map(td).join('')}</tr>`).join('')}</tbody></table>${r.rows.length?'':'<p>窗口内暂无符合条件的样本</p>'}</div>`;
 }
 function mount(){
   const panel=document.getElementById('mbStudies');if(!panel)return;
