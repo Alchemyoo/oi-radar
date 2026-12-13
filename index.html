@@ -140,6 +140,7 @@ input[type=number]{text-align:right}
 #toast.on{opacity:1;transform:translateX(-50%)}
 </style>
 <link rel="stylesheet" href="layout.css?v=20261115-cg112">
+<link rel="stylesheet" href="mb-studies.css?v=20261213-v11">
 </head>
 <body>
 <header id="hdr">
@@ -221,6 +222,7 @@ input[type=number]{text-align:right}
       </div>
       <div class="dt-tac-wrap"><canvas id="dtTacCanvas"></canvas></div>
     </div>
+    <details class="fold" id="mbStudies"><summary>MegaBoard · 资金与清算 <span>展开查看</span></summary><div class="fold-body"></div></details>
     <div class="row" style="margin-bottom:8px">
       <input type="date" id="dtStart"><span class="mut">→</span><input type="date" id="dtEnd">
       <button class="btn mini pri" id="dtLoad">加载</button>
@@ -835,6 +837,7 @@ function dtSetSym(sym){
   }
   S.dt.sym=sym;store.set(LSK.sym,sym);
   $('#dtSym').value=sym;
+  globalThis.MbStudies?.sync(sym);
   const fav=S.fav.has(sym);
   $('#dtStar').textContent=fav?'★':'☆';
   $('#dtStar').classList.toggle('on',fav);
@@ -2736,5 +2739,6 @@ try{
 <script src="coin-evidence.js?v=20261125-rolling2"></script>
 <script src="ls-ratio.js?v=20261207-acc4"></script>
 <script>stBind(false);layoutInit();window.capRadar=OiCapRadar.init(document.querySelector('#oiMarketCapRadar'),{cacheURL:'oi-radar-live.json',fetchJSON:(u,sig)=>jget(u,18000,sig?{signal:sig}:undefined),onCollect:true,getUniverse:()=>S.ov.list,relaySymbols:()=>[...S.ov.list].sort((a,b)=>b.vol-a.vol).slice(0,50).map(x=>x.sym),onSymbol:jumpSym});</script>
+<script src="mb-studies.js?v=20261213-v11"></script>
 </body>
 </html>

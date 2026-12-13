@@ -1,0 +1,17 @@
+#mbStudies{scroll-margin:12px}
+#mbStudies .fold-body{padding:0 12px 12px}
+#mbStudies :is(.mbTabs,.mbStats){display:grid;gap:6px;margin:0 0 12px;grid-template-columns:repeat(5,minmax(0,1fr))}
+#mbStudies .mbTabs button,#mbStudies select{padding:8px 3px;border:1px solid var(--line);background:var(--card2);border-radius:8px;color:var(--sub);font-size:12px;font-weight:600;min-height:36px}
+#mbStudies select{color:var(--txt);padding:6px 8px}
+#mbStudies .mbTabs button[aria-pressed=true]{background:#332a13;border-color:#9d7626;color:var(--acc)}
+#mbResult{margin-top:10px;font-size:12px;color:var(--sub)}
+#mbStudies .mbStats{grid-template-columns:repeat(3,minmax(0,1fr))}
+#mbStudies .mbStats div{padding:9px;border-radius:9px;background:var(--card2);overflow-wrap:anywhere}
+#mbStudies .mbStats b{display:block;font-size:clamp(13px,2vw,18px);color:var(--txt);font-variant-numeric:tabular-nums}
+#mbStudies svg{display:block;width:100%;height:clamp(140px,23vw,240px);background:#0c111a;border-radius:8px}
+#mbStudies .mbLegend{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;padding:5px 0}
+#mbStudies p{line-height:1.6;margin:8px 0}
+#mbStudies .tblwrap{max-height:312px;overflow:auto;color:var(--txt)}
+#mbStudies th{position:sticky;top:0;background:#192030;z-index:1}
+#mbStudies :is(th,td){padding:7px 8px;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:540px){#mbStudies .mbTabs{grid-template-columns:repeat(3,minmax(0,1fr))}#mbStudies .mbTabs button:first-child{grid-column:span 2}#mbStudies .mbTabs button:last-child{grid-column:span 2}#mbStudies .mbStats div{padding:6px;font-size:11px}#mbStudies .fold-body{padding:0 7px 8px}}
