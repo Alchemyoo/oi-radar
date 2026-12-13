@@ -1,0 +1,122 @@
+/* Frozen 2.1 shadow study. No trading, storage or order sizing here. */
+(function(root,make){
+  if(typeof module==='object'&&module.exports)module.exports=make();
+  else root.Study21=make();
+})(globalThis,function(){
+  'use strict';
+  const V='focus-21.1',M=60000,H=60*M,finite=Number.isFinite;
+  const active=t=>t&&['pending','open'].includes(t.status);
+  const fresh=(ts,now,ms)=>Number.isSafeInteger(ts)&&ts>0&&ts<=now&&now-ts<=ms;
+  const lastEnd=(now,iv)=>Math.floor(now/iv)*iv-1;
+  const confidence=n=>n<10?'研究':n<30?'低':n<60?'常规':n<100?'较高':'可检验';
+  function estimate(p){
+    const w=p.wf||{},lim=p.execMode==='limit';
+    const [count,wr,avg,tp,fill]=lim?[w.limN,w.limWr,w.limAvgR,w.limTp1Rate,w.limFillRate]:[w.n,w.wr,w.avgR,w.tp1Rate,1];
+    const rate=x=>finite(x)&&x>=0&&x<=100;
+    const n=Number.isSafeInteger(count)&&count>0&&rate(wr)&&finite(avg)?count:0;
+    // Beta(5,5) prior for win and first-target probabilities, zero-R prior for mean.
+    const win=n?(n*wr+500)/(n+10):null;
+    let ev=null;
+    if(n&&rate(tp)&&finite(fill)&&fill>0&&fill<=1&&finite(p.netRR1)&&finite(p.netRR2)){
+      const p1=(n*tp/100+5)/(n+10),p2=p1*0.32;
+      const net=p1*.72*Math.min(1.4,p.netRR1)+.28*(p2*Math.min(2.8,p.netRR2)+(p1-p2)*.03)-(1-p1);
+      ev=Math.min(n*avg/(n+3),net)*fill;
+      if(p.microFlow?.delayedFromMarket){
+        if(finite(p.preDelayR))ev=Math.min(ev,p.preDelayR);
+        if(ev>0)ev*=.92;
+      }
+    }
+    return {n,win,ev,confidence:confidence(n),strong:n>=30&&win>=60&&ev>=.05};
+  }
+  function structure(bars,now,side){
+    // Two consecutive 15m closes from six 5m bars, aligned to UTC quarters.
+    const end=lastEnd(now,15*M);
+    const rows=bars.filter(b=>b.endT<=end).slice(-6);
+    if(rows.length!==6||rows.some((b,i)=>b.endT!==end-(5-i)*5*M||b.t!==b.endT-5*M+1||!finite(b.c)||b.c<=0))return null;
+    const d=side==='long'?1:-1;
+    return {at:end,ok:(rows[5].c-rows[2].c)*d>0&&(rows[5].c-rows[3].o)*d>0};
+  }
+  function oiChange(rows,sym,now){
+    if(!Array.isArray(rows))return null;
+    const [a,b]=rows.slice(-2),num=x=>['string','number'].includes(typeof x)&&finite(+x)&&+x>0;
+    if(![a,b].every(r=>r?.symbol===sym&&num(r.sumOpenInterest)&&Number.isSafeInteger(r.timestamp)&&r.timestamp%(5*M)===0))return null;
+    if(b.timestamp-a.timestamp!==5*M||!fresh(b.timestamp,now,10*M))return null;
+    const pct=(+b.sumOpenInterest/+a.sumOpenInterest-1)*100;
+    return finite(pct)?{at:b.timestamp,pct}:null;
+  }
+  function classify(p,now){
+    const e=estimate(p),m=p.microFlow||{},s=p.marketState||{},l=s.ltf,h=s.htf;
+    const d=p.side==='long'?1:-1,dir=d===1?'bull':'bear';
+    const closed=(b,iv)=>b?.quality==='ok'&&b.intervalMs===iv&&b.closeTime===lastEnd(now,iv);
+    const valid=closed(l,H)&&closed(h,4*H)&&fresh(s.observedAt,now,H)&&p.signalAt===l.closeTime+1;
+    const reversal=/扫损|震荡|承接V反|力竭|假突破/.test(p.tag);
+    const range=l?.efficiency==='range',aligned=h?.direction===dir;
+    const match=valid&&l.volatility!=='high'&&l.volatility!=='low'&&
+      (range?reversal&&(aligned||h.direction==='mixed'):l.efficiency==='trend'&&!reversal&&aligned&&l.direction===dir);
+    const f5At=m.asOf5m??m._flow5m?.asOf??p.metaLabel?.flow5mAsOf;
+    const flow=m.verified===true&&m.usable===true&&fresh(f5At,now,10*M);
+    const absorb=flow&&m.passiveAbsorption===true,turn=flow&&m.deltaInflection===true;
+    const fifteen=p.structure21?.at===lastEnd(now,15*M)&&p.structure21.ok===true;
+    const q=fresh(p.quoteSourceAt,now,15000)&&p._quoteInvalid!==true;
+    const dist=finite(p.atr)&&p.atr>0&&finite(p.anchor21)?Math.abs(p.entry-p.anchor21)/p.atr:Infinity;
+    const oi=fresh(p.oi21?.at,now,10*M)&&finite(p.oi21.pct)?p.oi21:null;
+    const parts=[match?(aligned?20:15):0,(fifteen?15:0)+(dist<=.55?10:0),
+      (absorb?13:0)+(turn?12:0),(oi?.pct>0?7:0)+(finite(p.cvd4Pct)&&p.cvd4Pct*d>0?8:0),
+      (p.netRR1>=.68?7:0)+(p.netRR2>=1.5?8:0)];
+    const score=parts.reduce((a,b)=>a+b,0);
+    let grade=score>=90?'S+':score>=82?'S':score>=72?'A':score>=60?'B':'C';
+    if(!e.strong&&score>=82)grade='A';
+    const selected=e.strong&&match&&absorb&&turn&&fifteen&&q&&dist<=.55&&p.netRR1>=.68&&grade[0]==='S';
+    const ready=selected?null:!valid||!flow||!q?'行情未齐':!e.strong?'样本不足':!match?'环境不符':!(absorb&&turn)?'等5m吸收':!fifteen?'等15m结构':dist>.55?'偏离入场':'净盈亏比不足';
+    const behavior=!oi||!finite(p.cvd4Pct)?'数据不足':p.cvd4Pct*d>0?(oi.pct>0?'顺向增仓':'回补减仓'):(oi.pct>0&&absorb?'逆流增仓吸收':'反向资金');
+    return {version:V,estimate:e,match,absorb,turn,fifteen,oiPct:oi?oi.pct:null,behavior,score,parts,grade,selected,state:selected?'精选有效':ready};
+  }
+  function createRows(p,now,style,policy){
+    if(style!=='swing'||p.isStock||!p.sym)return [];
+    const c=p.study21||classify(p,now),base=p.execMode==='limit'||fresh(p.quoteSourceAt,now,15000);
+    if(!base||!p.inputHash)return [];
+    const make=(arm,tp1Weight,maxHoldMs)=>({
+      id:`s21_${arm}_${p.sym}_${p.signalAt}_${p.inputHash.slice(0,8)}`,
+      arm,version:V,sym:p.sym,base:p.base||p.sym,tag:p.tag||'',side:p.side,execMode:p.execMode,
+      style:'swing',replayVersion:1,tp1Weight,maxHoldMs,auditComplete:false,
+      entry:p.entry,sl:p.sl,tp1:p.tp1,tp2:p.tp2,costPct:p.costPct,policySha256:policy||p.policySha256||null,
+      signalAt:p.signalAt,quoteSourceAt:p.quoteSourceAt??null,openedAt:now,filledAt:p.execMode==='market'?now:null,
+      status:p.execMode==='market'?'open':'pending',hitTp1:false,floatR:0,realizedR:null,
+      regime:p.marketState?.ltf?.key||'unknown',grade:c.grade,score:c.score,estEv:c.estimate.ev,sampleN:c.estimate.n
+    });
+    const out=[make('base72',.72,48*H),make('base50',.5,24*H)];
+    if(c.selected)out.push(make('sel72',.72,48*H),make('sel50',.5,24*H));
+    return out;
+  }
+  function append(list,rows){
+    const seen=new Set(list.map(t=>t.id)),open=new Set(list.filter(active).map(t=>`${t.arm}|${t.sym}`));
+    const add=rows.filter(r=>r&&!seen.has(r.id)&&!open.has(`${r.arm}|${r.sym}`));
+    return {next:[...add,...list],added:add.length};
+  }
+  const closed=t=>t&&['tp2_win','be_win','sl_loss','time_exit'].includes(t.status)&&t.replayVersion===1&&t.auditComplete===true&&!t.auditError&&finite(t.realizedR);
+  function stats(rows){
+    const c=rows.filter(closed).sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt));
+    const n=c.length;if(!n)return {n:0,win:null,ev:null,pf:null,dd:0,streak:0};
+    let eq=0,peak=0,dd=0,s=0,streak=0,gw=0,gl=0,wins=0;
+    for(const t of c){
+      const r=t.realizedR;eq+=r;if(eq>peak)peak=eq;if(peak-eq>dd)dd=peak-eq;
+      if(r>0){wins++;gw+=r;s=0}else{gl+=Math.abs(r);s++;if(s>streak)streak=s}
+    }
+    return {n,win:wins/n*100,ev:eq/n,pf:gl>0?gw/gl:(gw>0?Infinity:0),dd,streak};
+  }
+  function summarize(list,now,policy){
+    const own=list.filter(t=>t&&t.version===V&&(!policy||t.policySha256===policy));
+    const arms={};for(const a of ['base72','base50','sel72','sel50'])arms[a]=stats(own.filter(t=>t.arm===a));
+    const byTag=new Map();
+    for(const t of own.filter(t=>t.arm==='base72'))(byTag.get(t.tag)||byTag.set(t.tag,[]).get(t.tag)).push(t);
+    const health=[...byTag.entries()].map(([tag,rows])=>{
+      const all=stats(rows),d30=stats(rows.filter(t=>now-(t.closedAt||t.openedAt)<=30*24*H));
+      const regimes={};for(const t of rows)(regimes[t.regime]??=[]).push(t);
+      const reg=Object.fromEntries(Object.entries(regimes).map(([k,v])=>[k,stats(v)]));
+      const status=all.n<30?'研究观察':all.ev>=.12&&all.pf>=1.4&&all.win>=62?'优先验证':all.ev>=0&&all.pf>=1?'保留':all.n>=60&&all.ev<0&&all.pf<1?'淘汰候选':'暂停评估';
+      return {tag,all,d30,regimes:reg,status};
+    }).sort((a,b)=>b.all.n-a.all.n||(b.all.ev??-9)-(a.all.ev??-9));
+    return {version:V,total:own.length,active:own.filter(active).length,arms,health};
+  }
+  return Object.freeze({VERSION:V,estimate,structure,oiChange,classify,createRows,append,summarize});
+});

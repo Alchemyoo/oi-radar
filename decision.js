@@ -33,6 +33,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
 
   const LEDGER_KEY='oif_live_ledger_v3';
   const LEDGER_ARCHIVE_KEY='oif_live_ledger_archive_v3';
+  const STUDY21_KEY='oif_study21_ledger_v1';
   const LEDGER_COUNTERFACTUAL_KEY='oif_state_counterfactual_v1';
   const RESEARCH_ELIGIBLE_KEY='oif_research_eligible_v1';
   const MAX_TERMINAL_LEDGER=200;
@@ -64,6 +65,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     auditing:false,
     progress:{done:0,total:0,phase:''},
     plans:[],
+    study21:[],
     plansPolicySha256:null,
     plansStale:false,
     freezeEpoch:null,
@@ -247,6 +249,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     if(Array.isArray(cfLg))DECIDE.counterfactualLedger=cfLg;
     const reLg=JSON.parse(localStorage.getItem(RESEARCH_ELIGIBLE_KEY)||'[]');
     if(Array.isArray(reLg))DECIDE.researchEvents=reLg;
+    const s21=JSON.parse(localStorage.getItem(STUDY21_KEY)||'[]');
+    if(Array.isArray(s21))DECIDE.study21=s21;
   }catch(e){}
   syncFreezeEpoch(false);
 
@@ -424,6 +428,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       return false;
     }
   }
+  function saveStudy21(){try{localStorage.setItem(STUDY21_KEY,JSON.stringify(DECIDE.study21.slice(0,1200)))}catch(e){}}
   function saveResearchEvents(){
     try{
       if(DECIDE.researchEvents.length>MAX_RESEARCH_EVENTS){
@@ -531,7 +536,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       activeAndMain:DECIDE.ledger.slice(),
       archived:loadArchivedLedger(),
       counterfactual:DECIDE.counterfactualLedger.slice(),
-      researchEligibleEvents:DECIDE.researchEvents.slice()
+      researchEligibleEvents:DECIDE.researchEvents.slice(),
+      study21:DECIDE.study21.slice()
     };
     try{
       if(typeof Blob!=='undefined'&&typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'&&typeof document!=='undefined'&&typeof document.createElement==='function'){
@@ -1060,11 +1066,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const limFillRate=resolvedLimTrig>0?Math.max(0.35,Math.min(1,limTrades.length/resolvedLimTrig)):0.80;
     const limAvgR=limTrades.length?limTrades.reduce((a,t)=>a+t.r,0)/limTrades.length:0;
     const limWr=limTrades.length?limTrades.filter(t=>t.r>0).length/limTrades.length*100:null;
+    const limTp1Rate=limTrades.length?limTrades.filter(t=>t.tp1).length/limTrades.length*100:null;
     const limPass=limTrades.length>=2&&limWr>=55&&limAvgR>=0.02;
 
     const totalUnresolved=unresolved+limUnresolved;
     if(!trades.length){
-      return {n:0,unresolved:totalUnresolved,trig,fillRate:0,wr:null,tp1Rate:null,avgR:0,shrunkR:0,pf:null,limN:limTrades.length,limWr,limAvgR,limFillRate,limPass,pass:(!isSwing&&limPass)};
+      return {n:0,unresolved:totalUnresolved,trig,fillRate:0,wr:null,tp1Rate:null,avgR:0,shrunkR:0,pf:null,limN:limTrades.length,limWr,limTp1Rate,limAvgR,limFillRate,limPass,pass:(!isSwing&&limPass)};
     }
     const wins=trades.filter(t=>t.r>0).length;
     const tp1s=trades.filter(t=>t.tp1).length;
@@ -1089,6 +1096,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       pf,
       limN:limTrades.length,
       limWr,
+      limTp1Rate,
       limAvgR,
       limFillRate,
       limPass,
@@ -2141,6 +2149,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const formulaExpR=rawFormulaExp*fillDiscount;
     const estExpR=wfRefN>=2?Math.min(Math.max(0.05,wfRefShrunkR),formulaExpR):formulaExpR*0.85;
     if(!(estExpR>=0.05))return null;
+    const realExpR=wfRefN>=2?Math.min(wfRefShrunkR,formulaExpR):formulaExpR*0.85;
 
     const invalidNote=execMode==='limit'
       ?`挂单有效窗口 8 根 K 线；若未成交而价格先触及 ${fmtScale(tp1,entry)} 则自动撤单，严禁追单`
@@ -2163,7 +2172,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       sym:meta.sym,base:meta.base,name:meta.name,isStock:isSk,
       sectorKey:meta.sectorKey,sectorName:meta.sectorName,underlyingGroup:meta.underlyingGroup,
       tier,side,execMode,tag:archetype.tag,indepLeader,
-      score,estExpR,wf:wfStats,
+      score,estExpR,realExpR,anchor21:entry,wf:wfStats,
       close:livePx,signalAt,
       quoteSourceAt:outQuoteSourceAt,
       quoteReceivedAt:outQuoteReceivedAt,
@@ -2285,7 +2294,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     if(DECIDE.auditing)return;
     const activeMain=DECIDE.ledger.filter(t=>t.status==='pending'||t.status==='open');
     const activeCf=DECIDE.counterfactualLedger.filter(t=>t.status==='pending'||t.status==='open');
-    const active=[...activeMain,...activeCf];
+    const activeS21=DECIDE.study21.filter(t=>t.status==='pending'||t.status==='open');
+    const active=[...activeMain,...activeCf,...activeS21];
     if(!active.length||typeof LedgerAudit==='undefined'){if(manualToast)toast('当前无待核验的影子记录');return}
     DECIDE.auditing=true;
     try{
@@ -2293,7 +2303,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         now:Date.now(),concurrency:4,maxPages:4,budgetMs:30000,tp1Weight:TP1_WEIGHT,
         /* 按时间跨度取最少根数：limit<100 时权重 1，原固定 1000 权重 5 */
         fetchKlines:(sym,start,end)=>jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=5m&limit=${Math.max(1,Math.min(1000,Math.floor((end-start)/300000)+2))}&startTime=${start}&endTime=${end}`,12000),
-        onTP1:t=>{if(!t.counterfactual&&typeof rtNotifyAlert==='function')rtNotifyAlert(`${t.sym} 影子记录已达TP1（完整5m闭线，非成交回报）`)}
+        onTP1:t=>{if(!t.counterfactual&&!t.arm&&typeof rtNotifyAlert==='function')rtNotifyAlert(`${t.sym} 影子记录已达TP1（完整5m闭线，非成交回报）`)}
       });
       if(manualToast)toast(result.failed?`核验未完成 ${result.failed} 笔；已保留连续闭线进度`:`核验完成 ${result.complete} 笔，${result.waiting} 笔等待下一根闭线`);
       for(const t of active){
@@ -2308,7 +2318,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     }catch(e){
       if(manualToast)toast('账本核验失败：'+String(e.message||e));
     }finally{
-      DECIDE.auditing=false;saveLedger();if(activeCf.length)saveCounterfactualLedger();decideRender();
+      DECIDE.auditing=false;saveLedger();if(activeCf.length)saveCounterfactualLedger();if(activeS21.length)saveStudy21();decideRender();
     }
   }
 
@@ -2737,9 +2747,10 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       if(!p){return}
       try{
         const symEnc=encodeURIComponent(p.sym);
-        const [raw5,raw1]=await Promise.all([
+        const [raw5,raw1,rawOi]=await Promise.all([
           decisionGet(`${API}/fapi/v1/klines?symbol=${symEnc}&interval=5m&limit=72`,12000).catch(()=>null),
-          decisionGet(`${API}/fapi/v1/klines?symbol=${symEnc}&interval=1m&limit=90`,12000).catch(()=>null)
+          decisionGet(`${API}/fapi/v1/klines?symbol=${symEnc}&interval=1m&limit=90`,12000).catch(()=>null),
+          (typeof Study21!=='undefined'&&!p.isStock)?decisionGet(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${symEnc}&period=5m&limit=4`,8000).catch(()=>decisionGet(`${API}/futures/data/openInterestHist?symbol=${symEnc}&period=5m&limit=4`,8000)).catch(()=>null):Promise.resolve(null)
         ]);
         const nowMs=Date.now();
         const exp5End=Math.floor(nowMs/ofCore.FIVE_M_MS)*ofCore.FIVE_M_MS-1;
@@ -2801,7 +2812,9 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
           np.tp2Pct=tp2Pct;
           np.netRR1=netRR1;
           np.netRR2=netRR2;
-          np.estExpR=Math.max(0.08,+(np.estExpR*0.92).toFixed(4));
+          np.preDelayR=fin(np.realExpR)?np.realExpR:np.estExpR;
+          np.realExpR=+(np.preDelayR*0.92).toFixed(4);
+          np.estExpR=+(Math.min(np.estExpR,np.estExpR*0.92)).toFixed(4);
           np.invalidNote=`1m临盘逆流保护已转回踩挂单（有效窗 8 根 K 线）；若未成交而价格先触及 ${fmtScale(np.tp1,limEntry)} 则自动撤单，严禁追单`;
           effReason=comb.reason.replace('建议将市价候选转为回踩限价挂单',`已将市价候选转为回踩限价挂单 (${fmtScale(limEntry,p.entry)})`);
           delayed++;
@@ -2829,6 +2842,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         np.tier=nextTier;
         const usedF5=comb.flow5m||null;
         const usedF1=comb.flow1m||null;
+        if(typeof Study21!=='undefined'){np.structure21=Study21.structure(c5,nowMs,p.side);np.oi21=Study21.oiChange(rawOi,p.sym,nowMs)}
         np.microFlow={
           usable:true,
           verified:!!comb.verified,
@@ -2842,6 +2856,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
           microVwap:usedF5?usedF5.microVwap:null,
           passiveAbsorption:!!(usedF5&&usedF5.passiveAbsorption),
           deltaInflection:!!(usedF5&&usedF5.deltaInflection),
+          asOf5m:usedF5&&fin(usedF5.asOf)?usedF5.asOf:null,
           pressure:pressureMeta,
           _flow5m:usedF5
         };
@@ -3267,6 +3282,14 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         recordBlockedCounterfactuals(blockedByState);
         for(const bp of blockedByState)recordResearchEligibleEvent(bp,{ok:false,reason:'state_gate_blocked'});
       }
+      if(typeof Study21!=='undefined'&&rawFound.length){
+        const now21=Date.now();
+        for(const p of rawFound){
+          p.study21=Study21.classify(p,now21);
+          if(fin(p.study21.estimate.ev))p.realExpR=+p.study21.estimate.ev.toFixed(4);
+          if(fin(p.realExpR))p.estExpR=+p.realExpR.toFixed(4);
+        }
+      }
       /* 终极风控兜底：等额模式下再次逐笔核验有效计划风险 <= maxLossUsd，绝不放行任何超额止损单 */
       const fmFinal=fixedMarginRiskBudget();
       if(fmFinal&&rawFound.length){
@@ -3305,6 +3328,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       const effAutoMode=DECIDE.autoTrackMode||'bucket_cap';
       let newAutoS=0;
       const added=new Set();
+      if(typeof Study21!=='undefined'&&!policyDrifted&&div.plans.length){
+        const now21=Date.now(),rows21=[];
+        for(const p of div.plans)rows21.push(...Study21.createRows(p,now21,DECIDE.style,scanPolicySha));
+        const merged=Study21.append(DECIDE.study21,rows21);
+        if(merged.added){DECIDE.study21=merged.next;saveStudy21()}
+      }
       if(effAutoMode!=='off'&&!policyDrifted){
         for(const p of div.plans){
           const eligible=effAutoMode==='all_signals'?true:(p.slotRank>0);
@@ -3449,6 +3478,17 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     else toast(txt);
   }
 
+  function renderStudy21Card(){
+    if(typeof Study21==='undefined')return '';
+    const s=Study21.summarize(DECIDE.study21,Date.now(),currentPolicySha256());
+    const fmt=(v,u='')=>fin(v)?v.toFixed(u==='%'?1:2)+u:'—';
+    const rows=[['base72','2.0 基准 72%/48h'],['base50','退出对照 50%/24h'],['sel72','2.1 精选 72%/48h'],['sel50','2.1 精选 50%/24h']].map(([k,n])=>{const a=s.arms[k];return `<tr><td>${n}</td><td>${a.n}</td><td>${fmt(a.win,'%')}</td><td>${fmt(a.ev,'R')}</td><td>${a.pf===Infinity?'∞':fmt(a.pf)}</td><td>${fmt(a.dd,'R')}</td></tr>`}).join('');
+    const health=s.health.length?s.health.map(h=>`<tr><td>${esc(h.tag||'未命名')}</td><td>${h.all.n}</td><td>${fmt(h.all.win,'%')}</td><td>${fmt(h.all.ev,'R')}</td><td>${h.all.pf===Infinity?'∞':fmt(h.all.pf)}</td><td>${h.all.streak}</td><td>${fmt(h.d30.win,'%')}</td><td>${esc(h.status)}</td></tr>`).join(''):'<tr><td colspan="8" class="mut">当前政策尚未积累 2.1 已结对照样本（目标前向 ≥100 笔再评估）</td></tr>';
+    return `<details class="card" id="dcStudy21" open style="margin-top:10px;padding:10px 13px"><summary><b>2.1 双组对照与策略健康度</b> · 已录 ${s.total} 笔（活跃 ${s.active}）</summary>`+
+      `<p class="mut" style="margin:6px 0 8px;font-size:11.5px">仅记录波段加密同源已闭线前向影子对照；不改旧账本，不承诺胜率或收益。7个月 1h 代理回放（214天/1321笔）均值为负，实效待独立前向样本验证。</p>`+
+      `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>对照队列</th><th>已结</th><th>净胜率</th><th>均期望</th><th>PF</th><th>最大回撤</th></tr></thead><tbody>${rows}</tbody></table></div>`+
+      `<div style="overflow-x:auto;margin-top:8px"><table class="tbl"><thead><tr><th>战法</th><th>已结</th><th>净胜率</th><th>均期望</th><th>PF</th><th>连亏</th><th>近30天</th><th>状态</th></tr></thead><tbody>${health}</tbody></table></div></details>`;
+  }
   function renderLedgerSection(lgSum){
     const rows=DECIDE.ledger.slice(0,20);
     const wrTxt=lgSum.wr!=null?lgSum.wr.toFixed(0)+'%':'—';
@@ -3586,6 +3626,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
 
     const allFiltered=DECIDE.plans.filter(p=>{
       if(DECIDE.sideFilter==='s_tier')return p.tier==='S';
+      if(DECIDE.sideFilter==='focus21')return !!p.study21?.selected;
       if(DECIDE.sideFilter==='long')return p.side==='long';
       if(DECIDE.sideFilter==='short')return p.side==='short';
       if(DECIDE.sideFilter==='market')return p.execMode==='market';
@@ -3595,6 +3636,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const hiddenMore=Math.max(0,allFiltered.length-shown.length);
 
     const cntS=DECIDE.plans.filter(p=>p.tier==='S').length;
+    const cnt21=DECIDE.plans.filter(p=>p.study21?.selected).length;
     const cntLong=DECIDE.plans.filter(p=>p.side==='long').length;
     const cntShort=DECIDE.plans.filter(p=>p.side==='short').length;
     const cntMkt=DECIDE.plans.filter(p=>p.execMode==='market').length;
@@ -3664,6 +3706,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       `<div class="row" style="gap:8px;justify-content:space-between">`+
         `<div class="seg" ${DECIDE.plans.length?'':'hidden'}>`+
           `<button type="button" data-dc-sd="all" class="${DECIDE.sideFilter==='all'?'on':''}">全部合格 (${DECIDE.plans.length})</button>`+
+          `<button type="button" data-dc-sd="focus21" class="${DECIDE.sideFilter==='focus21'?'on':''}">2.1 精选 (${cnt21})</button>`+
           `<button type="button" data-dc-sd="s_tier" class="${DECIDE.sideFilter==='s_tier'?'on':''}">S 级 (${cntS})</button>`+
           `<button type="button" data-dc-sd="market" class="${DECIDE.sideFilter==='market'?'on':''}">现价计划 (${cntMkt})</button>`+
           `<button type="button" data-dc-sd="long" class="${DECIDE.sideFilter==='long'?'on':''}">🟢 做多 (${cntLong})</button>`+
@@ -3752,7 +3795,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
               `${slotBadge}`+
             `</div>`+
             `<div class="dc-score">`+
-              `<span class="dc-ev-pill" title="扣除双边手续费与实时盘口点差后的单笔先验数学期望">期望 +${p.estExpR.toFixed(2)}R/笔</span>`+
+              (p.study21?`<span class="dc-setup-tag" title="实验分 ${p.study21.score}/100（非胜率） · 资金 ${esc(p.study21.behavior)} · ${esc(p.study21.estimate.confidence)}可信度(${p.study21.estimate.n}笔)">2.1 ${esc(p.study21.grade)} · ${esc(p.study21.state)}</span>`:'')+
+              `<span class="dc-ev-pill" title="已取消收益保底；历史样本不足时为低可信度先验估算">期望 ${p.estExpR>=0?'+':''}${p.estExpR.toFixed(2)}R/笔</span>`+
               `评分 <b>${p.score}</b><small>/100</small>`+
             `</div>`+
           `</div>`+
@@ -3805,7 +3849,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       }
     }
 
-    html+=renderLedgerSection(lgSum);
+    html+=renderLedgerSection(lgSum)+renderStudy21Card();
     html+=`<details class="card dc-playbook" style="margin-top:10px;padding:10px 13px">`+
       `<summary><b>风险预算与模拟核算规则</b></summary>`+
       `<div class="dc-rules-grid" style="margin-top:8px">`+
@@ -3817,7 +3861,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     `</details>`;
 
     const book=$('#reviewBook'),study=$('#reviewStudy');
-    const wasOpen=$('#dcLedgerFold')?.open??true,reportOpen=$('#dcStateReport')?.open;
+    const wasOpen=$('#dcLedgerFold')?.open??true,reportOpen=$('#dcStateReport')?.open,s21Open=$('#dcStudy21')?.open??true;
     if(book)book.replaceChildren();
     host.innerHTML=html;
     const go=$('#goReview');if(go)go.onclick=()=>layoutNavigate('review');
@@ -3996,6 +4040,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     if(typeof MarketStateUi!=='undefined')MarketStateUi.render(host,DECIDE,shown);
     if(book&&lgFold){
       lgFold.open=wasOpen;book.append(lgFold);
+      const s21=$('#dcStudy21');if(s21){s21.open=s21Open;book.append(s21)}
       const report=$('#dcStateReport');if(report){report.open=!!reportOpen;book.append(report)}
       const rules=host.querySelector('.dc-playbook');if(rules)book.append(rules);
     }
@@ -4018,4 +4063,5 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
   root.refinePlansWithMetaLabel=refinePlansWithMetaLabel;
   root.exportFullLedgerJson=exportFullLedgerJson;
   root.getSelfReviewAnalysis=getSelfReviewAnalysis;
+  root.auditLedgerTrades=auditLedgerTrades;
 })(typeof globalThis!=='undefined'?globalThis:window);

@@ -24,7 +24,7 @@
           if(Date.now()>deadline)throw Error('核验时间预算已用尽，游标保留至已处理闭线');
           const rows=await opts.fetchKlines(t.sym,next,lastEnd);
           if(!Array.isArray(rows)||!rows.length)throw Error('待核验区间无完整K线');
-          const replay=Replay.applyBars(t,rows,{now,intervalMs:IV,tp1Weight:opts.tp1Weight??0.72});
+          const replay=Replay.applyBars(t,rows,{now,intervalMs:IV,tp1Weight:t.tp1Weight??opts.tp1Weight??0.72,maxHoldMs:t.maxHoldMs});
           if(replay.error)throw Error(replay.error.message);
           if(replay.changed)Object.assign(t,replay.trade);
           if(!active(t)){t.auditComplete=true;break}

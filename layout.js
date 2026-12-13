@@ -67,7 +67,7 @@ function layoutNavigate(v,restore=false){
   const parent=v==='detail'?(Layout.returnTo?.view||'market'):v;
   const active=workspaceFor(parent);
   $$('#tabbar button').forEach(b=>{const on=b.dataset.v===active;b.classList.toggle('on',on);b.setAttribute('aria-current',on?'page':'false')});
-  $('#hdr h1').textContent={detail:'单币作战室',decide:'OI Radar 2.0',market:'市场',cg:'资金',review:'复盘'}[v]||{market:'市场',cg:'资金',review:'复盘'}[active];
+  $('#hdr h1').textContent={detail:'单币作战室',decide:'OI Radar 2.1',market:'市场',cg:'资金',review:'复盘'}[v]||{market:'市场',cg:'资金',review:'复盘'}[active];
   const strip=$('#workspaceSwitch');
   strip.hidden=v==='detail'||!workspaces[active];
   strip.replaceChildren();
