@@ -1,0 +1,15 @@
+[Unit]
+Description=OI Radar 2.1 headless 24/7 shadow collector & 5m verifier (paper only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/alpha-card/oi-radar
+Environment=SHADOW_STYLE=swing
+Environment=SHADOW_SCOPE=crypto
+Environment=SHADOW_AUTO_TRACK=bucket_cap
+ExecStart=/opt/alpha-card/oi-radar/tools/tokyo/shadow-runner.sh
+TimeoutStartSec=300
+Nice=5

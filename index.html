@@ -460,7 +460,7 @@ input[type=number]{text-align:right}
 <script src="orderflow.js?v=20261213-mb1-r203"></script>
 <script src="meta-label.js?v=20261208-p0opt1-r203"></script>
 <script src="study21.js?v=20261213-v21"></script>
-<script src="decision.js?v=20261213-v21"></script>
+<script src="decision.js?v=20261213-v21-daemon1"></script>
 <script src="validation-view.js?v=20261208-acc5-r203"></script>
 <script>
 'use strict';
@@ -560,7 +560,8 @@ const activeRequests=new Set();
 const SNAPSHOT_DATA_FILES=new Set([
   'cg-snapshot.json','cap-snapshot.json','gex-snapshot.json',
   'hl-whale-cache.json','alpha-card-cache.json','oi-radar-live.json',
-  'multi-oi-snapshot.json','validation.json','meta-label-model.json'
+  'multi-oi-snapshot.json','validation.json','meta-label-model.json',
+  'shadow-daemon-snapshot.json'
 ]);
 const SNAPSHOT_DATA_BASE='https://raw.githubusercontent.com/Alchemyoo/oi-radar/data/';
 function resolveSnapshotUrl(url){

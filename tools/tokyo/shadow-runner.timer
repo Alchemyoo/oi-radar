@@ -1,0 +1,10 @@
+[Unit]
+Description=Run OI Radar 2.1 headless shadow collector every 15m (+1m after 15m bar close)
+
+[Timer]
+OnCalendar=*-*-* *:01,16,31,46:00
+RandomizedDelaySec=10
+Persistent=true
+
+[Install]
+WantedBy=timers.target

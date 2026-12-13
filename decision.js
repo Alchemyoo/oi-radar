@@ -66,6 +66,10 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     progress:{done:0,total:0,phase:''},
     plans:[],
     study21:[],
+    daemonSnap:null,
+    daemonSnapLoading:false,
+    daemonSnapErr:'',
+    daemonSnapAt:0,
     plansPolicySha256:null,
     plansStale:false,
     freezeEpoch:null,
@@ -3478,6 +3482,58 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     else toast(txt);
   }
 
+  async function loadDaemonShadowSnap(force){
+    if(DECIDE.daemonSnapLoading)return DECIDE.daemonSnap;
+    const now=Date.now();
+    if(!force&&DECIDE.daemonSnap&&now-DECIDE.daemonSnapAt<120000)return DECIDE.daemonSnap;
+    DECIDE.daemonSnapLoading=true;DECIDE.daemonSnapErr='';
+    try{
+      const url='shadow-daemon-snapshot.json?v='+Math.floor(now/60000);
+      const d=await jget(url,12000,{cache:'no-store'});
+      if(d&&d.schema==='oi-shadow-daemon-v1'){
+        DECIDE.daemonSnap=d;DECIDE.daemonSnapAt=now;
+      }else{
+        DECIDE.daemonSnapErr='快照格式不匹配';
+      }
+    }catch(e){
+      DECIDE.daemonSnapErr=String(e?.message||e||'暂无远程快照');
+    }finally{
+      DECIDE.daemonSnapLoading=false;
+      if($('#reviewBook'))decideRender();
+    }
+    return DECIDE.daemonSnap;
+  }
+  function renderDaemonShadowCard(){
+    const d=DECIDE.daemonSnap;
+    const fmt=(v,u='')=>fin(v)?v.toFixed(u==='%'?1:2)+u:'—';
+    const fmtAgo=ts=>{
+      if(!fin(ts))return '—';
+      const mins=Math.max(0,Math.round((Date.now()-ts)/60000));
+      return mins<60?`${mins}分钟前`:`${(mins/60).toFixed(1)}小时前`;
+    };
+    if(!d){
+      const msg=DECIDE.daemonSnapLoading?'正在读取 Tokyo 24h 影子快照…':(DECIDE.daemonSnapErr?`暂未读取到 Tokyo 24h 快照（${esc(DECIDE.daemonSnapErr)}）`:'尚未同步 Tokyo 24h 影子快照');
+      return `<details class="card" id="dcDaemonShadow" open style="margin-top:10px;padding:10px 13px"><summary><b>🛰️ Tokyo 24h 自动影子收集（纯模拟）</b> · <small class="mut">${msg}</small></summary>`+
+        `<div class="row" style="justify-content:space-between;align-items:center;margin-top:8px;gap:8px"><span class="mut" style="font-size:11.5px">由 tokyo VPS 每 15 分钟无头运行相同 2.1 引擎并推送至 data 分支；仅纸面模拟核验，不发实盘单。</span><button type="button" class="btn mini" id="dcRefreshDaemon" ${DECIDE.daemonSnapLoading?'disabled':''}>↻ 刷新远程进度</button></div></details>`;
+    }
+    const ms=d.mainSummary||{},s21=d.study21Summary||{},run=d.run||{},arms=s21.arms||{};
+    const armRows=[['base72','2.0 基准 72%/48h'],['base50','退出对照 50%/24h'],['sel72','2.1 精选 72%/48h'],['sel50','2.1 精选 50%/24h']].map(([k,n])=>{
+      const a=arms[k]||{n:0};
+      return `<tr><td>${n}</td><td>${a.n||0}</td><td>${fmt(a.win,'%')}</td><td>${fmt(a.ev,'R')}</td><td>${a.pf===Infinity?'∞':fmt(a.pf)}</td><td>${fmt(a.dd,'R')}</td></tr>`;
+    }).join('');
+    const recent=(d.recentMain||[]).slice(0,8).map(t=>`<tr><td>${esc(t.base||t.sym)}</td><td>${t.side==='long'?'多':'空'}/${t.execMode==='limit'?'限':'市'}</td><td>${esc(t.status||'')}</td><td>${fin(t.entry)?fmtScale(t.entry,t.entry):'—'}</td><td>${fin(t.realizedR)?(t.realizedR>=0?'+':'')+t.realizedR.toFixed(2)+'R':(fin(t.floatR)?(t.floatR>=0?'+':'')+t.floatR.toFixed(2)+'R':'—')}</td><td>${esc(t.tag||'')}</td></tr>`).join('')
+      ||'<tr><td colspan="6" class="mut">Tokyo 守护进程已启动，正在等待首个合格信号触发</td></tr>';
+    const pol=String(d.policy?.policySha256||'').slice(0,8)||'—';
+    return `<details class="card" id="dcDaemonShadow" open style="margin-top:10px;padding:10px 13px">`+
+      `<summary><b>🛰️ Tokyo 24h 自动影子收集（纯模拟）</b> · 更新于 ${fmtAgo(d.updatedAt)} · 已跑 ${run.runsTotal||1} 轮 · 主账本已结 ${ms.verifiedCnt||0} / 活跃 ${ms.activeCnt||0} · 2.1 对照 ${s21.total||0} 笔</summary>`+
+      `<div class="row" style="justify-content:space-between;align-items:center;margin:8px 0;gap:8px;flex-wrap:wrap">`+
+        `<span class="mut" style="font-size:11.5px">时间 ${esc((d.updatedAtIso||'').replace('T',' ').slice(0,16))} UTC · 政策 <code>${esc(pol)}</code> · 本轮扫描 ${run.scanned||0} 币 / 合格 ${run.plansFound||0} · 主账本胜率 ${fmt(ms.winRate,'%')} / PF ${fmt(ms.usdPf)} / 策略 ${fin(ms.strategyTotR)?(ms.strategyTotR>=0?'+':'')+ms.strategyTotR.toFixed(2)+'R':'—'}${run.err?` · ⚠️ ${esc(run.err)}`:''}</span>`+
+        `<button type="button" class="btn mini" id="dcRefreshDaemon" ${DECIDE.daemonSnapLoading?'disabled':''}>↻ 刷新远程进度</button>`+
+      `</div>`+
+      `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Tokyo 2.1 对照队列</th><th>已结</th><th>净胜率</th><th>均期望</th><th>PF</th><th>最大回撤</th></tr></thead><tbody>${armRows}</tbody></table></div>`+
+      `<div style="overflow-x:auto;margin-top:8px"><table class="tbl"><thead><tr><th>近期主账本</th><th>方向</th><th>状态</th><th>入场</th><th>净R</th><th>战法</th></tr></thead><tbody>${recent}</tbody></table></div>`+
+    `</details>`;
+  }
   function renderStudy21Card(){
     if(typeof Study21==='undefined')return '';
     const s=Study21.summarize(DECIDE.study21,Date.now(),currentPolicySha256());
@@ -3849,7 +3905,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       }
     }
 
-    html+=renderLedgerSection(lgSum)+renderStudy21Card();
+    html+=renderLedgerSection(lgSum)+renderDaemonShadowCard()+renderStudy21Card();
     html+=`<details class="card dc-playbook" style="margin-top:10px;padding:10px 13px">`+
       `<summary><b>风险预算与模拟核算规则</b></summary>`+
       `<div class="dc-rules-grid" style="margin-top:8px">`+
@@ -3861,10 +3917,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     `</details>`;
 
     const book=$('#reviewBook'),study=$('#reviewStudy');
-    const wasOpen=$('#dcLedgerFold')?.open??true,reportOpen=$('#dcStateReport')?.open,s21Open=$('#dcStudy21')?.open??true;
+    const wasOpen=$('#dcLedgerFold')?.open??true,reportOpen=$('#dcStateReport')?.open,s21Open=$('#dcStudy21')?.open??true,daemonOpen=$('#dcDaemonShadow')?.open??true;
     if(book)book.replaceChildren();
     host.innerHTML=html;
     const go=$('#goReview');if(go)go.onclick=()=>layoutNavigate('review');
+    const refDaemonBtn=$('#dcRefreshDaemon');
+    if(refDaemonBtn)refDaemonBtn.onclick=()=>loadDaemonShadowSnap(true);
 
     const lgFold=$('#dcLedgerFold');
     if(lgFold)lgFold.ontoggle=()=>{DECIDE.ledgerOpen=lgFold.open};
@@ -4040,9 +4098,11 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     if(typeof MarketStateUi!=='undefined')MarketStateUi.render(host,DECIDE,shown);
     if(book&&lgFold){
       lgFold.open=wasOpen;book.append(lgFold);
+      const dm=$('#dcDaemonShadow');if(dm){dm.open=daemonOpen;book.append(dm)}
       const s21=$('#dcStudy21');if(s21){s21.open=s21Open;book.append(s21)}
       const report=$('#dcStateReport');if(report){report.open=!!reportOpen;book.append(report)}
       const rules=host.querySelector('.dc-playbook');if(rules)book.append(rules);
+      if(!DECIDE.daemonSnap&&!DECIDE.daemonSnapLoading&&!DECIDE.daemonSnapErr&&typeof jget==='function')loadDaemonShadowSnap(false);
     }
     if(study&&typeof ValidationView!=='undefined')ValidationView.mountValidationCard('reviewStudy','v4ValDecide',false);
   }
