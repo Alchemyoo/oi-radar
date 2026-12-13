@@ -321,6 +321,92 @@
     });
   }
 
+  /* 清算热力图因果近似模型（OI 增量 × 杠杆档位 [5/10/25/50/100]x 反推并按后续扫破衰减，显式标注近似口径） */
+  function computeHeatmap(bars1h,oiHist,opts){
+    opts=opts||{};
+    const levs=Array.isArray(opts.levs)&&opts.levs.length?opts.levs:[5,10,25,50,100];
+    const bins=Math.max(12,Math.min(72,Number(opts.bins)||32));
+    const lookback=Math.max(12,Math.min(240,Number(opts.lookback)||144));
+    const bandPct=fin(opts.bandPct)&&opts.bandPct>0?opts.bandPct:0.22;
+    const decayOnSweep=opts.decayOnSweep!==false;
+    const asOf=fin(opts.asOf)?opts.asOf:Infinity;
+    const bars=(Array.isArray(bars1h)?bars1h:[])
+      .filter(b=>b&&fin(b.t)&&fin(b.c)&&b.c>0&&(!fin(b.endT)||b.endT<=asOf)&&b.t<=asOf)
+      .slice().sort((a,b)=>a.t-b.t).slice(-lookback);
+    const ois=(Array.isArray(oiHist)?oiHist:[])
+      .filter(o=>o&&fin(o.t)&&o.t<=asOf&&(fin(o.oiv)||fin(o.oi)))
+      .slice().sort((a,b)=>a.t-b.t);
+    if(bars.length<2||ois.length<2){
+      return {ok:false,model:'oi_leverage_approx',disclaimer:'基于 OI 正向增量与杠杆档位近似推演，非交易所真实强平账本',asOf:Number.isFinite(asOf)?asOf:null,refPx:bars.at(-1)?.c||null,buckets:[],topAbove:[],topBelow:[],totalActiveLongUsd:0,totalActiveShortUsd:0};
+    }
+    const oiMap=new Map();
+    for(const o of ois)oiMap.set(o.t,o);
+    const findOiAt=t=>{
+      if(oiMap.has(t))return oiMap.get(t);
+      let best=null,bestD=3600001;
+      for(const o of ois){const d=Math.abs(o.t-t);if(d<bestD){bestD=d;best=o}}
+      return best;
+    };
+    const sumInv=levs.reduce((a,lv)=>a+(lv>0?1/lv:0),0)||1;
+    const refPx=bars[bars.length-1].c;
+    const lo=refPx*(1-bandPct),hi=refPx*(1+bandPct),step=(hi-lo)/bins;
+    const bkts=Array.from({length:bins},(_,idx)=>({
+      index:idx,price:lo+(idx+0.5)*step,low:lo+idx*step,high:lo+(idx+1)*step,
+      longUsd:0,shortUsd:0,totalUsd:0,domLev:null,_levUsd:new Map()
+    }));
+    const addPocket=(px,side,usd,lv)=>{
+      if(!(px>=lo&&px<=hi&&usd>0))return;
+      const idx=Math.min(bins-1,Math.max(0,Math.floor((px-lo)/step)));
+      const b=bkts[idx];
+      if(side==='long')b.longUsd+=usd;else b.shortUsd+=usd;
+      b.totalUsd+=usd;
+      b._levUsd.set(lv,(b._levUsd.get(lv)||0)+usd);
+    };
+    for(let i=1;i<bars.length;i++){
+      const oCur=findOiAt(bars[i].t),oPrev=findOiAt(bars[i-1].t);
+      if(!oCur||!oPrev||oCur.t===oPrev.t)continue;
+      const vCur=fin(oCur.oiv)&&oCur.oiv>0?oCur.oiv:(oCur.oi*bars[i].c);
+      const vPrev=fin(oPrev.oiv)&&oPrev.oiv>0?oPrev.oiv:(oPrev.oi*bars[i-1].c);
+      const dOi=vCur-vPrev;
+      if(!(dOi>0))continue;
+      const c=bars[i].c;
+      for(const lv of levs){
+        if(!(lv>1))continue;
+        const shareUsd=dOi*((1/lv)/sumInv);
+        const pxL=c*(1-1/lv),pxS=c*(1+1/lv);
+        let sweptL=false,sweptS=false;
+        if(decayOnSweep){
+          for(let j=i+1;j<bars.length;j++){
+            if(bars[j].l<=pxL)sweptL=true;
+            if(bars[j].h>=pxS)sweptS=true;
+            if(sweptL&&sweptS)break;
+          }
+        }
+        if(!sweptL)addPocket(pxL,'long',shareUsd,lv);
+        if(!sweptS)addPocket(pxS,'short',shareUsd,lv);
+      }
+    }
+    let peakUsd=0,totalLong=0,totalShort=0;
+    for(const b of bkts){
+      totalLong+=b.longUsd;totalShort+=b.shortUsd;
+      if(b.totalUsd>peakUsd)peakUsd=b.totalUsd;
+      let topL=null,topV=-1;
+      for(const [lv,u] of b._levUsd.entries())if(u>topV){topV=u;topL=lv}
+      b.domLev=topL;
+      delete b._levUsd;
+    }
+    const clean=bkts.filter(b=>b.totalUsd>0).map(b=>({...b,intensity:peakUsd>0?+(b.totalUsd/peakUsd).toFixed(4):0}));
+    const topAbove=clean.filter(b=>b.price>refPx&&b.shortUsd>0).sort((a,b)=>b.shortUsd-a.shortUsd).slice(0,5);
+    const topBelow=clean.filter(b=>b.price<refPx&&b.longUsd>0).sort((a,b)=>b.longUsd-a.longUsd).slice(0,5);
+    return {
+      ok:true,model:'oi_leverage_approx',
+      disclaimer:'基于 OI 正向增量与杠杆档位近似推演并按已闭合扫盘极值衰减，非交易所真实强平账本',
+      asOf:bars[bars.length-1].endT??bars[bars.length-1].t,refPx,peakUsd,
+      totalActiveLongUsd:totalLong,totalActiveShortUsd:totalShort,
+      buckets:clean,topAbove,topBelow
+    };
+  }
+
   const singleton=create();
-  return Object.freeze({...singleton,create,parseOne,WS_URL});
+  return Object.freeze({...singleton,create,parseOne,computeHeatmap,WS_URL});
 });

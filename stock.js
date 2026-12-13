@@ -189,6 +189,36 @@
     return null;
   }
 
+  const GEX_EXPIRY_ENUM=Object.freeze(['0','1','w1','M1','ALL']);
+  const GEX_GROUP_ENUM=Object.freeze(['p','c','oi','gex','dex']);
+  const NAS100_QQQ_SCALE=41.13;
+
+  function computeGexScale(opts){
+    opts=opts||{};
+    const isCurated=opts.match==='curated'||opts.curated===true;
+    const underlying=String(opts.underlying||'').toUpperCase();
+    const uwSym=String(opts.uwSymbol||opts.uw_symbol||'').toUpperCase();
+    if(isCurated&&(!(opts.scopeSpot>0)||!(opts.gexSpot>0)))return {supported:false,scale:1,reason:'无法获取标的现价，暂不绘制关键位'};
+    if(isCurated&&underlying==='NAS100'&&uwSym==='QQQ')return {supported:true,scale:NAS100_QQQ_SCALE};
+    if(opts.scopeSpot>0&&opts.gexSpot>0)return {supported:true,scale:opts.scopeSpot/opts.gexSpot};
+    return {supported:true,scale:1};
+  }
+
+  function scaleGexMetrics(row,scale){
+    const sc=(typeof scale==='number'&&Number.isFinite(scale)&&scale>0)?scale:1;
+    const gexNum=v=>(typeof v==='number'&&Number.isFinite(v))?(v*sc*sc*0.01):null;
+    const dexNum=v=>(typeof v==='number'&&Number.isFinite(v))?(v*sc):null;
+    const oiNum=v=>(typeof v==='number'&&Number.isFinite(v))?v:null;
+    return {
+      net_gex:gexNum(row?.net_gex??row?.netGex),
+      abs_gex:gexNum(row?.abs_gex??row?.absGex),
+      net_dex:dexNum(row?.net_dex??row?.netDex),
+      net_oi:oiNum(row?.net_oi??row?.netOi),
+      call_oi:oiNum(row?.call_oi??row?.callOi),
+      put_oi:oiNum(row?.put_oi??row?.putOi)
+    };
+  }
+
   function gexMainExpUtcMs(row){
     const exp=String(row?.mainExp||'');
     const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(exp);
@@ -208,7 +238,17 @@
     return row;
   }
 
-  /* 浏览器直连 Deribit CORS 实时刷新 BTC/ETH/SOL 期权 GEX（沿用轻量 BS Gamma 与零点翻转） */
+  function gexSliceOf(sym,expiry='ALL',maxAgeMs=6*3600000,now=Date.now()){
+    const row=gexFreshOf(sym,maxAgeMs,now);
+    if(!row)return null;
+    const key=GEX_EXPIRY_ENUM.includes(expiry)?expiry:'ALL';
+    if(row.byExpiry&&row.byExpiry[key]){
+      return {...row,...row.byExpiry[key],expiry:key};
+    }
+    return {...row,expiry:'ALL'};
+  }
+
+  /* 浏览器直连 Deribit CORS 实时刷新 BTC/ETH/SOL/XRP 期权 GEX（含 5 主位、多到期切片与次级梯队） */
   function _bsGammaDelta(spot,k,tYrs,iv,isCall){
     if(!(spot>0&&k>0&&tYrs>0&&iv>0))return [0,0];
     const ivc=Math.max(0.05,Math.min(4.0,iv)),tEff=Math.max(1/365,tYrs),sq=Math.sqrt(tEff);
@@ -219,13 +259,178 @@
     const cdf=d1>=0?cdf1:(1-cdf1);
     return [pdf/(spot*ivc*sq),isCall?cdf:(cdf-1)];
   }
+
+  function selectGexExpiryContracts(contracts,expiry='ALL',nowMs=Date.now()){
+    if(!Array.isArray(contracts)||!contracts.length)return {picked:[],expiryLabel:'ALL'};
+    const key=GEX_EXPIRY_ENUM.includes(expiry)?expiry:'ALL';
+    const exps=[...new Set(contracts.map(c=>c.exp))].sort();
+    if(key==='ALL'||!exps.length)return {picked:contracts,expiryLabel:'ALL'};
+    const todayStr=new Date(nowMs).toISOString().slice(0,10);
+    let target=exps[0];
+    if(key==='0')target=exps[0];
+    else if(key==='1')target=exps.length>1?exps[1]:exps[0];
+    else if(key==='w1'){
+      const wMax=new Date(nowMs+7*86400000).toISOString().slice(0,10);
+      const cand=exps.filter(e=>e>=todayStr&&e<=wMax);
+      target=cand[0]||exps[0];
+    }else if(key==='M1'){
+      const mMax=new Date(nowMs+30*86400000).toISOString().slice(0,10);
+      const cand=exps.filter(e=>e>=todayStr&&e<=mMax);
+      target=cand[0]||exps[exps.length-1];
+    }
+    return {picked:contracts.filter(c=>c.exp===target),expiryLabel:target};
+  }
+
+  function aggregateGexSlice(contracts,spot,sym,expiryKey,expiryLabel,nowMs){
+    if(!contracts.length||!(spot>0))return null;
+    /* sMap row: [callOi, putOi, netGex$, callGex$, putGex$, absGex$, netDex$] */
+    const sMap=new Map(),eMap=new Map();
+    for(const c of contracts){
+      const k=c.k,oi=c.oi,gex=oi*c.gam*spot*spot*0.01,sg=c.isCall?gex:-gex;
+      const dex=oi*c.delta*spot*(c.isCall?1:-1);
+      const cur=sMap.get(k)||[0,0,0,0,0,0,0];
+      cur[5]+=gex;cur[6]+=dex;
+      if(c.isCall){cur[0]+=oi;cur[2]+=sg;cur[3]+=gex}else{cur[1]+=oi;cur[2]+=sg;cur[4]+=gex}
+      sMap.set(k,cur);
+      let em=eMap.get(c.exp);
+      if(!em){em={c:0,p:0,koi:new Map(),kcg:new Map(),kpg:new Map()};eMap.set(c.exp,em)}
+      const kp=em.koi.get(k)||[0,0];
+      if(c.isCall){em.c+=oi;kp[0]+=oi;em.kcg.set(k,(em.kcg.get(k)||0)+gex)}
+      else{em.p+=oi;kp[1]+=oi;em.kpg.set(k,(em.kpg.get(k)||0)+gex)}
+      em.koi.set(k,kp);
+    }
+    const allKs=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.65);
+    if(!allKs.length)return null;
+    const cwKs=allKs.filter(k=>k>=spot*0.98),pwKs=allKs.filter(k=>k<=spot*1.02);
+    const cw=(cwKs.length?cwKs:allKs).reduce((a,b)=>(sMap.get(b)[3]*1e-6+sMap.get(b)[0]*1e-3)>(sMap.get(a)[3]*1e-6+sMap.get(a)[0]*1e-3)?b:a);
+    const pw=(pwKs.length?pwKs:allKs).reduce((a,b)=>(sMap.get(b)[4]*1e-6+sMap.get(b)[1]*1e-3)>(sMap.get(a)[4]*1e-6+sMap.get(a)[1]*1e-3)?b:a);
+    const maxPosGex=allKs.reduce((a,b)=>sMap.get(b)[2]>sMap.get(a)[2]?b:a);
+    const maxNegGex=allKs.reduce((a,b)=>sMap.get(b)[2]<sMap.get(a)[2]?b:a);
+    let netGex=0,totC=0,totP=0;for(const v of sMap.values()){totC+=v[0];totP+=v[1];netGex+=v[2]}
+
+    const act=contracts.slice().sort((a,b)=>b.oi-a.oi).slice(0,320);
+    const gv=[];for(let gi=0;gi<31;gi++){const st=spot*0.65+(spot*0.70)*gi/30;let gs=0;for(const c of act){const [g]=_bsGammaDelta(st,c.k,c.tYrs,c.iv,c.isCall);gs+=(c.isCall?1:-1)*c.oi*g*st*st*0.01}gv.push([st,gs])}
+    let hvl=null,bd=1e18;for(let gi=0;gi<gv.length-1;gi++){const [s1,g1]=gv[gi],[s2,g2]=gv[gi+1];if((g1<=0&&g2>=0)||(g1>=0&&g2<=0)){const dn=Math.abs(g1)+Math.abs(g2);const sx=dn>0?s1+(s2-s1)*Math.abs(g1)/dn:(s1+s2)/2;if(Math.abs(sx-spot)<bd){bd=Math.abs(sx-spot);hvl=sx}}}
+
+    const calcMp=(koiMap)=>{
+      const allK=[...koiMap.keys()].sort((a,b)=>a-b);
+      if(!allK.length)return null;
+      let bestK=allK[0],bestLoss=Infinity;
+      for(const ps of allK){
+        let loss=0;
+        for(const [kk,[co,po]] of koiMap.entries()){if(ps>kk)loss+=(ps-kk)*co;else if(ps<kk)loss+=(kk-ps)*po}
+        if(loss<bestLoss){bestLoss=loss;bestK=ps}
+      }
+      return bestK;
+    };
+    const sortedExps=[...eMap.keys()].sort();
+    const todayStr=new Date(nowMs).toISOString().slice(0,10);
+    const nearExp=sortedExps.find(e=>e>todayStr)||sortedExps[0]||null;
+    let c25=null,p25=null;
+    if(nearExp){
+      for(const c of contracts){
+        if(c.exp!==nearExp||c.iv<=0.03)continue;
+        if(c.isCall&&c.delta>=0.15&&c.delta<=0.38){const d=Math.abs(c.delta-0.25);if(!c25||d<c25[0])c25=[d,c.k,c.iv]}
+        else if(!c.isCall&&c.delta>=-0.38&&c.delta<=-0.15){const d=Math.abs(Math.abs(c.delta)-0.25);if(!p25||d<p25[0])p25=[d,c.k,c.iv]}
+      }
+    }
+    const rr25=(c25&&p25)?+((c25[2]-p25[2])*100).toFixed(1):null;
+    const expsOut=[];
+    for(const expS of sortedExps.slice(0,6)){
+      const em=eMap.get(expS),totE=em.c+em.p;
+      if(!(totE>0))continue;
+      const eKeys=[...em.koi.keys()];
+      expsOut.push([expS,+totE.toFixed(1),+em.c.toFixed(1),+em.p.toFixed(1),+(em.p/Math.max(1,em.c)).toFixed(2),calcMp(em.koi),
+        eKeys.reduce((a,b)=>((em.kcg.get(b)||0)*1e-6+em.koi.get(b)[0]*1e-3)>((em.kcg.get(a)||0)*1e-6+em.koi.get(a)[0]*1e-3)?b:a),
+        eKeys.reduce((a,b)=>((em.kpg.get(b)||0)*1e-6+em.koi.get(b)[1]*1e-3)>((em.kpg.get(a)||0)*1e-6+em.koi.get(a)[1]*1e-3)?b:a)
+      ]);
+    }
+    const mainExpRow=expsOut.length?expsOut.reduce((a,b)=>b[1]>a[1]?b:a):null;
+    const sks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.55).sort((a,b)=>Math.abs(a-spot)-Math.abs(b-spot)).slice(0,34).sort((a,b)=>a-b);
+
+    /* 构建 Megaboard secondary 次级梯队 (gex/c/p/oi/dex) */
+    const secRows=allKs.map(k=>{
+      const v=sMap.get(k);
+      return {strike:k,net_gex:v[2],abs_gex:v[5],net_dex:v[6],net_oi:(v[0]+v[1])*spot,call_oi:v[0],put_oi:v[1]};
+    });
+    const byAbs=secRows.slice().sort((a,b)=>Math.abs(b.net_gex)-Math.abs(a.net_gex));
+    const byOi=secRows.slice().sort((a,b)=>b.net_oi-a.net_oi);
+    const byDex=secRows.slice().sort((a,b)=>Math.abs(b.net_dex)-Math.abs(a.net_dex));
+    const peakAbs=Math.abs(byAbs[0]?.net_gex)||1;
+    const secondary=[],seenSec=new Set();
+    const pushSec=(r,group,criterion)=>{
+      if(!r)return;
+      const key=`${group}|${r.strike}`;if(seenSec.has(key))return;seenSec.add(key);
+      secondary.push({
+        key,group,strike:r.strike,name:`${group.toUpperCase()} ${r.strike}`,criterion,
+        weight:+Math.max(0,Math.min(100,Math.abs(r.net_gex)/peakAbs*100)).toFixed(2),
+        net_gex:r.net_gex,abs_gex:r.abs_gex,net_dex:r.net_dex,net_oi:r.net_oi,call_oi:r.call_oi,put_oi:r.put_oi
+      });
+    };
+    byAbs.slice(0,6).forEach(r=>pushSec(r,'gex','abs_net_gex_rank'));
+    byAbs.filter(r=>r.net_gex>0).slice(1,7).forEach(r=>pushSec(r,'c','net_gex_positive_rank'));
+    byAbs.filter(r=>r.net_gex<0).slice(1,7).forEach(r=>pushSec(r,'p','net_gex_negative_rank'));
+    byOi.slice(0,4).forEach(r=>pushSec(r,'oi','net_oi_rank'));
+    byDex.slice(0,4).forEach(r=>pushSec(r,'dex','abs_net_dex_rank'));
+
+    return {
+      expiry:expiryKey,expiryLabel,
+      spot:+spot.toFixed(4),netGex:+(netGex/1e6).toFixed(2),
+      cw,pw,maxPosGex,maxNegGex,hvl:hvl?+hvl.toFixed(4):null,
+      pcr:+(totP/Math.max(1,totC)).toFixed(2),
+      rr25,buy25:p25?+p25[1].toFixed(4):null,sell25:c25?+c25[1].toFixed(4):null,
+      maxPain:mainExpRow?mainExpRow[5]:null,mainExp:mainExpRow?mainExpRow[0]:null,
+      strikes:sks.map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)]),
+      exps:expsOut,
+      secondary
+    };
+  }
+
+  function buildCryptoGexPackage(arr,pfx,sym,nowMs=Date.now()){
+    if(!Array.isArray(arr))return null;
+    const rows=arr.filter(x=>x.instrument_name?.startsWith(pfx+'-')&&x.open_interest>0);
+    if(!rows.length)return null;
+    const spot=+(rows[0].underlying_price||0);
+    if(!(spot>0))return null;
+    const mons={JAN:0,FEB:1,MAR:2,APR:3,MAY:4,JUN:5,JUL:6,AUG:7,SEP:8,OCT:9,NOV:10,DEC:11};
+    const cs=[];
+    for(const r of rows){
+      const ps=r.instrument_name.split('-');if(ps.length<4)continue;
+      const er=ps[ps.length-3],k=+String(ps[ps.length-2]).replace('d','.'),cp=ps[ps.length-1];
+      const day=parseInt(er.slice(0,-5),10),mon=mons[er.slice(-5,-2).toUpperCase()],yr=2000+parseInt(er.slice(-2),10);
+      if(!isFinite(k)||mon==null)continue;
+      const expMs=Date.UTC(yr,mon,day,8,0,0);
+      if(!Number.isFinite(expMs)||expMs<=nowMs)continue;
+      const dteDays=(expMs-nowMs)/86400000;
+      const tYrs=Math.max(0.25,dteDays)/365;
+      if(tYrs>0.35)continue;
+      const exp=new Date(expMs).toISOString().slice(0,10);
+      const oi=+r.open_interest,iv=(+r.mark_iv||55)/100,isCall=(cp==='C');
+      const [gam,delta]=_bsGammaDelta(spot,k,tYrs,iv,isCall);
+      cs.push({exp,dte:dteDays,tYrs,k,isCall,oi,iv,gam,delta});
+    }
+    if(!cs.length)return null;
+    const allSlice=aggregateGexSlice(cs,spot,sym,'ALL','ALL',nowMs);
+    if(!allSlice)return null;
+    const byExpiry={ALL:allSlice};
+    for(const expKey of ['0','1','w1','M1']){
+      const {picked,expiryLabel}=selectGexExpiryContracts(cs,expKey,nowMs);
+      const sl=aggregateGexSlice(picked,spot,sym,expKey,expiryLabel,nowMs);
+      if(sl)byExpiry[expKey]=sl;
+    }
+    return {
+      sym,updatedAt:nowMs,src:'Deribit实时',contract:'gex-levels/v2',
+      ...allSlice,
+      byExpiry
+    };
+  }
+
   async function gexRefreshCryptoLive(silent){
     if(GEX.liveBusy)return;
     GEX.liveBusy=true;
     try{
       await gexLoadQuiet(false);
       const nowMs=Date.now();
-      const mons={JAN:0,FEB:1,MAR:2,APR:3,MAY:4,JUN:5,JUL:6,AUG:7,SEP:8,OCT:9,NOV:10,DEC:11};
       const [bR,eR,uR]=await Promise.all([
         jget('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',12000).catch(()=>null),
         jget('https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=ETH&kind=option',12000).catch(()=>null),
@@ -239,101 +444,8 @@
       ];
       let upd=0;
       for(const [arr,pfx,sym] of specs){
-        if(!Array.isArray(arr))continue;
-        const rows=arr.filter(x=>x.instrument_name?.startsWith(pfx+'-')&&x.open_interest>0);
-        if(!rows.length)continue;
-        const spot=+(rows[0].underlying_price||0);
-        if(!(spot>0))continue;
-        const cs=[],sMap=new Map(),eMap=new Map();
-        for(const r of rows){
-          const ps=r.instrument_name.split('-');if(ps.length<4)continue;
-          /* Deribit USDC 线性期权用 d 表示小数点（如 XRP_USDC-27JUN25-2d5-C），原先解析为 NaN 被丢弃 */
-          const er=ps[ps.length-3],k=+String(ps[ps.length-2]).replace('d','.'),cp=ps[ps.length-1];
-          const day=parseInt(er.slice(0,-5),10),mon=mons[er.slice(-5,-2).toUpperCase()],yr=2000+parseInt(er.slice(-2),10);
-          if(!isFinite(k)||mon==null)continue;
-          const expMs=Date.UTC(yr,mon,day,8,0,0);
-          if(!Number.isFinite(expMs)||expMs<=nowMs)continue;
-          const tYrs=Math.max(0.25,(expMs-nowMs)/86400000)/365;
-          if(tYrs>0.35)continue;
-          const expStr=new Date(expMs).toISOString().slice(0,10);
-          const oi=+r.open_interest,iv=(+r.mark_iv||55)/100,isCall=(cp==='C');
-          const [gam,delta]=_bsGammaDelta(spot,k,tYrs,iv,isCall);
-          const gex=oi*gam*spot*spot*0.01,sg=isCall?gex:-gex;
-          cs.push({exp:expStr,tYrs,k,isCall,oi,iv,delta});
-          const cur=sMap.get(k)||[0,0,0,0,0];
-          if(isCall){cur[0]+=oi;cur[2]+=sg;cur[3]+=gex}else{cur[1]+=oi;cur[2]+=sg;cur[4]+=gex}
-          sMap.set(k,cur);
-          let em=eMap.get(expStr);
-          if(!em){em={c:0,p:0,koi:new Map(),kcg:new Map(),kpg:new Map()};eMap.set(expStr,em)}
-          const kp=em.koi.get(k)||[0,0];
-          if(isCall){em.c+=oi;kp[0]+=oi;em.kcg.set(k,(em.kcg.get(k)||0)+gex)}
-          else{em.p+=oi;kp[1]+=oi;em.kpg.set(k,(em.kpg.get(k)||0)+gex)}
-          em.koi.set(k,kp);
-        }
-        if(!sMap.size)continue;
-        const ks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.65);
-        if(!ks.length)continue;
-        const cwKs=ks.filter(k=>k>=spot*0.98),pwKs=ks.filter(k=>k<=spot*1.02);
-        const cw=(cwKs.length?cwKs:ks).reduce((a,b)=>(sMap.get(b)[3]*1e-6+sMap.get(b)[0]*1e-3)>(sMap.get(a)[3]*1e-6+sMap.get(a)[0]*1e-3)?b:a);
-        const pw=(pwKs.length?pwKs:ks).reduce((a,b)=>(sMap.get(b)[4]*1e-6+sMap.get(b)[1]*1e-3)>(sMap.get(a)[4]*1e-6+sMap.get(a)[1]*1e-3)?b:a);
-        let netGex=0,totC=0,totP=0;for(const v of sMap.values()){totC+=v[0];totP+=v[1];netGex+=v[2]}
-        const act=cs.slice().sort((a,b)=>b.oi-a.oi).slice(0,320);
-        const gv=[];for(let gi=0;gi<31;gi++){const st=spot*0.65+(spot*0.70)*gi/30;let gs=0;for(const c of act){const [g]=_bsGammaDelta(st,c.k,c.tYrs,c.iv,c.isCall);gs+=(c.isCall?1:-1)*c.oi*g*st*st*0.01}gv.push([st,gs])}
-        let hvl=null,bd=1e18;for(let gi=0;gi<gv.length-1;gi++){const [s1,g1]=gv[gi],[s2,g2]=gv[gi+1];if((g1<=0&&g2>=0)||(g1>=0&&g2<=0)){const dn=Math.abs(g1)+Math.abs(g2);const sx=dn>0?s1+(s2-s1)*Math.abs(g1)/dn:(s1+s2)/2;if(Math.abs(sx-spot)<bd){bd=Math.abs(sx-spot);hvl=sx}}}
-
-        const calcMp=(koiMap)=>{
-          const allK=[...koiMap.keys()].sort((a,b)=>a-b);
-          if(!allK.length)return null;
-          let bestK=allK[0],bestLoss=Infinity;
-          for(const ps of allK){
-            let loss=0;
-            for(const [kk,[co,po]] of koiMap.entries()){
-              if(ps>kk)loss+=(ps-kk)*co;
-              else if(ps<kk)loss+=(kk-ps)*po;
-            }
-            if(loss<bestLoss){bestLoss=loss;bestK=ps}
-          }
-          return bestK;
-        };
-        const sortedExps=[...eMap.keys()].sort();
-        const todayStr=new Date(nowMs).toISOString().slice(0,10);
-        const nearExp=sortedExps.find(e=>e>todayStr)||sortedExps[0]||null;
-        let c25=null,p25=null;
-        if(nearExp){
-          for(const c of cs){
-            if(c.exp!==nearExp||c.iv<=0.03)continue;
-            if(c.isCall&&c.delta>=0.15&&c.delta<=0.38){
-              const dist=Math.abs(c.delta-0.25);
-              if(!c25||dist<c25[0])c25=[dist,c.k,c.iv];
-            }else if(!c.isCall&&c.delta>=-0.38&&c.delta<=-0.15){
-              const dist=Math.abs(Math.abs(c.delta)-0.25);
-              if(!p25||dist<p25[0])p25=[dist,c.k,c.iv];
-            }
-          }
-        }
-        const rr25=(c25&&p25)?+((c25[2]-p25[2])*100).toFixed(1):null;
-        const expsOut=[];
-        for(const expS of sortedExps.slice(0,6)){
-          const em=eMap.get(expS),totE=em.c+em.p;
-          if(!(totE>0))continue;
-          const eKeys=[...em.koi.keys()];
-          const mpE=calcMp(em.koi);
-          const cwE=eKeys.reduce((a,b)=>((em.kcg.get(b)||0)*1e-6+em.koi.get(b)[0]*1e-3)>((em.kcg.get(a)||0)*1e-6+em.koi.get(a)[0]*1e-3)?b:a);
-          const pwE=eKeys.reduce((a,b)=>((em.kpg.get(b)||0)*1e-6+em.koi.get(b)[1]*1e-3)>((em.kpg.get(a)||0)*1e-6+em.koi.get(a)[1]*1e-3)?b:a);
-          expsOut.push([expS,+totE.toFixed(1),+em.c.toFixed(1),+em.p.toFixed(1),+(em.p/Math.max(1,em.c)).toFixed(2),mpE,cwE,pwE]);
-        }
-        const mainExpRow=expsOut.length?expsOut.reduce((a,b)=>b[1]>a[1]?b:a):null;
-
-        /* 取离现价最近的 34 档再按价格排序；原先升序后直接 slice(0,34) 只剩现价下方行权价 */
-        const sks=[...sMap.keys()].filter(k=>k>=spot*0.55&&k<=spot*1.55).sort((a,b)=>Math.abs(a-spot)-Math.abs(b-spot)).slice(0,34).sort((a,b)=>a-b);
-        const nextObj={
-          sym,updatedAt:nowMs,src:'Deribit实时',spot:+spot.toFixed(4),netGex:+(netGex/1e6).toFixed(2),
-          cw,pw,hvl:hvl?+hvl.toFixed(4):null,pcr:+(totP/Math.max(1,totC)).toFixed(2),
-          rr25,buy25:p25?+p25[1].toFixed(4):null,sell25:c25?+c25[1].toFixed(4):null,
-          maxPain:mainExpRow?mainExpRow[5]:null,mainExp:mainExpRow?mainExpRow[0]:null,
-          strikes:sks.map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)]),
-          exps:expsOut
-        };
+        const nextObj=buildCryptoGexPackage(arr,pfx,sym,nowMs);
+        if(!nextObj)continue;
         GEX.map.set(sym,nextObj);upd++;
       }
       GEX.lastAutoLiveAt=nowMs;
@@ -343,7 +455,15 @@
     finally{GEX.liveBusy=false;stockRender();if(typeof dtTacticalDraw==='function')dtTacticalDraw()}
   }
 
-  root.GexState={get raw(){return GEX},loadQuiet:gexLoadQuiet,of:gexOf,freshOf:gexFreshOf,refreshCryptoLive:gexRefreshCryptoLive};
+  root.GexState={
+    get raw(){return GEX},
+    EXPIRY_ENUM:GEX_EXPIRY_ENUM,
+    GROUP_ENUM:GEX_GROUP_ENUM,
+    NAS100_QQQ_SCALE,
+    loadQuiet:gexLoadQuiet,of:gexOf,freshOf:gexFreshOf,sliceOf:gexSliceOf,
+    refreshCryptoLive:gexRefreshCryptoLive,
+    computeGexScale,scaleGexMetrics,selectGexExpiryContracts,buildCryptoGexPackage
+  };
 
   function isTradFiSymbol(sym){
     const s=String(sym||'').toUpperCase();
@@ -878,7 +998,7 @@
       let bi=0;for(let i=0;i<rows.length;i++)if(Math.abs(rows[i][0]-p)<Math.abs(rows[bi][0]-p))bi=i;
       return padL+bw*(bi+0.5);
     };
-    [['现价',gx.spot,'#cbd5e1',[3,2]],['PutWall',gx.pw,'#f6465d',[4,3]],['HVL',gx.hvl,'#fbbf24',[4,3]],['CallWall',gx.cw,'#2ebd85',[4,3]]].forEach(([lbl,p,col,dash],idx)=>{
+    [['现价',gx.spot,'#cbd5e1',[3,2]],['PutWall',gx.pw,'#f6465d',[4,3]],['HVL',gx.hvl,'#fbbf24',[4,3]],['CallWall',gx.cw,'#2ebd85',[4,3]],['+Γ极值',gx.maxPosGex,'#5e8ee6',[2,3]],['-Γ极值',gx.maxNegGex,'#b28dcc',[2,3]]].forEach(([lbl,p,col,dash],idx)=>{
       const xx=xOfPx(p);if(xx==null)return;
       g.save();g.strokeStyle=col;g.lineWidth=1.2;g.setLineDash(dash);
       g.beginPath();g.moveTo(xx,padT);g.lineTo(xx,padT+ph);g.stroke();

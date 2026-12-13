@@ -1954,6 +1954,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       for(const b of (htfSmc.bsl||[]))if(b.price>Math.max(entry,minClearPx))magnets.push({p:b.price,src:'大周期未扫前高流动性(BSL)'});
       for(const e of (ltfSmc.eq||[]))if(!e.swept&&e.price>Math.max(entry,minClearPx))magnets.push({p:e.price,src:'等高止损池(EQH)'});
       if(gx?.cw>Math.max(entry,minClearPx))magnets.push({p:gx.cw,src:'期权 GEX Call Wall 压力墙'});
+      if(gx?.maxPosGex>Math.max(entry,minClearPx)&&gx.maxPosGex!==gx.cw)magnets.push({p:gx.maxPosGex,src:'期权正 Gamma 磁吸极值(+Γ)'});
       if(meta.whale?.nearShortPx>Math.max(entry,minClearPx))magnets.push({p:meta.whale.nearShortPx,src:'HL巨鲸空单强平簇'});
       if(htfSmc.swingHigh>Math.max(entry,minClearPx))magnets.push({p:htfSmc.swingHigh,src:'大周期摆动高点'});
       magnets.sort((a,b)=>a.p-b.p);
@@ -1962,6 +1963,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       for(const s of (htfSmc.ssl||[]))if(s.price>0&&s.price<Math.min(entry,minClearPx))magnets.push({p:s.price,src:'大周期未扫前低流动性(SSL)'});
       for(const e of (ltfSmc.eq||[]))if(!e.swept&&e.price>0&&e.price<Math.min(entry,minClearPx))magnets.push({p:e.price,src:'等低止损池(EQL)'});
       if(gx?.pw>0&&gx.pw<Math.min(entry,minClearPx))magnets.push({p:gx.pw,src:'期权 GEX Put Support 支撑墙'});
+      if(gx?.maxNegGex>0&&gx.maxNegGex<Math.min(entry,minClearPx)&&gx.maxNegGex!==gx.pw)magnets.push({p:gx.maxNegGex,src:'期权负 Gamma 极值目标'});
       if(meta.whale?.nearLongPx>0&&meta.whale.nearLongPx<Math.min(entry,minClearPx))magnets.push({p:meta.whale.nearLongPx,src:'HL巨鲸多单强平簇'});
       if(htfSmc.swingLow>0&&htfSmc.swingLow<Math.min(entry,minClearPx))magnets.push({p:htfSmc.swingLow,src:'大周期摆动低点'});
       if(archetype.tag.includes('力竭')){
@@ -2114,6 +2116,9 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         score-=6;reasons.push(`⚠️ 注意前方 ${fmtScale(gx.cw,entry)} 紧邻 Call Wall 强压墙，到位易受阻回落`);
       }else if(!isLong&&gx.pw>0&&gx.pw<entry&&(entry-gx.pw)<riskNow*0.70){
         score-=6;reasons.push(`⚠️ 注意下方 ${fmtScale(gx.pw,entry)} 紧邻 Put Support 强支撑墙，谨防贴墙反弹`);
+      }
+      if(!isLong&&gx.maxNegGex>0&&gx.maxNegGex<entry&&(entry-gx.maxNegGex)<riskNow*0.95&&gx.maxNegGex!==gx.pw){
+        reasons.push(`⚡ 下方 ${fmtScale(gx.maxNegGex,entry)} 为期权负 Gamma 加速极值(-Γ)，破位易引发做市顺向追卖放大波动`);
       }
     }
 
@@ -2802,7 +2807,21 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
           delayed++;
         }
         const microDowngraded=!!(comb.delayMarketToLimit||comb.grade==='watch_5m_limit');
-        const nextScore=Math.round(Math.max(55,Math.min(98,np.score+comb.scoreDelta)));
+        let pressureMeta=null,pressureBonus=0,pressureNote='';
+        if(typeof ofCore.computePressure==='function'&&typeof ofCore.pressureSamplesFromKlines==='function'){
+          const pSamples=ofCore.pressureSamplesFromKlines(c5,nowMs);
+          const pArr=ofCore.computePressure(pSamples,300);
+          const lastP=[...pArr].reverse().find(x=>x&&x.state==='band')||null;
+          if(lastP){
+            pressureMeta={side:lastP.side,tier:lastP.tier,ratio:+lastP.ratio.toFixed(3),lower:lastP.lower,upper:lastP.upper};
+            const pAligned=(np.side==='long'&&lastP.side==='bid')||(np.side==='short'&&lastP.side==='ask');
+            if(pAligned&&lastP.tier>=2){
+              pressureBonus=2;
+              pressureNote=`5m主动${lastP.side==='bid'?'买方':'卖方'}压力 ${lastP.tier}档 (r=${lastP.ratio>=0?'+':''}${lastP.ratio.toFixed(2)}) 共振支撑`;
+            }
+          }
+        }
+        const nextScore=Math.round(Math.max(55,Math.min(98,np.score+comb.scoreDelta+pressureBonus)));
         let nextTier=np.tier;
         if(microDowngraded&&nextTier==='S'&&!comb.highConviction)nextTier='A';
         else if(comb.highConviction&&nextScore>=78&&np.wf&&np.wf.n>=2&&np.wf.wr>=60)nextTier='S';
@@ -2823,8 +2842,10 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
           microVwap:usedF5?usedF5.microVwap:null,
           passiveAbsorption:!!(usedF5&&usedF5.passiveAbsorption),
           deltaInflection:!!(usedF5&&usedF5.deltaInflection),
+          pressure:pressureMeta,
           _flow5m:usedF5
         };
+        if(pressureNote&&np.reasons.length<4)np.reasons.push(pressureNote);
         if(effReason&&comb.grade!=='neutral'){
           np.reasons=[np.reasons[0],effReason,...np.reasons.slice(1)].filter(Boolean).slice(0,4);
         }
