@@ -12,13 +12,13 @@
  function label(s){return s?tf(s.ltf?.intervalMs)+' '+M.format(s.ltf)+' · '+tf(s.htf?.intervalMs)+' '+M.format(s.htf):'状态缺失（未回填）'}
  async function annotate(plans,newRecords,options){
   const {api,getCached,style,observedAt}=options;
-  const swing=style==='swing',li=swing?'1h':'15m',hi=swing?'4h':'1h',limit=swing?720:960;
+  const swing=style==='swing',li=swing?'1h':'15m',hi=swing?'4h':'1h',limit=swing?720:1440,hLimit=swing?280:420;
   const uri=(sym,iv,n)=>api+'/fapi/v1/klines?symbol='+encodeURIComponent(sym)+'&interval='+iv+'&limit='+n;
   await Promise.all(plans.map(async p=>{
    if(p.marketState)return;
    try{
     // Cache only; never submit additional market requests or admit partial final bars.
-    const [l,h]=await Promise.all([getCached(uri(p.sym,li,limit)),getCached(uri(p.sym,hi,280))]);
+    const [l,h]=await Promise.all([getCached(uri(p.sym,li,limit)),getCached(uri(p.sym,hi,hLimit))]);
     const lClosed=normalize(Array.isArray(l)?l.slice(0,-1):[]),hClosed=normalize(Array.isArray(h)?h.slice(0,-1):[]);
     // observedAt is the source's last closed bar availability, not the later recording time.
     const asOf=lClosed.length?lClosed[lClosed.length-1].endT+1:observedAt;
