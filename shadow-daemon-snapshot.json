@@ -1,0 +1,104 @@
+{
+  "schema": "oi-shadow-daemon-v1",
+  "source": "tokyo-systemd-shadow-runner",
+  "mode": "paper_shadow_only_no_live_orders",
+  "updatedAt": 1797175199391,
+  "updatedAtIso": "2026-12-13T15:19:59.391Z",
+  "run": {
+    "startedAt": 1797175197817,
+    "finishedAt": 1797175199391,
+    "durationMs": 1574,
+    "auditOnly": false,
+    "style": "swing",
+    "scope": "crypto",
+    "autoTrackMode": "bucket_cap",
+    "scanned": 44,
+    "failed": 0,
+    "rejected": 44,
+    "stateBlocked": 0,
+    "microVetoed": 0,
+    "plansFound": 0,
+    "newMainAdded": 0,
+    "newStudy21Added": 0,
+    "err": "",
+    "runsTotal": 1
+  },
+  "policy": {
+    "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
+    "snapshot": {
+      "policySchemaVersion": 3,
+      "style": "swing",
+      "sizingMode": "fixed_margin",
+      "slPolicyMode": "precision_tight",
+      "accountUsd": 500,
+      "maxLossUsd": 100,
+      "riskUsd": null,
+      "orderLev": 10,
+      "feePct": 0.08,
+      "metaLabelHardVeto": false,
+      "modelSha256": "b728cac3d2702cce35905192873c36c8cebb704d1506ac277c6e336687ce26b6",
+      "featureSchemaSha": "8819c9761c19d3f2108ede8e077e07ad2d5fec52fc4428897e0bb48ba6e9069c",
+      "tp1Weight": 0.72,
+      "remWeight": 0.28
+    },
+    "freezeEpoch": 1797175197848
+  },
+  "mainSummary": {
+    "verifiedCnt": 0,
+    "currentPolicyVerifiedCnt": 0,
+    "activeCnt": 0,
+    "legacyCnt": 0,
+    "archivedCnt": 0,
+    "winRate": null,
+    "usdPf": null,
+    "totUsd": 0,
+    "strategyTotR": 0,
+    "todayR": 0,
+    "cohorts": []
+  },
+  "study21Summary": {
+    "version": "focus-21.1",
+    "total": 0,
+    "active": 0,
+    "arms": {
+      "base72": {
+        "n": 0,
+        "win": null,
+        "ev": null,
+        "pf": null,
+        "dd": 0,
+        "streak": 0
+      },
+      "base50": {
+        "n": 0,
+        "win": null,
+        "ev": null,
+        "pf": null,
+        "dd": 0,
+        "streak": 0
+      },
+      "sel72": {
+        "n": 0,
+        "win": null,
+        "ev": null,
+        "pf": null,
+        "dd": 0,
+        "streak": 0
+      },
+      "sel50": {
+        "n": 0,
+        "win": null,
+        "ev": null,
+        "pf": null,
+        "dd": 0,
+        "streak": 0
+      }
+    },
+    "health": []
+  },
+  "currentPlans": [],
+  "activeMain": [],
+  "recentMain": [],
+  "activeStudy21": [],
+  "recentStudy21": []
+}
