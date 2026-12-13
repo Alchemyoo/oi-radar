@@ -436,5 +436,6 @@
  #v-detail .rk-kpi{min-width:0;overflow-wrap:anywhere}
  #dtTacBox>.row>.row{max-width:100%}
  #v-decide .workspace-heading{display:none}
+ #v-cg #cgKpi{margin-inline:-8px}
  #main{padding:8px}#hdr{gap:5px}#hdr h1{font-size:14px}
 }
