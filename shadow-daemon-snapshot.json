@@ -2,11 +2,11 @@
   "schema": "oi-shadow-daemon-v1",
   "source": "tokyo-systemd-shadow-runner",
   "mode": "paper_shadow_only_no_live_orders",
-  "updatedAt": 1797312684424,
-  "updatedAtIso": "2026-12-15T05:31:24.424Z",
+  "updatedAt": 1797313584452,
+  "updatedAtIso": "2026-12-15T05:46:24.452Z",
   "run": {
-    "startedAt": 1797312682765,
-    "finishedAt": 1797312684424,
+    "startedAt": 1797313582793,
+    "finishedAt": 1797313584452,
     "durationMs": 1659,
     "auditOnly": false,
     "style": "swing",
@@ -21,7 +21,7 @@
     "newMainAdded": 0,
     "newStudy21Added": 0,
     "err": "",
-    "runsTotal": 116
+    "runsTotal": 117
   },
   "policy": {
     "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
@@ -363,7 +363,7 @@
       "openedAt": 1797309084529,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797312599999,
+      "auditedThrough": 1797313499999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     }
@@ -397,7 +397,7 @@
       "openedAt": 1797309084529,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797312599999,
+      "auditedThrough": 1797313499999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
@@ -591,7 +591,7 @@
       "openedAt": 1797309084527,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797312599999,
+      "auditedThrough": 1797313499999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
@@ -623,7 +623,7 @@
       "openedAt": 1797309084527,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797312599999,
+      "auditedThrough": 1797313499999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     }
@@ -657,7 +657,7 @@
       "openedAt": 1797309084527,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797312599999,
+      "auditedThrough": 1797313499999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
@@ -689,7 +689,7 @@
       "openedAt": 1797309084527,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797312599999,
+      "auditedThrough": 1797313499999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
