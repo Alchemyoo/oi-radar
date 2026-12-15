@@ -2,12 +2,12 @@
   "schema": "oi-shadow-daemon-v1",
   "source": "tokyo-systemd-shadow-runner",
   "mode": "paper_shadow_only_no_live_orders",
-  "updatedAt": 1797353188132,
-  "updatedAtIso": "2026-12-15T16:46:28.132Z",
+  "updatedAt": 1797354084593,
+  "updatedAtIso": "2026-12-15T17:01:24.593Z",
   "run": {
-    "startedAt": 1797353186341,
-    "finishedAt": 1797353188132,
-    "durationMs": 1791,
+    "startedAt": 1797354082779,
+    "finishedAt": 1797354084593,
+    "durationMs": 1814,
     "auditOnly": false,
     "style": "swing",
     "scope": "crypto",
@@ -21,7 +21,7 @@
     "newMainAdded": 0,
     "newStudy21Added": 0,
     "err": "",
-    "runsTotal": 150
+    "runsTotal": 151
   },
   "policy": {
     "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
@@ -371,7 +371,7 @@
       "openedAt": 1797321684584,
       "filledAt": 1797337500000,
       "closedAt": null,
-      "auditedThrough": 1797353099999,
+      "auditedThrough": 1797353999999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     }
@@ -405,7 +405,7 @@
       "openedAt": 1797321684584,
       "filledAt": 1797337500000,
       "closedAt": null,
-      "auditedThrough": 1797353099999,
+      "auditedThrough": 1797353999999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
@@ -631,7 +631,7 @@
       "openedAt": 1797321684582,
       "filledAt": 1797337500000,
       "closedAt": null,
-      "auditedThrough": 1797353099999,
+      "auditedThrough": 1797353999999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
@@ -663,7 +663,7 @@
       "openedAt": 1797321684582,
       "filledAt": 1797337500000,
       "closedAt": null,
-      "auditedThrough": 1797353099999,
+      "auditedThrough": 1797353999999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     }
@@ -761,7 +761,7 @@
       "openedAt": 1797321684582,
       "filledAt": 1797337500000,
       "closedAt": null,
-      "auditedThrough": 1797353099999,
+      "auditedThrough": 1797353999999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
@@ -793,7 +793,7 @@
       "openedAt": 1797321684582,
       "filledAt": 1797337500000,
       "closedAt": null,
-      "auditedThrough": 1797353099999,
+      "auditedThrough": 1797353999999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
