@@ -2,12 +2,12 @@
   "schema": "oi-shadow-daemon-v1",
   "source": "tokyo-systemd-shadow-runner",
   "mode": "paper_shadow_only_no_live_orders",
-  "updatedAt": 1797609687925,
-  "updatedAtIso": "2026-12-18T16:01:27.925Z",
+  "updatedAt": 1797610584253,
+  "updatedAtIso": "2026-12-18T16:16:24.253Z",
   "run": {
-    "startedAt": 1797609686350,
-    "finishedAt": 1797609687925,
-    "durationMs": 1575,
+    "startedAt": 1797610582768,
+    "finishedAt": 1797610584253,
+    "durationMs": 1485,
     "auditOnly": false,
     "style": "swing",
     "scope": "crypto",
@@ -21,7 +21,7 @@
     "newMainAdded": 0,
     "newStudy21Added": 0,
     "err": "",
-    "runsTotal": 372
+    "runsTotal": 373
   },
   "policy": {
     "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
@@ -83,22 +83,22 @@
   "study21Summary": {
     "version": "focus-21.1",
     "total": 116,
-    "active": 2,
+    "active": 0,
     "arms": {
       "base72": {
-        "n": 32,
-        "win": 68.75,
-        "ev": 0.43749999999999994,
-        "pf": 2.3999999999999995,
-        "dd": 4.33,
+        "n": 33,
+        "win": 66.66666666666666,
+        "ev": 0.39393939393939387,
+        "pf": 2.1818181818181817,
+        "dd": 5.33,
         "streak": 4
       },
       "base50": {
-        "n": 32,
-        "win": 68.75,
-        "ev": 0.49812499999999993,
-        "pf": 2.594,
-        "dd": 4.52,
+        "n": 33,
+        "win": 66.66666666666666,
+        "ev": 0.45272727272727264,
+        "pf": 2.358181818181818,
+        "dd": 5.52,
         "streak": 4
       },
       "sel72": {
@@ -119,6 +119,52 @@
       }
     },
     "health": [
+      {
+        "tag": "右侧EMA50反抽受阻",
+        "all": {
+          "n": 9,
+          "win": 55.55555555555556,
+          "ev": 0.2066666666666667,
+          "pf": 1.465,
+          "dd": 2.17,
+          "streak": 2
+        },
+        "d30": {
+          "n": 9,
+          "win": 55.55555555555556,
+          "ev": 0.2066666666666667,
+          "pf": 1.465,
+          "dd": 2.17,
+          "streak": 2
+        },
+        "regimes": {
+          "high/range": {
+            "n": 2,
+            "win": 0,
+            "ev": -1,
+            "pf": 0,
+            "dd": 2,
+            "streak": 2
+          },
+          "mid/range": {
+            "n": 5,
+            "win": 80,
+            "ev": 0.5780000000000001,
+            "pf": 3.89,
+            "dd": 1,
+            "streak": 1
+          },
+          "low/range": {
+            "n": 2,
+            "win": 50,
+            "ev": 0.485,
+            "pf": 1.97,
+            "dd": 1,
+            "streak": 1
+          }
+        },
+        "status": "研究观察"
+      },
       {
         "tag": "主跌反抽压力高空",
         "all": {
@@ -169,52 +215,6 @@
             "pf": null,
             "dd": 0,
             "streak": 0
-          }
-        },
-        "status": "研究观察"
-      },
-      {
-        "tag": "右侧EMA50反抽受阻",
-        "all": {
-          "n": 8,
-          "win": 62.5,
-          "ev": 0.35750000000000004,
-          "pf": 1.9533333333333334,
-          "dd": 1.17,
-          "streak": 1
-        },
-        "d30": {
-          "n": 8,
-          "win": 62.5,
-          "ev": 0.35750000000000004,
-          "pf": 1.9533333333333334,
-          "dd": 1.17,
-          "streak": 1
-        },
-        "regimes": {
-          "high/range": {
-            "n": 2,
-            "win": 0,
-            "ev": -1,
-            "pf": 0,
-            "dd": 2,
-            "streak": 2
-          },
-          "mid/range": {
-            "n": 4,
-            "win": 100,
-            "ev": 0.9725,
-            "pf": null,
-            "dd": 0,
-            "streak": 0
-          },
-          "low/range": {
-            "n": 2,
-            "win": 50,
-            "ev": 0.485,
-            "pf": 1.97,
-            "dd": 1,
-            "streak": 1
           }
         },
         "status": "研究观察"
@@ -1083,72 +1083,7 @@
       "regime": "mid/trend"
     }
   ],
-  "activeStudy21": [
-    {
-      "id": "s21_base72_BNBUSDT_1797570000000_97f77ca7",
-      "sym": "BNBUSDT",
-      "base": "BNB",
-      "arm": "base72",
-      "tag": "右侧EMA50反抽受阻",
-      "side": "short",
-      "execMode": "limit",
-      "tier": null,
-      "grade": "B",
-      "score": 67,
-      "status": "open",
-      "auditComplete": true,
-      "auditError": "",
-      "entry": 434.22029509790696,
-      "sl": 442.0068657677019,
-      "tp1": 427.6591848925312,
-      "tp2": 416.24,
-      "tp1Weight": 0.72,
-      "maxHoldMs": 172800000,
-      "hitTp1": false,
-      "realizedR": null,
-      "floatR": -0.98,
-      "pnlUsd": null,
-      "unitRiskAtFill": null,
-      "openedAt": 1797570084910,
-      "filledAt": 1797572100000,
-      "closedAt": null,
-      "auditedThrough": 1797609599999,
-      "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
-      "regime": "mid/range"
-    },
-    {
-      "id": "s21_base50_BNBUSDT_1797570000000_97f77ca7",
-      "sym": "BNBUSDT",
-      "base": "BNB",
-      "arm": "base50",
-      "tag": "右侧EMA50反抽受阻",
-      "side": "short",
-      "execMode": "limit",
-      "tier": null,
-      "grade": "B",
-      "score": 67,
-      "status": "open",
-      "auditComplete": true,
-      "auditError": "",
-      "entry": 434.22029509790696,
-      "sl": 442.0068657677019,
-      "tp1": 427.6591848925312,
-      "tp2": 416.24,
-      "tp1Weight": 0.5,
-      "maxHoldMs": 86400000,
-      "hitTp1": false,
-      "realizedR": null,
-      "floatR": -0.98,
-      "pnlUsd": null,
-      "unitRiskAtFill": null,
-      "openedAt": 1797570084910,
-      "filledAt": 1797572100000,
-      "closedAt": null,
-      "auditedThrough": 1797609599999,
-      "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
-      "regime": "mid/range"
-    }
-  ],
+  "activeStudy21": [],
   "recentStudy21": [
     {
       "id": "s21_base72_DOGEUSDT_1797602400000_c9e2bd11",
@@ -1609,7 +1544,7 @@
       "tier": null,
       "grade": "B",
       "score": 67,
-      "status": "open",
+      "status": "sl_loss",
       "auditComplete": true,
       "auditError": "",
       "entry": 434.22029509790696,
@@ -1619,14 +1554,14 @@
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": false,
-      "realizedR": null,
-      "floatR": -0.98,
-      "pnlUsd": null,
+      "realizedR": -1,
+      "floatR": 0,
+      "pnlUsd": -100,
       "unitRiskAtFill": null,
       "openedAt": 1797570084910,
       "filledAt": 1797572100000,
-      "closedAt": null,
-      "auditedThrough": 1797609599999,
+      "closedAt": 1797609899999,
+      "auditedThrough": 1797609899999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/range"
     },
@@ -1641,7 +1576,7 @@
       "tier": null,
       "grade": "B",
       "score": 67,
-      "status": "open",
+      "status": "sl_loss",
       "auditComplete": true,
       "auditError": "",
       "entry": 434.22029509790696,
@@ -1651,14 +1586,14 @@
       "tp1Weight": 0.5,
       "maxHoldMs": 86400000,
       "hitTp1": false,
-      "realizedR": null,
-      "floatR": -0.98,
-      "pnlUsd": null,
+      "realizedR": -1,
+      "floatR": 0,
+      "pnlUsd": -100,
       "unitRiskAtFill": null,
       "openedAt": 1797570084910,
       "filledAt": 1797572100000,
-      "closedAt": null,
-      "auditedThrough": 1797609599999,
+      "closedAt": 1797609899999,
+      "auditedThrough": 1797609899999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/range"
     },
