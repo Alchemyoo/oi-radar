@@ -2,26 +2,26 @@
   "schema": "oi-shadow-daemon-v1",
   "source": "tokyo-systemd-shadow-runner",
   "mode": "paper_shadow_only_no_live_orders",
-  "updatedAt": 1797565588046,
-  "updatedAtIso": "2026-12-18T03:46:28.046Z",
+  "updatedAt": 1797566484421,
+  "updatedAtIso": "2026-12-18T04:01:24.421Z",
   "run": {
-    "startedAt": 1797565586319,
-    "finishedAt": 1797565588046,
-    "durationMs": 1727,
+    "startedAt": 1797566482751,
+    "finishedAt": 1797566484421,
+    "durationMs": 1670,
     "auditOnly": false,
     "style": "swing",
     "scope": "crypto",
     "autoTrackMode": "bucket_cap",
     "scanned": 44,
     "failed": 0,
-    "rejected": 42,
-    "stateBlocked": 1,
-    "microVetoed": 0,
+    "rejected": 43,
+    "stateBlocked": 0,
+    "microVetoed": 1,
     "plansFound": 1,
     "newMainAdded": 0,
     "newStudy21Added": 0,
     "err": "",
-    "runsTotal": 327
+    "runsTotal": 328
   },
   "policy": {
     "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
@@ -433,20 +433,20 @@
       "execMode": "limit",
       "tier": "A",
       "tag": "右侧EMA50破位确认",
-      "score": 72,
-      "estExpR": 0.0976,
-      "entry": 45011.9894690439,
-      "sl": 45820.04004381954,
-      "tp1": 44243.995054933395,
+      "score": 64,
+      "estExpR": 0.0779,
+      "entry": 44810.43599427786,
+      "sl": 45614.86832640386,
+      "tp1": 44134.35994266068,
       "tp2": 42488.8,
-      "signalAt": 1797562800000,
-      "quoteSourceAt": 1797565587002,
+      "signalAt": 1797566400000,
+      "quoteSourceAt": 1797566483000,
       "study21": {
         "grade": "C",
-        "score": 40,
+        "score": 32,
         "selected": false,
         "state": "样本不足",
-        "behavior": "顺向增仓",
+        "behavior": "反向资金",
         "confidence": "低",
         "n": 15
       }
@@ -481,7 +481,7 @@
       "openedAt": 1797562884475,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "high/range"
     }
@@ -515,7 +515,7 @@
       "openedAt": 1797562884475,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "high/range"
     },
@@ -1093,7 +1093,7 @@
       "openedAt": 1797562884474,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "high/range"
     },
@@ -1125,7 +1125,7 @@
       "openedAt": 1797562884474,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "high/range"
     },
@@ -1157,7 +1157,7 @@
       "openedAt": 1797548484591,
       "filledAt": 1797548484591,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
@@ -1189,7 +1189,7 @@
       "openedAt": 1797548484591,
       "filledAt": 1797548484591,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     }
@@ -1223,7 +1223,7 @@
       "openedAt": 1797562884474,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "high/range"
     },
@@ -1255,7 +1255,7 @@
       "openedAt": 1797562884474,
       "filledAt": null,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "high/range"
     },
@@ -1351,7 +1351,7 @@
       "openedAt": 1797548484591,
       "filledAt": 1797548484591,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
@@ -1383,7 +1383,7 @@
       "openedAt": 1797548484591,
       "filledAt": 1797548484591,
       "closedAt": null,
-      "auditedThrough": 1797565499999,
+      "auditedThrough": 1797566399999,
       "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
       "regime": "mid/trend"
     },
