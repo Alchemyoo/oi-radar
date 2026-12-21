@@ -26,7 +26,8 @@
         if(ev>0)ev*=.92;
       }
     }
-    return {n,win,ev,confidence:confidence(n),strong:n>=30&&win>=60&&ev>=.05};
+    // 波段 30 天(720根1h)单币滚动样本集中在 10~20 笔；以 n>=10 配合 Beta(5,5) 收缩胜率 >=58% 与期望 >=0.05R 兼顾防过拟合与可触发性
+    return {n,win,ev,confidence:confidence(n),strong:n>=10&&win>=58&&ev>=.05};
   }
   function structure(bars,now,side){
     // Two consecutive 15m closes from six 5m bars, aligned to UTC quarters.
@@ -51,23 +52,28 @@
     const valid=closed(l,H)&&closed(h,4*H)&&fresh(s.observedAt,now,H)&&p.signalAt===l.closeTime+1;
     const reversal=/扫损|震荡|承接V反|力竭|假突破/.test(p.tag);
     const range=l?.efficiency==='range',aligned=h?.direction===dir;
-    const match=valid&&l.volatility!=='high'&&l.volatility!=='low'&&
-      (range?reversal&&(aligned||h.direction==='mixed'):l.efficiency==='trend'&&!reversal&&aligned&&l.direction===dir);
+    // 允许 mid/trend 及未触及 high/trend 门控的 mid/range、high/range（趋势/回踩类在震荡回撤态要求 4h+1h 均线方向一致，仍拦截 mixed 与 low/*）
+    const volOk=l?.volatility==='mid'||(l?.volatility==='high'&&range);
+    const match=valid&&volOk&&
+      (range?(reversal?(aligned||h.direction==='mixed'):(aligned&&l.direction===dir)):l.efficiency==='trend'&&!reversal&&aligned&&l.direction===dir);
     const f5At=m.asOf5m??m._flow5m?.asOf??p.metaLabel?.flow5mAsOf;
     const flow=m.verified===true&&m.usable===true&&fresh(f5At,now,10*M);
     const absorb=flow&&m.passiveAbsorption===true,turn=flow&&m.deltaInflection===true;
+    // 5m 被动吸收或 Delta 拐点任一成立即满足微观确认，双成立仍享满分加成
+    const flowOk=absorb||turn;
     const fifteen=p.structure21?.at===lastEnd(now,15*M)&&p.structure21.ok===true;
     const q=fresh(p.quoteSourceAt,now,15000)&&p._quoteInvalid!==true;
     const dist=finite(p.atr)&&p.atr>0&&finite(p.anchor21)?Math.abs(p.entry-p.anchor21)/p.atr:Infinity;
     const oi=fresh(p.oi21?.at,now,10*M)&&finite(p.oi21.pct)?p.oi21:null;
+    const flowPts=absorb&&turn?25:(absorb?18:(turn?17:0));
     const parts=[match?(aligned?20:15):0,(fifteen?15:0)+(dist<=.55?10:0),
-      (absorb?13:0)+(turn?12:0),(oi?.pct>0?7:0)+(finite(p.cvd4Pct)&&p.cvd4Pct*d>0?8:0),
+      flowPts,(oi?.pct>0?7:0)+(finite(p.cvd4Pct)&&p.cvd4Pct*d>0?8:0),
       (p.netRR1>=.68?7:0)+(p.netRR2>=1.5?8:0)];
     const score=parts.reduce((a,b)=>a+b,0);
     let grade=score>=90?'S+':score>=82?'S':score>=72?'A':score>=60?'B':'C';
     if(!e.strong&&score>=82)grade='A';
-    const selected=e.strong&&match&&absorb&&turn&&fifteen&&q&&dist<=.55&&p.netRR1>=.68&&grade[0]==='S';
-    const ready=selected?null:!valid||!flow||!q?'行情未齐':!e.strong?'样本不足':!match?'环境不符':!(absorb&&turn)?'等5m吸收':!fifteen?'等15m结构':dist>.55?'偏离入场':'净盈亏比不足';
+    const selected=e.strong&&match&&flowOk&&fifteen&&q&&dist<=.55&&p.netRR1>=.68&&grade[0]==='S';
+    const ready=selected?null:!valid||!flow||!q?'行情未齐':!e.strong?'样本不足':!match?'环境不符':!flowOk?'等5m吸收':!fifteen?'等15m结构':dist>.55?'偏离入场':p.netRR1<.68?'净盈亏比不足':'评分未达S';
     const behavior=!oi||!finite(p.cvd4Pct)?'数据不足':p.cvd4Pct*d>0?(oi.pct>0?'顺向增仓':'回补减仓'):(oi.pct>0&&absorb?'逆流增仓吸收':'反向资金');
     return {version:V,estimate:e,match,absorb,turn,fifteen,oiPct:oi?oi.pct:null,behavior,score,parts,grade,selected,state:selected?'精选有效':ready};
   }

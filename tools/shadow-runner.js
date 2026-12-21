@@ -4,7 +4,7 @@
  * + market-state-ui.js + ledger-audit.js modules, persists state to disk, and emits
  * a public read-only snapshot JSON for the Review workspace. */
 'use strict';
-const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),vm=require('node:vm');
 
 const ROOT=path.resolve(__dirname,'..');
 const DEFAULT_STATE='/opt/alpha-card/shadow-state/oi-radar-shadow-state.json';
@@ -136,7 +136,7 @@ function createRuntime(opts){
   }
   const decisionSrc=fs.readFileSync(path.join(ROOT,'decision.js'),'utf8');
   vm.runInContext(
-    decisionSrc.replace('  root.DECIDE=DECIDE;','  root.__daemon={ledgerSummary,saveLedger,saveRiskCfg,saveStudy21,allLedgerRecords};\n  root.DECIDE=DECIDE;'),
+    decisionSrc.replace('  root.DECIDE=DECIDE;','  root.__daemon={ledgerSummary,saveLedger,saveRiskCfg,saveStudy21,allLedgerRecords,renderDaemonShadowCard};\n  root.DECIDE=DECIDE;'),
     ctx,
     {filename:'decision.js'}
   );
@@ -212,11 +212,11 @@ function buildSnapshot(runtime,meta){
     },
     mainSummary:{
       verifiedCnt:lgSum.verifiedCnt||0,
-      currentPolicyVerifiedCnt:lgSum.currentPolicyVerifiedCnt||0,
+      currentPolicyVerifiedCnt:lgSum.currentCohortVerifiedCnt??lgSum.currentPolicyVerifiedCnt??0,
       activeCnt:lgSum.activeCnt||0,
       legacyCnt:lgSum.legacyCnt||0,
       archivedCnt:lgSum.archivedCnt||0,
-      winRate:lgSum.winRate??null,
+      winRate:lgSum.wr??lgSum.winRate??null,
       usdPf:lgSum.usdPf??null,
       totUsd:lgSum.totUsd??0,
       strategyTotR:lgSum.strategyTotR??0,
@@ -281,7 +281,7 @@ async function runCycle(cfg,overrides={}){
 
 async function selfTest(){
   const assert=require('node:assert/strict');
-  const tmpDir=fs.mkdtempSync('/tmp/oi-shadow-selftest-');
+  const tmpDir=fs.mkdtempSync(path.join(os.tmpdir(),'oi-shadow-selftest-'));
   const statePath=path.join(tmpDir,'state.json');
   const outPath=path.join(tmpDir,'snap.json');
   const now=Date.UTC(2026,11,13,12,16,5);

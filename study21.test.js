@@ -60,3 +60,36 @@ test('dual exit arms replay independently on identical 5m bars and health exclud
   a.equal(sum.arms.base50.n,1);a.equal(sum.arms.base72.n,0);
   a.ok(fs.readFileSync(path.join(__dirname,'decision.js'),'utf8').includes('STUDY21_KEY'));
 });
+
+test('classify admits 30d swing samples with single 5m confirm and high/range alignment while blocking high/trend and low/trend',()=>{
+  const lEnd=Math.floor(NOW/H)*H-1,hEnd=Math.floor(NOW/(4*H))*4*H-1,f5End=Math.floor(NOW/(5*M))*5*M-1;
+  // 贴近真实 30 天波段限价单：n=16、单 5m Delta 拐点、high/range 且 4h+1h 双空对齐、OI 减仓但 4h CVD 同向
+  const swingLim=plan({
+    side:'short',execMode:'limit',tag:'主跌反抽压力高空',cvd4Pct:-3.5,
+    wf:{n:16,wr:70,tp1Rate:75,avgR:.16,limN:16,limWr:70,limTp1Rate:75,limAvgR:.16,limFillRate:.9},
+    marketState:{observedAt:lEnd+1,ltf:{quality:'ok',intervalMs:H,closeTime:lEnd,volatility:'high',efficiency:'range',direction:'bear',key:'high/range'},htf:{quality:'ok',intervalMs:4*H,closeTime:hEnd,direction:'bear'}},
+    microFlow:{usable:true,verified:true,passiveAbsorption:false,deltaInflection:true,delayedFromMarket:false,_flow5m:{asOf:f5End}},
+    oi21:{at:Math.floor(NOW/(5*M))*5*M,pct:-0.8}
+  });
+  const res=Study.classify(swingLim,NOW);
+  a.equal(res.match,true);a.equal(res.score,85);a.equal(res.grade,'S');a.equal(res.selected,true);a.equal(res.state,'精选有效');
+  swingLim.study21=res;
+  a.deepEqual(Study.createRows(swingLim,NOW,'swing','pol21').map(r=>r.arm),['base72','base50','sel72','sel50']);
+
+  // high/trend 与 low/trend 仍严格拒绝
+  const highTrend=Study.classify(plan({marketState:{observedAt:lEnd+1,ltf:{quality:'ok',intervalMs:H,closeTime:lEnd,volatility:'high',efficiency:'trend',direction:'bull',key:'high/trend'},htf:{quality:'ok',intervalMs:4*H,closeTime:hEnd,direction:'bull'}}}),NOW);
+  a.equal(highTrend.selected,false);a.equal(highTrend.state,'环境不符');
+  const lowTrend=Study.classify(plan({marketState:{observedAt:lEnd+1,ltf:{quality:'ok',intervalMs:H,closeTime:lEnd,volatility:'low',efficiency:'trend',direction:'bull',key:'low/trend'},htf:{quality:'ok',intervalMs:4*H,closeTime:hEnd,direction:'bull'}}}),NOW);
+  a.equal(lowTrend.selected,false);a.equal(lowTrend.state,'环境不符');
+
+  // n=9 仍按小样本降级 A 档拦截
+  const nine=Study.classify(plan({wf:{n:9,wr:90,tp1Rate:90,avgR:.3}}),NOW);
+  a.equal(nine.selected,false);a.equal(nine.grade,'A');a.equal(nine.state,'样本不足');
+
+  // 全部硬门禁通过但总分 <82（单 5m 确认且 OI/CVD 均未顺向 -> 77 分）时给出真实状态“评分未达S”而非误报“净盈亏比不足”
+  const subS=Study.classify(plan({
+    cvd4Pct:-2,oi21:{at:Math.floor(NOW/(5*M))*5*M,pct:-0.5},
+    microFlow:{usable:true,verified:true,passiveAbsorption:false,deltaInflection:true,delayedFromMarket:false,_flow5m:{asOf:f5End}}
+  }),NOW);
+  a.equal(subS.score,77);a.equal(subS.grade,'A');a.equal(subS.selected,false);a.equal(subS.state,'评分未达S');
+});
