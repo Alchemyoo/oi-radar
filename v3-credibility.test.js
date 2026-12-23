@@ -2389,7 +2389,7 @@ function makeIntradayDecisionHost(){
     jget:async()=>{throw Error('offline')}
   });
   const src=fs.readFileSync(path.join(__dirname,'decision.js'),'utf8');
-  vm.runInContext(src.replace('  root.DECIDE=DECIDE;',`  root.__t={precisionStopProfile,walkForwardAuditSymbol,detectDirectionalSetup,loadBenchmarks,calcEmaSeries,calcAtrSeries,calcAdxSeries};\n  root.DECIDE=DECIDE;`),c);
+  vm.runInContext(src.replace('  root.DECIDE=DECIDE;',`  root.__t={precisionStopProfile,walkForwardAuditSymbol,detectDirectionalSetup,diversifyAndSlotPlans,loadBenchmarks,calcEmaSeries,calcAtrSeries,calcAdxSeries};\n  root.DECIDE=DECIDE;`),c);
   return {c,s:c.DECIDE,t:c.__t};
 }
 
@@ -2425,7 +2425,7 @@ test('日内 1h+15m 精准止损与波动包容：10x 中等 15m 波动顺利出
   a.equal(idProf.slAtr,1.05);
   a.equal(idProf.minBreathAtr,0.72);
   a.equal(swProf.slAtr,1.15);
-  a.equal(swProf.minBreathAtr,0.85);
+  a.equal(swProf.minBreathAtr,1.10);
 
   const M15=900000,H=3600000;
   const htf=buildTrendBars({len:90,stepMs:H,startPx:92,drift:0.35,waveAmp:1.0,waveFreq:1.0,wickHi:0.4,wickLo:0.4,bodyAmp:0.25});
@@ -2607,4 +2607,78 @@ test('日内实时决策修复：战法⑦去死区、4H+1H 筹码墙去反直�
   });
   a.ok(reqUrls.some(u=>u.includes('interval=15m&limit=1440')),'MarketStateUi 日内 15m limit 必须与 decision.js (1440) 一致');
   a.ok(reqUrls.some(u=>u.includes('interval=1h&limit=420')),'MarketStateUi 日内 1h limit 必须与 decision.js (420) 一致');
+});
+
+test('波段止损复盘优化：1.10ATR 呼吸底线、闭合 excess24 绕过 4H 护盾、0.95R 限价距现价与 0.30R TP1 缓冲、主账本低波降权选槽',()=>{
+  const h=makeIntradayDecisionHost();
+  h.s.style='swing';
+  h.s.sizingMode='fixed_margin_risk';
+  h.s.slPolicyMode='tight_atr_sniper';
+  h.s.accountUsd=500;
+  h.s.maxLossUsd=100;
+  h.s.orderLev=10;
+
+  const H=3600000,NOW=Date.now();
+  const htfBull=Array.from({length:60},(_,i)=>{const c=100+i*0.6;return {t:i*4*H,endT:(i+1)*4*H-1,o:c-0.3,h:c+0.7,l:c-0.6,c,v:10000,q:1000000,tbq:650000,delta:300000};});
+  const htfBear=Array.from({length:60},(_,i)=>{const c=200-i*0.6;return {t:i*4*H,endT:(i+1)*4*H-1,o:c+0.3,h:c+0.6,l:c-0.7,c,v:10000,q:1000000,tbq:350000,delta:-300000};});
+  const ltfUp=Array.from({length:120},(_,i)=>{
+    const base=100+i*0.50;
+    if(i===118)return {t:i*H,endT:(i+1)*H-1,o:159.4,h:160.2,l:155.5,c:158.8,v:8000,q:1100000,tbq:620000,delta:120000};
+    if(i===119)return {t:i*H,endT:(i+1)*H-1,o:158.9,h:161.2,l:158.6,c:160.9,v:9500,q:1400000,tbq:950000,delta:500000};
+    return {t:i*H,endT:(i+1)*H-1,o:base-0.3,h:base+1.1,l:base-1.1,c:base,v:6000,q:900000,tbq:550000,delta:200000};
+  });
+  const ltfDn=Array.from({length:120},(_,i)=>{
+    const base=200-i*0.50;
+    if(i===118)return {t:i*H,endT:(i+1)*H-1,o:140.6,h:144.5,l:139.8,c:141.2,v:8000,q:1100000,tbq:480000,delta:-120000};
+    if(i===119)return {t:i*H,endT:(i+1)*H-1,o:141.1,h:141.4,l:138.8,c:139.1,v:9500,q:1400000,tbq:450000,delta:-500000};
+    return {t:i*H,endT:(i+1)*H-1,o:base+0.3,h:base+1.1,l:base-1.1,c:base,v:6000,q:900000,tbq:350000,delta:-200000};
+  });
+  const wfOk={n:16,wr:68,tp1Rate:74,avgR:0.24,shrunkR:0.20,limN:16,limWr:68,limTp1Rate:74,limPass:true,limAvgR:0.20,limFillRate:0.85,pass:true};
+  const mkMeta=(sym,px,ex)=>({sym,base:sym.replace('USDT',''),name:sym,isStock:false,sectorKey:'crypto',sectorName:'加密永续',underlyingGroup:sym,px,quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,priceSource:'markPrice',chg24:ex,excess24:ex,vol24:5e8,spreadPct:0.02,fr:0.0001});
+
+  /* 1) 闭合 excess24>=±8% 绕过 4H BTC 反逆势护盾的漏洞 */
+  h.s.orderLev=5;h.s.maxLevCrypto=5;h.s.maxLevStock=5;
+  h.s.benchData.crypto={usable:true,bull:false,bear:true,strictBull:false,strictBear:true,htfBull:false,htfBear:true,h4NotBear:false,h4NotBull:true,shockDump:false,shockPump:false,topExhaust:false};
+  const counterLongEx=h.t.detectDirectionalSetup('long',mkMeta('OPTESTUSDT',ltfUp.at(-1).c,9.5),ltfUp,htfBull,null,{t:120*H,c:ltfUp.at(-1).c},SmcCore.analyze(htfBull,{sLen:8}),SmcCore.analyze(ltfUp,{sLen:10}),wfOk,0.001);
+  a.equal(counterLongEx,null,'BTC 4H 空头下即便 excess24=+9.5% 也不得绕过对称护盾强开波段多单');
+
+  h.s.benchData.crypto={usable:true,bull:true,bear:false,strictBull:true,strictBear:false,htfBull:true,htfBear:false,h4NotBear:true,h4NotBull:false,shockDump:false,shockPump:false,topExhaust:false};
+  const counterShortEx=h.t.detectDirectionalSetup('short',mkMeta('PUMPTESTUSDT',ltfDn.at(-1).c,-9.5),ltfDn,htfBear,null,{t:120*H,c:ltfDn.at(-1).c},SmcCore.analyze(htfBear,{sLen:8}),SmcCore.analyze(ltfDn,{sLen:10}),wfOk,0.001);
+  a.equal(counterShortEx,null,'BTC 4H 多头下即便 excess24=-9.5% 也不得绕过对称护盾强开波段空单');
+
+  /* 2) 波段 10x 下 1h ATR ~2.0% 的高噪币（stop/ATR < 1.10x）必须被 1.10ATR 呼吸底线拦截 */
+  h.s.orderLev=10;h.s.maxLevCrypto=10;h.s.maxLevStock=10;
+  h.s.benchData.crypto={usable:true,bull:false,bear:true,strictBull:false,strictBear:true,htfBull:false,htfBear:true,h4NotBear:false,h4NotBull:true,shockDump:false,shockPump:false,topExhaust:false};
+  const ltfNoisyDn=ltfDn.map((b,i)=>i<95?b:{...b,h:b.c+1.65,l:b.c-1.65});
+  const noisyAtrPct=h.t.calcAtrSeries(ltfNoisyDn,14).at(-1)/ltfNoisyDn.at(-1).c*100;
+  a.ok(noisyAtrPct>1.85,'测试夹具 1h ATR 应 >1.85% 以触发 10x 呼吸底线校验');
+  const blockedNoisy=h.t.detectDirectionalSetup('short',mkMeta('NOISYUSDT',ltfNoisyDn.at(-1).c,-4.0),ltfNoisyDn,htfBear,null,{t:120*H,c:ltfNoisyDn.at(-1).c},SmcCore.analyze(htfBear,{sLen:8}),SmcCore.analyze(ltfNoisyDn,{sLen:10}),wfOk,0.001);
+  a.equal(blockedNoisy,null,'波段 10x 下 1h ATR 过高导致止损被压至 <1.10ATR 时必须拦截');
+
+  /* 3) 波段限价单挂单距现价 <=0.95R 且 TP1 缓冲缩至 0.30R，不再把 TP1 推远至 >=1.45R；过远挂单 (>0.95R) 必须直接拦截防逆向选择 */
+  const ltfLimDn=buildTrendBars({len:120,stepMs:H,startPx:200,drift:-0.20,waveAmp:1.2,waveFreq:0.9,wickHi:0.55,wickLo:0.55,bodyAmp:0.25,deltaRatio:-0.20});
+  const e10Lim=h.t.calcEmaSeries(ltfLimDn.map(b=>b.c),10);
+  const atrLim=h.t.calcAtrSeries(ltfLimDn,14).at(-1);
+  const closeLim=e10Lim.at(-1)-atrLim*0.35;
+  ltfLimDn[119]={...ltfLimDn[119],o:closeLim+0.2,h:closeLim+0.4,l:closeLim-0.3,c:closeLim,delta:-ltfLimDn[119].q*0.20};
+  const pxLim=closeLim-atrLim*0.10;
+  const planLim=h.t.detectDirectionalSetup('short',mkMeta('LIMSWUSDT',pxLim,-3.0),ltfLimDn,htfBear,null,{t:120*H,c:pxLim},SmcCore.analyze(htfBear,{sLen:8}),SmcCore.analyze(ltfLimDn,{sLen:10}),wfOk,0.001);
+  a.ok(planLim&&planLim.execMode==='limit','正常近端波段主跌反抽限价单必须顺利产出');
+  const riskLim=Math.abs(planLim.entry-planLim.finalSl);
+  a.ok(Math.abs(planLim.entry-pxLim)<=riskLim*0.95+1e-9,'波段限价单距现价不得超过 0.95R');
+  a.ok(Math.abs(planLim.tp1-planLim.entry)/riskLim<=1.35,'波段限价单 TP1 不得被 minClearPx 推远至 1.5R+');
+
+  const pxFar=planLim.entry-riskLim*1.10;
+  const planFar=h.t.detectDirectionalSetup('short',mkMeta('FARLIMUSDT',pxFar,-3.0),ltfLimDn,htfBear,null,{t:120*H,c:pxFar},SmcCore.analyze(htfBear,{sLen:8}),SmcCore.analyze(ltfLimDn,{sLen:10}),wfOk,0.001);
+  a.equal(planFar,null,'挂单距现价超过 0.95R 的远端波段限价单必须拦截以防逼空逆向选择');
+
+  /* 4) 主账本选槽 diversifyAndSlotPlans 在同级候选中优先 mid/high 波动与 2.1 精选，避免 low/* 磨盘单挤占唯一主槽 */
+  const divRes=h.t.diversifyAndSlotPlans([
+    {sym:'LOWUSDT',underlyingGroup:'LOWUSDT',isStock:false,side:'short',tier:'S',score:88,estExpR:0.15,marketState:{ltf:{volatility:'low',key:'low/trend'}},study21:{selected:false}},
+    {sym:'MIDUSDT',underlyingGroup:'MIDUSDT',isStock:false,side:'short',tier:'S',score:84,estExpR:0.14,marketState:{ltf:{volatility:'high',key:'high/range'}},study21:{selected:false}},
+    {sym:'SELUSDT',underlyingGroup:'SELUSDT',isStock:false,side:'short',tier:'S',score:82,estExpR:0.13,marketState:{ltf:{volatility:'mid',key:'mid/trend'}},study21:{selected:true}}
+  ]);
+  a.equal(divRes.plans[0].sym,'SELUSDT','2.1 精选且非低波标的应优先占据 CRYPTO_BETA 主槽');
+  a.equal(divRes.plans[1].sym,'MIDUSDT','high/range 正常波动标的应排在 low/trend 之前');
+  a.equal(divRes.plans[2].sym,'LOWUSDT','low/trend 标的保留在对照列表中但排在最后');
 });

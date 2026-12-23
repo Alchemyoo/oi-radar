@@ -308,7 +308,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const slBuf=ultraTight?0.16:(midTight?0.22:0.32);
     const swLookback=ultraTight?3:(midTight?5:8);
     const minStop=ultraTight?(isSk?0.0045:0.0055):(midTight?(isSk?0.0075:0.0085):(isSk?(isSwing?0.011:0.012):(isSwing?0.014:0.013)));
-    const minBreathAtr=isTight?(isSwing?0.85:0.72):0;
+    /* 波段 4h+1h 止损呼吸底线提至 1.10 ATR（模拟账本实证 <1.10 ATR 0/3 胜、-3.00R，盈利单全部 >=1.13 ATR），杜绝 10x 紧上限强压高波山寨遭单根 K 线噪声秒扫；日内维持 0.72 不变 */
+    const minBreathAtr=isTight?(isSwing?1.10:0.72):0;
     const allowSniper=!!(fm&&(isTight||maxStop<baseCap));
     return {fm,lev,baseCap,maxStop,isTight,ultraTight,midTight,allowSniper,autoLevFromStructure:false,slAtr,slBuf,swLookback,minStop,minBreathAtr};
   }
@@ -1570,11 +1571,11 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const longLateOk=noLateLong;
 
     const maxLimDistAbs=Math.min(atr*1.85,livePx*(isSwing?(isSk?0.060:0.065):(isSk?0.036:0.042)));
-    /* 对称 4H 反逆势护盾（波段模式）：禁止在 BTC 4H 明确反方向排列时由 1h 短线反弹(recoveryBull/Bear)放行逆势单 */
+    /* 对称 4H 反逆势护盾（波段模式）：闭合 excess24>=±8% 绕过漏洞，禁止在 BTC 4H 或 1h 明确反趋势时强开逆势顺势单 */
     const benchH4NotCounter=isLong?(bench.h4NotBear!==false&&bench.htfBear!==true):(bench.h4NotBull!==false&&bench.htfBull!==true);
     const benchStrictBullOk=bench.strictBull===true||bench.htfBull===true||(bench.bull===true&&bench.strictBull===undefined&&bench.htfBull===undefined);
     const benchAligned=isSwing
-      ?(isLong?((bench.bull&&benchH4NotCounter)||meta.excess24>=8.0):((bench.bear&&benchH4NotCounter)||meta.excess24<=-8.0))
+      ?(isLong?(benchH4NotCounter&&(bench.bull||(!bench.bear&&meta.excess24>=8.0))):(benchH4NotCounter&&(bench.bear||(!bench.bull&&meta.excess24<=-8.0))))
       :(isLong?(bench.bull||meta.excess24>=3.5):(bench.bear||meta.excess24<=-3.5));
     const minAdx=isSwing?(isSk?21:21):20;
 
@@ -1950,17 +1951,20 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     }
 
     const riskNow=Math.abs(entry-sl);
-    if(execMode==='limit'&&Math.abs(entry-livePx)>Math.min(maxLimDistAbs,riskNow*(isTight?1.85:1.60)))return null;
+    /* 抑制波段远端限价单逆向选择与踏空撤单：波段挂单距现价上限收紧至 0.95R（避免只有暴拉逼空才吃单且把 TP1 推远至 1.5R~2.0R）；日内维持原参数 */
+    if(execMode==='limit'&&Math.abs(entry-livePx)>Math.min(maxLimDistAbs,riskNow*(isSwing?0.95:(isTight?1.85:1.60))))return null;
 
     /* 墙前防硬顶：若 0.70R 内紧贴强未破反向 OB 墙，放弃市价单防止碰壁即止损 */
     const oppObs=[...(ltfSmc.obs||[]),...(htfSmc.obs||[])].filter(o=>o.state===0&&o.dir===(isLong?-1:1));
     const wall=oppObs.find(o=>isLong?(o.bottom>entry&&(o.bottom-entry)<riskNow*0.70):(o.top<entry&&(entry-o.top)<riskNow*0.70));
     if(wall&&execMode==='market')return null;
 
-    /* v6 高胜率止盈几何 + 期权 GEX 墙磁吸联动：CallWall 作多单压力目标，PutWall 作空单支撑目标 */
+    /* v6 高胜率止盈几何 + 期权 GEX 墙磁吸联动：CallWall 作多单压力目标，PutWall 作空单支撑目标
+       波段限价单防未成交先触 TP1 撤单留 0.30R 缓冲即可，避免把 TP1 从 0.80R 拉远到 1.5R+ 导致浮盈逾 1R 仍无法推保本 */
     const magnets=[];
     const gx=meta.gex||null;
-    const minClearPx=isLong?(livePx+riskNow*0.55):Math.max(entry*0.15,livePx-riskNow*0.55);
+    const clearBuf=(isSwing&&execMode==='limit')?0.30:0.55;
+    const minClearPx=isLong?(livePx+riskNow*clearBuf):Math.max(entry*0.15,livePx-riskNow*clearBuf);
     if(isLong){
       for(const b of (ltfSmc.bsl||[]))if(b.price>Math.max(entry,minClearPx))magnets.push({p:b.price,src:'小周期未扫前高流动性(BSL)'});
       for(const b of (htfSmc.bsl||[]))if(b.price>Math.max(entry,minClearPx))magnets.push({p:b.price,src:'大周期未扫前高流动性(BSL)'});
@@ -2262,7 +2266,14 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
 
   /* 阶段 3：组合相关性去重 + 宏观因子风险预算分配（同一宏观因子第 2 单自动降为 0.5R 半仓槽位） */
   function diversifyAndSlotPlans(rawPlans){
-    rawPlans.sort((a,b)=>(b.tier==='S'?1:0)-(a.tier==='S'?1:0)||b.score-a.score||b.estExpR-a.estExpR);
+    /* 主账本选槽质量加权：在同级别候选中优先 2.1 精选与中/高波震荡环境，降低低波磨盘态(low/*)挤占 CRYPTO_BETA 唯一槽位的概率 */
+    const slotQuality=p=>{
+      const vol=p?.marketState?.ltf?.volatility;
+      const lowPen=(DECIDE.style==='swing'&&!p.isStock&&vol==='low')?-8:0;
+      const selBon=p?.study21?.selected?6:0;
+      return (p.score||0)+lowPen+selBon;
+    };
+    rawPlans.sort((a,b)=>(b.tier==='S'?1:0)-(a.tier==='S'?1:0)||slotQuality(b)-slotQuality(a)||b.score-a.score||b.estExpR-a.estExpR);
     const out=[],secCount={},usedGroup=new Set(),bucketSideCnt={};
     let deduped=0,longSlots=0,shortSlots=0;
     const maxPerStockSec=DECIDE.scope==='stock'?3:2;
