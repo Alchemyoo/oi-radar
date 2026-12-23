@@ -2,12 +2,12 @@
   "schema": "oi-shadow-daemon-v1",
   "source": "tokyo-systemd-shadow-runner",
   "mode": "paper_shadow_only_no_live_orders",
-  "updatedAt": 1798048889695,
-  "updatedAtIso": "2026-12-23T18:01:29.695Z",
+  "updatedAt": 1798049786162,
+  "updatedAtIso": "2026-12-23T18:16:26.162Z",
   "run": {
-    "startedAt": 1798048887982,
-    "finishedAt": 1798048889695,
-    "durationMs": 1713,
+    "startedAt": 1798049784400,
+    "finishedAt": 1798049786162,
+    "durationMs": 1762,
     "auditOnly": false,
     "style": "swing",
     "scope": "crypto",
@@ -27,7 +27,7 @@
     "auditErrors": [],
     "lastAuditedBarEnd": 1798039199999,
     "err": "",
-    "runsTotal": 860
+    "runsTotal": 861
   },
   "inputHealth": {
     "runtime": "headless_node",
@@ -118,7 +118,7 @@
   },
   "mainSelfReview": {
     "schemaVersion": "self-review-v2",
-    "generatedAt": "2026-12-23T18:01:29.710Z",
+    "generatedAt": "2026-12-23T18:16:26.176Z",
     "currentPolicySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
     "policySnapshot": {
       "policySchemaVersion": 3,
