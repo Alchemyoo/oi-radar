@@ -446,5 +446,21 @@ print('M1_M2_OK')
   a.ok(!sec6.includes('★ 门控'),'默认软提示模式下，路线三历史硬过滤行不得再标 ★ 门控');
   a.match(sec6,/历史硬过滤实验/,'须明确标示为历史硬过滤实验');
   a.match(sec6,/参考 \/ 0\.5R 半仓软提示模式/,'须明确披露当前默认软提示模式边界');
-  a.match(sec6,/P12-only/,'即使加载旧基线 JSON 也须展示 P12-only 边际对照');
+  a.match(sec6, /路线一\/二边际对照|P12-only/, '须展示路线一/二（P12-only）边际对照');
+const stripP12 = (x) => Array.isArray(x)
+  ? x.filter((r) => !(r && typeof r === 'object' && Object.values(r).includes('p12_only'))).map(stripP12)
+  : (x && typeof x === 'object'
+    ? Object.fromEntries(Object.entries(x).filter(([k]) => k !== 'p12_only').map(([k, val]) => [k, stripP12(val)]))
+    : x);
+const htmlLegacy = ValidationView.buildValidationHtml(stripP12(v));
+const sec6Legacy = htmlLegacy.slice(htmlLegacy.indexOf('⑥'));
+a.match(sec6, /路线一\/二边际对照|P12-only/, '须展示路线一/二（P12-only）边际对照');
+const stripP12 = (x) => Array.isArray(x)
+  ? x.filter((r) => !(r && typeof r === 'object' && Object.values(r).includes('p12_only'))).map(stripP12)
+  : (x && typeof x === 'object'
+    ? Object.fromEntries(Object.entries(x).filter(([k]) => k !== 'p12_only').map(([k, val]) => [k, stripP12(val)]))
+    : x);
+const htmlLegacy = ValidationView.buildValidationHtml(stripP12(v));
+const sec6Legacy = htmlLegacy.slice(htmlLegacy.indexOf('⑥'));
+a.match(sec6Legacy, /P12-only/, '即使加载旧基线 JSON 也须展示 P12-only 边际对照');
 });
