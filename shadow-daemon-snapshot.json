@@ -2,12 +2,12 @@
   "schema": "oi-shadow-daemon-v1",
   "source": "tokyo-systemd-shadow-runner",
   "mode": "paper_shadow_only_no_live_orders",
-  "updatedAt": 1798026374382,
-  "updatedAtIso": "2026-12-23T11:46:14.382Z",
+  "updatedAt": 1798027284400,
+  "updatedAtIso": "2026-12-23T12:01:24.400Z",
   "run": {
-    "startedAt": 1798026372764,
-    "finishedAt": 1798026374382,
-    "durationMs": 1618,
+    "startedAt": 1798027282762,
+    "finishedAt": 1798027284400,
+    "durationMs": 1638,
     "auditOnly": false,
     "style": "swing",
     "scope": "crypto",
@@ -21,7 +21,7 @@
     "newMainAdded": 0,
     "newStudy21Added": 0,
     "err": "",
-    "runsTotal": 835
+    "runsTotal": 836
   },
   "policy": {
     "policySha256": "10d4705bb66ae0308371507f0031823e9a81ae2025e749edf8f7554110c70cd8",
