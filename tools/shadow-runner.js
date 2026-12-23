@@ -165,11 +165,15 @@ function buildSnapshot(runtime,meta){
   const policySha=ctx.currentPolicySha256();
   const lgSum=ctx.__daemon.ledgerSummary();
   const s21=Study21.summarize(D.study21||[],now,policySha);
+  const CLOSED_SET=new Set(['sl_loss','be_win','tp2_win','time_exit']);
   const allMain=ctx.__daemon.allLedgerRecords().records;
   const activeMain=D.ledger.filter(t=>t&&(t.status==='open'||t.status==='pending')).map(slimTrade);
-  const recentMain=allMain.slice(0,30).map(slimTrade);
-  const activeStudy21=(D.study21||[]).filter(t=>t&&(t.status==='open'||t.status==='pending')).map(slimTrade);
-  const recentStudy21=(D.study21||[]).slice(0,40).map(slimTrade);
+  const recentMain=allMain.slice(0,60).map(slimTrade);
+  const closedMain=allMain.filter(t=>t&&CLOSED_SET.has(t.status)).slice(0,120).map(slimTrade);
+  const allS21=D.study21||[];
+  const activeStudy21=allS21.filter(t=>t&&(t.status==='open'||t.status==='pending')).map(slimTrade);
+  const recentStudy21=allS21.slice(0,80).map(slimTrade);
+  const closedStudy21=allS21.filter(t=>t&&CLOSED_SET.has(t.status)).slice(0,240).map(slimTrade);
   const currentPlans=(D.plans||[]).slice(0,12).map(p=>({
     sym:p.sym,base:p.base,side:p.side,execMode:p.execMode,tier:p.tier,tag:p.tag,
     score:p.score,estExpR:p.estExpR,entry:p.entry,sl:p.sl,tp1:p.tp1,tp2:p.tp2,
@@ -227,8 +231,10 @@ function buildSnapshot(runtime,meta){
     currentPlans,
     activeMain,
     recentMain,
+    closedMain,
     activeStudy21,
-    recentStudy21
+    recentStudy21,
+    closedStudy21
   };
 }
 

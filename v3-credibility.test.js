@@ -2425,7 +2425,7 @@ test('日内 1h+15m 精准止损与波动包容：10x 中等 15m 波动顺利出
   a.equal(idProf.slAtr,1.05);
   a.equal(idProf.minBreathAtr,0.72);
   a.equal(swProf.slAtr,1.15);
-  a.equal(swProf.minBreathAtr,1.10);
+  a.equal(swProf.minBreathAtr,1.00);
 
   const M15=900000,H=3600000;
   const htf=buildTrendBars({len:90,stepMs:H,startPx:92,drift:0.35,waveAmp:1.0,waveFreq:1.0,wickHi:0.4,wickLo:0.4,bodyAmp:0.25});
@@ -2609,7 +2609,7 @@ test('日内实时决策修复：战法⑦去死区、4H+1H 筹码墙去反直�
   a.ok(reqUrls.some(u=>u.includes('interval=1h&limit=420')),'MarketStateUi 日内 1h limit 必须与 decision.js (420) 一致');
 });
 
-test('波段止损复盘优化：1.10ATR 呼吸底线、闭合 excess24 绕过 4H 护盾、0.95R 限价距现价与 0.30R TP1 缓冲、主账本低波降权选槽',()=>{
+test('波段止损复盘优化：1.00ATR 呼吸底线、闭合 excess24 绕过 4H 护盾、1.15R 限价距现价与 0.30R TP1 缓冲、主账本低波降权选槽',()=>{
   const h=makeIntradayDecisionHost();
   h.s.style='swing';
   h.s.sizingMode='fixed_margin_risk';
@@ -2646,16 +2646,16 @@ test('波段止损复盘优化：1.10ATR 呼吸底线、闭合 excess24 绕过 4
   const counterShortEx=h.t.detectDirectionalSetup('short',mkMeta('PUMPTESTUSDT',ltfDn.at(-1).c,-9.5),ltfDn,htfBear,null,{t:120*H,c:ltfDn.at(-1).c},SmcCore.analyze(htfBear,{sLen:8}),SmcCore.analyze(ltfDn,{sLen:10}),wfOk,0.001);
   a.equal(counterShortEx,null,'BTC 4H 多头下即便 excess24=-9.5% 也不得绕过对称护盾强开波段空单');
 
-  /* 2) 波段 10x 下 1h ATR ~2.0% 的高噪币（stop/ATR < 1.10x）必须被 1.10ATR 呼吸底线拦截 */
+  /* 2) 波段 10x 下 1h ATR >2.0% 的高噪币（stop/ATR < 1.00x）必须被 1.00ATR 呼吸底线拦截 */
   h.s.orderLev=10;h.s.maxLevCrypto=10;h.s.maxLevStock=10;
   h.s.benchData.crypto={usable:true,bull:false,bear:true,strictBull:false,strictBear:true,htfBull:false,htfBear:true,h4NotBear:false,h4NotBull:true,shockDump:false,shockPump:false,topExhaust:false};
-  const ltfNoisyDn=ltfDn.map((b,i)=>i<95?b:{...b,h:b.c+1.65,l:b.c-1.65});
+  const ltfNoisyDn=ltfDn.map((b,i)=>i<95?b:{...b,h:b.c+1.85,l:b.c-1.85});
   const noisyAtrPct=h.t.calcAtrSeries(ltfNoisyDn,14).at(-1)/ltfNoisyDn.at(-1).c*100;
-  a.ok(noisyAtrPct>1.85,'测试夹具 1h ATR 应 >1.85% 以触发 10x 呼吸底线校验');
+  a.ok(noisyAtrPct>2.05,'测试夹具 1h ATR 应 >2.05% 以触发 10x 1.00ATR 呼吸底线校验');
   const blockedNoisy=h.t.detectDirectionalSetup('short',mkMeta('NOISYUSDT',ltfNoisyDn.at(-1).c,-4.0),ltfNoisyDn,htfBear,null,{t:120*H,c:ltfNoisyDn.at(-1).c},SmcCore.analyze(htfBear,{sLen:8}),SmcCore.analyze(ltfNoisyDn,{sLen:10}),wfOk,0.001);
-  a.equal(blockedNoisy,null,'波段 10x 下 1h ATR 过高导致止损被压至 <1.10ATR 时必须拦截');
+  a.equal(blockedNoisy,null,'波段 10x 下 1h ATR 过高导致止损被压至 <1.00ATR 时必须拦截');
 
-  /* 3) 波段限价单挂单距现价 <=0.95R 且 TP1 缓冲缩至 0.30R，不再把 TP1 推远至 >=1.45R；过远挂单 (>0.95R) 必须直接拦截防逆向选择 */
+  /* 3) 波段限价单挂单距现价 <=1.15R 且 TP1 缓冲缩至 0.30R，不再把 TP1 推远至 >=1.55R；过远挂单 (>1.15R) 必须直接拦截防逆向选择 */
   const ltfLimDn=buildTrendBars({len:120,stepMs:H,startPx:200,drift:-0.20,waveAmp:1.2,waveFreq:0.9,wickHi:0.55,wickLo:0.55,bodyAmp:0.25,deltaRatio:-0.20});
   const e10Lim=h.t.calcEmaSeries(ltfLimDn.map(b=>b.c),10);
   const atrLim=h.t.calcAtrSeries(ltfLimDn,14).at(-1);
@@ -2665,12 +2665,12 @@ test('波段止损复盘优化：1.10ATR 呼吸底线、闭合 excess24 绕过 4
   const planLim=h.t.detectDirectionalSetup('short',mkMeta('LIMSWUSDT',pxLim,-3.0),ltfLimDn,htfBear,null,{t:120*H,c:pxLim},SmcCore.analyze(htfBear,{sLen:8}),SmcCore.analyze(ltfLimDn,{sLen:10}),wfOk,0.001);
   a.ok(planLim&&planLim.execMode==='limit','正常近端波段主跌反抽限价单必须顺利产出');
   const riskLim=Math.abs(planLim.entry-planLim.finalSl);
-  a.ok(Math.abs(planLim.entry-pxLim)<=riskLim*0.95+1e-9,'波段限价单距现价不得超过 0.95R');
-  a.ok(Math.abs(planLim.tp1-planLim.entry)/riskLim<=1.35,'波段限价单 TP1 不得被 minClearPx 推远至 1.5R+');
+  a.ok(Math.abs(planLim.entry-pxLim)<=riskLim*1.15+1e-9,'波段限价单距现价不得超过 1.15R');
+  a.ok(Math.abs(planLim.tp1-planLim.entry)/riskLim<=1.45,'波段限价单 TP1 不得被 minClearPx 推远至 1.55R+');
 
-  const pxFar=planLim.entry-riskLim*1.10;
+  const pxFar=planLim.entry-riskLim*1.25;
   const planFar=h.t.detectDirectionalSetup('short',mkMeta('FARLIMUSDT',pxFar,-3.0),ltfLimDn,htfBear,null,{t:120*H,c:pxFar},SmcCore.analyze(htfBear,{sLen:8}),SmcCore.analyze(ltfLimDn,{sLen:10}),wfOk,0.001);
-  a.equal(planFar,null,'挂单距现价超过 0.95R 的远端波段限价单必须拦截以防逼空逆向选择');
+  a.equal(planFar,null,'挂单距现价超过 1.15R 的远端波段限价单必须拦截以防逼空逆向选择');
 
   /* 4) 主账本选槽 diversifyAndSlotPlans 在同级候选中优先 mid/high 波动与 2.1 精选，避免 low/* 磨盘单挤占唯一主槽 */
   const divRes=h.t.diversifyAndSlotPlans([

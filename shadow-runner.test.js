@@ -59,4 +59,21 @@ test('shadow-runner populates mainSummary.winRate & currentPolicyVerifiedCnt and
   };
   const htmlLegacy=rt.ctx.__daemon.renderDaemonShadowCard();
   a.ok(htmlLegacy.includes('主账本胜率 60.0%'));
+
+  // 快照单独保留 closedMain / closedStudy21，避免大量 cancelled 撤单挤掉已结明细
+  a.equal(snap.closedMain.length,3);
+  const cancelledPad=Array.from({length:70},(_,i)=>mkTrade('canc_'+i,'cancelled',0,0));
+  const rtPad=runner.createRuntime({
+    storageInit:{
+      oif_live_ledger_v3:JSON.stringify([...cancelledPad,mkTrade('tr_old_win','tp2_win',1.2,114)]),
+      oif_study21_ledger_v1:JSON.stringify([
+        ...cancelledPad.map((t,i)=>({...t,id:'s21_canc_'+i,arm:'base72',version:'focus-21.1'})),
+        {...mkTrade('s21_old_sl','sl_loss',-1.0,-95),arm:'base72',version:'focus-21.1'}
+      ])
+    }
+  });
+  const snapPad=runner.buildSnapshot(rtPad,{startedAt:now-1000,finishedAt:now,auditOnly:false,newStudy21Added:0,runsTotal:842});
+  a.equal(snapPad.recentMain.length,60);
+  a.ok(snapPad.closedMain.some(t=>t.id==='tr_old_win'),'70 条撤单之后早期已结主账本单仍必须保留在 closedMain 中');
+  a.ok(snapPad.closedStudy21.some(t=>t.id==='s21_old_sl'),'70 条撤单之后早期已结 2.1 对照单仍必须保留在 closedStudy21 中');
 });

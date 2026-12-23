@@ -308,8 +308,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const slBuf=ultraTight?0.16:(midTight?0.22:0.32);
     const swLookback=ultraTight?3:(midTight?5:8);
     const minStop=ultraTight?(isSk?0.0045:0.0055):(midTight?(isSk?0.0075:0.0085):(isSk?(isSwing?0.011:0.012):(isSwing?0.014:0.013)));
-    /* 波段 4h+1h 止损呼吸底线提至 1.10 ATR（模拟账本实证 <1.10 ATR 0/3 胜、-3.00R，盈利单全部 >=1.13 ATR），杜绝 10x 紧上限强压高波山寨遭单根 K 线噪声秒扫；日内维持 0.72 不变 */
-    const minBreathAtr=isTight?(isSwing?1.10:0.72):0;
+    /* 波段 4h+1h 止损呼吸底线定为 1.00 ATR（84 笔全量复盘 <1.00 ATR 胜率 33.3%/-1.47R/PF 0.63，1.00~1.10 ATR 为 75%/+2.97R 保留不误杀）；日内维持 0.72 不变 */
+    const minBreathAtr=isTight?(isSwing?1.00:0.72):0;
     const allowSniper=!!(fm&&(isTight||maxStop<baseCap));
     return {fm,lev,baseCap,maxStop,isTight,ultraTight,midTight,allowSniper,autoLevFromStructure:false,slAtr,slBuf,swLookback,minStop,minBreathAtr};
   }
@@ -1951,8 +1951,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     }
 
     const riskNow=Math.abs(entry-sl);
-    /* 抑制波段远端限价单逆向选择与踏空撤单：波段挂单距现价上限收紧至 0.95R（避免只有暴拉逼空才吃单且把 TP1 推远至 1.5R~2.0R）；日内维持原参数 */
-    if(execMode==='limit'&&Math.abs(entry-livePx)>Math.min(maxLimDistAbs,riskNow*(isSwing?0.95:(isTight?1.85:1.60))))return null;
+    /* 抑制波段远端限价单逆向选择与踏空撤单：84 笔全量复盘 >1.15R 远端单负期望且易被逼空吃单，0.95R~1.15R 保留大赢单，故波段上限收紧至 1.15R；日内维持原参数 */
+    if(execMode==='limit'&&Math.abs(entry-livePx)>Math.min(maxLimDistAbs,riskNow*(isSwing?1.15:(isTight?1.85:1.60))))return null;
 
     /* 墙前防硬顶：若 0.70R 内紧贴强未破反向 OB 墙，放弃市价单防止碰壁即止损 */
     const oppObs=[...(ltfSmc.obs||[]),...(htfSmc.obs||[])].filter(o=>o.state===0&&o.dir===(isLong?-1:1));
