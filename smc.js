@@ -835,7 +835,13 @@ function riskSaveCfg(opts){
     const globalLev=clampRiskLev((typeof DECIDE!=='undefined'&&DECIDE?.orderLev)||prev.orderLev||RISK.leverage||10);
     const levVal=opts.levExplicit?clampRiskLev(RISK.leverage||globalLev):globalLev;
     if(opts.levExplicit)RISK.leverage=levVal;
-    const baseRisk=+RISK.riskUsd;
+    /* 保证金与以损定仓预算彻底隔离：非定损字段（如费率、模式切换、杠杆、本金）绝不得改写全局 riskUsd */
+    const prevRisk=(typeof DECIDE!=='undefined'&&Number.isFinite(+DECIDE.riskUsd)&&+DECIDE.riskUsd>0)
+      ?+DECIDE.riskUsd
+      :((Number.isFinite(+prev.riskUsd)&&+prev.riskUsd>0)?+prev.riskUsd:100);
+    const allowRiskWrite=!opts.field||opts.field==='riskUsd';
+    const baseRisk=(allowRiskWrite&&Number.isFinite(+RISK.riskUsd)&&+RISK.riskUsd>0)?+RISK.riskUsd:prevRisk;
+    RISK.riskUsd=baseRisk;
     const next={...prev,accountUsd:acct,maxLossUsd:maxLossVal,orderLev:levVal,riskUsd:baseRisk,feePct:+RISK.feePct,sizingMode:sMode};
     localStorage.setItem('oif_risk_cfg',JSON.stringify(next));
     if(typeof DECIDE!=='undefined'&&DECIDE){
@@ -843,12 +849,12 @@ function riskSaveCfg(opts){
       const policyChanged=(
         DECIDE.accountUsd!==acct||
         (sMode==='fixed_margin'&&DECIDE.maxLossUsd!==maxLossVal)||
-        (sMode==='risk_budget'&&Number.isFinite(baseRisk)&&baseRisk>0&&DECIDE.riskUsd!==baseRisk)||
+        (sMode==='risk_budget'&&allowRiskWrite&&Number.isFinite(baseRisk)&&baseRisk>0&&DECIDE.riskUsd!==baseRisk)||
         DECIDE.orderLev!==levVal||
         DECIDE.sizingMode!==sMode||
         DECIDE.feePct!==nextFee
       );
-      if(Number.isFinite(baseRisk)&&baseRisk>0)DECIDE.riskUsd=baseRisk;
+      if(allowRiskWrite&&Number.isFinite(baseRisk)&&baseRisk>0)DECIDE.riskUsd=baseRisk;
       if(Number.isFinite(+RISK.feePct)&&+RISK.feePct>=0)DECIDE.feePct=+RISK.feePct;
       DECIDE.accountUsd=acct;
       DECIDE.maxLossUsd=maxLossVal;
@@ -981,15 +987,26 @@ function riskRender(){
     if(typeof dtTacticalDraw==='function')dtTacticalDraw();
   });
   host.querySelectorAll('#rkMode button').forEach(b=>b.onclick=()=>{
-    RISK.sizingMode=b.dataset.m;
-    if(RISK.planCtx)RISK.planCtx={...RISK.planCtx,sizingMode:b.dataset.m};
-    riskSaveCfg();riskRender();
+    const nextMode=b.dataset.m;
+    RISK.sizingMode=nextMode;
+    const budgetUsd=(Number.isFinite(+RISK.riskUsd)&&+RISK.riskUsd>0)
+      ?+RISK.riskUsd
+      :((typeof DECIDE!=='undefined'&&Number.isFinite(+DECIDE.riskUsd)&&+DECIDE.riskUsd>0)?+DECIDE.riskUsd:100);
+    if(RISK.planCtx){
+      RISK.planCtx={
+        ...RISK.planCtx,
+        sizingMode:nextMode,
+        budgetRiskUsd:budgetUsd,
+        baseRiskUsd:nextMode==='risk_budget'?budgetUsd:(Number.isFinite(+RISK.planCtx.budgetRiskUsd)?+RISK.planCtx.budgetRiskUsd:budgetUsd)
+      };
+    }
+    riskSaveCfg({field:'sizingMode'});riskRender();
   });
   const applyRiskLev=rawLev=>{
     const lv=clampRiskLev(rawLev);
     RISK.leverage=lv;
     if(RISK.planCtx)RISK.planCtx={...RISK.planCtx,leverage:lv,maxLevCrypto:lv,maxLevStock:lv};
-    riskSaveCfg({levExplicit:true});
+    riskSaveCfg({levExplicit:true,field:'leverage'});
     riskRender();
     if(typeof dtTacticalDraw==='function')dtTacticalDraw();
   };
@@ -1001,16 +1018,19 @@ function riskRender(){
     el.onchange=()=>{
       const prevScale=RISK.planCtx?RISK.planCtx.riskScale:(+RISK.riskScale>0?+RISK.riskScale:1);
       if(RISK.planCtx){
-        /* 仅同步基础双边费率，严禁把单币瞬时盘口点差(planCtx.costPct)回写污染全局 RISK.feePct 与政策指纹 */
+        /* 仅同步基础双边费率，严禁把单币瞬时盘口点差(planCtx.costPct)或固定保证金(marginUsd)回写污染全局费率与定损预算 */
         if(key!=='feePct'&&Number.isFinite(+RISK.planCtx.baseFeePct))RISK.feePct=+RISK.planCtx.baseFeePct;
-        if(key!=='riskUsd'&&Number.isFinite(+RISK.planCtx.baseRiskUsd))RISK.riskUsd=RISK.planCtx.baseRiskUsd;
+        const ctxBudget=Number.isFinite(+RISK.planCtx.budgetRiskUsd)&&+RISK.planCtx.budgetRiskUsd>0
+          ?+RISK.planCtx.budgetRiskUsd
+          :(RISK.planCtx.sizingMode!=='fixed_margin'&&Number.isFinite(+RISK.planCtx.baseRiskUsd)&&+RISK.planCtx.baseRiskUsd>0?+RISK.planCtx.baseRiskUsd:null);
+        if(key!=='riskUsd'&&ctxBudget!=null)RISK.riskUsd=ctxBudget;
         if(key!=='accountUsd'&&Number.isFinite(+RISK.planCtx.accountUsd))RISK.accountUsd=RISK.planCtx.accountUsd;
         if(key!=='leverage'&&Number.isFinite(+RISK.planCtx.leverage))RISK.leverage=clampRiskLev(RISK.planCtx.leverage);
       }
       RISK.planCtx=null;
       RISK.riskScale=resetScale?1:prevScale;
       RISK[key]=el.value;
-      if(save)riskSaveCfg();
+      if(save)riskSaveCfg({field:key});
       if(resetScale&&!isFixed&&prevScale<1&&typeof toast==='function')toast('已手动修改定损，仓位系数恢复为 1.0R');
       riskRender();
       if(typeof dtTacticalDraw==='function')dtTacticalDraw();
@@ -1023,9 +1043,9 @@ function riskRender(){
     const prevScale=RISK.planCtx?RISK.planCtx.riskScale:(+RISK.riskScale>0?+RISK.riskScale:1);
     RISK.planCtx=null;
     if(isFixed){
-      RISK.accountUsd=+b.dataset.rkU;riskSaveCfg();
+      RISK.accountUsd=+b.dataset.rkU;riskSaveCfg({field:'accountUsd'});
     }else{
-      RISK.riskScale=1;RISK.riskUsd=+b.dataset.rkU;riskSaveCfg();
+      RISK.riskScale=1;RISK.riskUsd=+b.dataset.rkU;riskSaveCfg({field:'riskUsd'});
       if(prevScale<1&&typeof toast==='function')toast('已选择快捷定损，仓位系数恢复为 1.0R');
     }
     riskRender();

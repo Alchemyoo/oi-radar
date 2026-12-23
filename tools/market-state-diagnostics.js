@@ -105,6 +105,7 @@ function futureCohort(records, { freezeEpoch, counterfactualRecords } = {}) {
     const entryTime = t.entryTime ?? t.filledAt;
     let reason = null;
     if (mode !== 'shadow-forward' || (state.recordMode && state.recordMode !== 'shadow-forward')) reason = 'not-shadow-forward';
+    else if (t.state && state.version !== 'market-state-v1') reason = 'unsupported-state-version';
     else if (!Number.isSafeInteger(observedAt) || observedAt <= freezeEpoch) reason = 'observed-before-freeze-or-missing';
     else if (!Number.isSafeInteger(entryTime) || entryTime <= freezeEpoch) reason = 'entry-before-freeze-or-missing';
     else if (observedAt > entryTime) reason = 'observed-after-entry';

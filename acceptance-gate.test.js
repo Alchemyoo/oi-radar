@@ -41,10 +41,12 @@ function makeDecisionHost(extra={}){
 }
 
 function mkPlan(extra={}){
+  const now=Date.now();
   return {
     sym:'BTCUSDT',base:'BTC',name:'BTC',side:'long',isStock:false,
     entry:100,sl:99,tp1:101,tp2:102,stopPct:0.01,costPct:0.10,riskScale:1,
     execMode:'market',tier:'S',tag:'顺势回踩闭线确认',close:100,estExpR:0.25,
+    priceSource:'markPrice',quoteAt:now,quoteSourceAt:now,quoteReceivedAt:now,planCreatedAt:now,
     ...extra
   };
 }
@@ -1064,7 +1066,20 @@ test('J / 20261207-1741 生产验收十二项全量回归门禁 (P1-01/02 + P2-0
   const fc30=futureCohort(MarketStateUi.exportPayload(cross30).records,{freezeEpoch:MarketStateUi.EPOCH});
   a.equal(fc30.status,'collecting','无任何单币独立组满 30 笔时，前向队列状态必须维持 collecting');
 
-  const hGate=makeDecisionHost({Date:FrozenClock,MarketStateUi});
+  const hGate=makeDecisionHost({
+    Date:FrozenClock,MarketStateUi,
+    jget:async url=>{
+      if(url.includes('/fapi/v1/premiumIndex'))return [
+        {symbol:'BLOCKUSDT',markPrice:'100',time:NOW},
+        {symbol:'ALLOWUSDT',markPrice:'100',time:NOW}
+      ];
+      if(url.includes('/fapi/v1/ticker/bookTicker'))return [
+        {symbol:'BLOCKUSDT',bidPrice:'99.995',askPrice:'100.005',time:NOW},
+        {symbol:'ALLOWUSDT',bidPrice:'99.995',askPrice:'100.005',time:NOW}
+      ];
+      throw Error('offline');
+    }
+  });
   const cardFields={adx:28,cvd4Pct:6,spreadPct:0.01,tp1Pct:0.01,tp2Pct:0.02,netRR1:0.9,netRR2:2.0,slReason:'sl',tp1Src:'tp1',tp2Src:'tp2',reasons:['主信号'],invalidNote:'铁律'};
   const blockedPlan=mkPlan({...cardFields,sym:'BLOCKUSDT',base:'BLOCK',underlyingGroup:'BLOCKUSDT',quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,planCreatedAt:NOW,priceSource:'markPrice',marketState:{...stLow,ltf:{intervalMs:H,key:'high/trend'}}});
   const allowedPlan=mkPlan({...cardFields,sym:'ALLOWUSDT',base:'ALLOW',underlyingGroup:'ALLOWUSDT',quoteSourceAt:NOW,quoteReceivedAt:NOW,quoteAt:NOW,planCreatedAt:NOW,priceSource:'markPrice',marketState:stLow});

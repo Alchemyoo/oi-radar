@@ -35,6 +35,7 @@ test('shadow-runner populates mainSummary.winRate & currentPolicyVerifiedCnt and
   });
   const rt=runner.createRuntime({
     storageInit:{
+      oif_risk_cfg:JSON.stringify({policySha256:polSha,freezeEpoch:now-10*86400000}),
       oif_live_ledger_v3:JSON.stringify([
         mkTrade('tr_1','tp2_win',1.3,123.5),
         mkTrade('tr_2','be_win',0.56,53.2),
@@ -96,7 +97,7 @@ test('模拟账本·前向验证、自我纠错体检与 2.1 策略健康度自�
       policySha256:polSha,openedAt:tClose-7200000,filledAt:tClose-5400000,closedAt:tClose
     };
   });
-  const rtSrc=runner.createRuntime({storageInit:{oif_live_ledger_v3:JSON.stringify(trades)}});
+  const rtSrc=runner.createRuntime({storageInit:{oif_risk_cfg:JSON.stringify({policySha256:polSha,freezeEpoch:now-10*DAY}),oif_live_ledger_v3:JSON.stringify(trades)}});
   const snap=runner.buildSnapshot(rtSrc,{startedAt:now-1500,finishedAt:now,auditOnly:false,newStudy21Added:0,runsTotal:841});
   snap.study21Summary={
     version:'focus-21.1',total:295,active:0,

@@ -290,7 +290,7 @@ test('离线验证工作流与服务端定时配置齐全',()=>{
   const multiSh=fs.readFileSync(path.join(__dirname,'tools/tokyo/multi-oi.sh'),'utf8');
   a.doesNotMatch(multiSh,/offline-validator\.py/,'tokyo 实时 multi-oi.sh 必须与离线重训彻底解耦');
   const oiTimer=fs.readFileSync(path.join(__dirname,'tools/tokyo/oi-cache.timer'),'utf8');
-  a.match(oiTimer,/02,12,22,32,42,52/,'oi-cache.timer 须每 10 分钟采集一次以严格对齐 15 分钟 TTL');
+  a.match(oiTimer,/01,06,11,16,21,26,31,36,41,46,51,56/,'oi-cache.timer 须每 5 分钟采集一次以覆盖发布滞后并严格对齐 15 分钟 TTL');
 });
 
 test('路线三跨语言 1e-12 精度同构：Python offline-validator 与 JS MetaLabelCore 的 12 维特征、LightGBM 树路径贡献、NaN 分支及 LR 概率严格恒等',()=>{

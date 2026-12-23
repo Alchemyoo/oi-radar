@@ -77,15 +77,25 @@
     const behavior=!oi||!finite(p.cvd4Pct)?'数据不足':p.cvd4Pct*d>0?(oi.pct>0?'顺向增仓':'回补减仓'):(oi.pct>0&&absorb?'逆流增仓吸收':'反向资金');
     return {version:V,estimate:e,match,absorb,turn,fifteen,oiPct:oi?oi.pct:null,behavior,score,parts,grade,selected,state:selected?'精选有效':ready};
   }
-  function createRows(p,now,style,policy){
+  function createRows(p,now,style,policy,sizing){
     if(style!=='swing'||p.isStock||!p.sym)return [];
     const c=p.study21||classify(p,now),base=p.execMode==='limit'||fresh(p.quoteSourceAt,now,15000);
     if(!base||!p.inputHash)return [];
+    const sz=sizing&&typeof sizing==='object'?sizing:null;
+    const frozenRisk=(sz&&finite(sz.effectiveRiskUsd)&&sz.effectiveRiskUsd>0)?sz.effectiveRiskUsd:null;
+    const frozenEpoch=(sz&&finite(sz.freezeEpoch)&&sz.freezeEpoch>0)?sz.freezeEpoch:(finite(p.freezeEpoch)&&p.freezeEpoch>0?p.freezeEpoch:null);
     const make=(arm,tp1Weight,maxHoldMs)=>({
       id:`s21_${arm}_${p.sym}_${p.signalAt}_${p.inputHash.slice(0,8)}`,
       arm,version:V,sym:p.sym,base:p.base||p.sym,tag:p.tag||'',side:p.side,execMode:p.execMode,
       style:'swing',replayVersion:1,tp1Weight,maxHoldMs,auditComplete:false,
       entry:p.entry,sl:p.sl,tp1:p.tp1,tp2:p.tp2,costPct:p.costPct,policySha256:policy||p.policySha256||null,
+      freezeEpoch:frozenEpoch,
+      sizingMode:sz?.sizingMode||null,
+      marginUsd:sz&&finite(sz.marginUsd)?sz.marginUsd:null,
+      leverage:sz&&finite(sz.leverage)?sz.leverage:null,
+      unitRiskAtFill:frozenRisk,
+      riskUsd:frozenRisk,
+      pnlUsd:null,
       signalAt:p.signalAt,quoteSourceAt:p.quoteSourceAt??null,openedAt:now,filledAt:p.execMode==='market'?now:null,
       status:p.execMode==='market'?'open':'pending',hitTp1:false,floatR:0,realizedR:null,
       regime:p.marketState?.ltf?.key||'unknown',grade:c.grade,score:c.score,estEv:c.estimate.ev,sampleN:c.estimate.n
@@ -94,25 +104,74 @@
     if(c.selected)out.push(make('sel72',.72,48*H),make('sel50',.5,24*H));
     return out;
   }
+  function pairGroupOf(arm){
+    if(arm==='base72'||arm==='base50')return 'base';
+    if(arm==='sel72'||arm==='sel50')return 'sel';
+    return String(arm||'');
+  }
   function append(list,rows){
-    const seen=new Set(list.map(t=>t.id)),open=new Set(list.filter(active).map(t=>`${t.arm}|${t.sym}`));
-    const add=rows.filter(r=>r&&!seen.has(r.id)&&!open.has(`${r.arm}|${r.sym}`));
+    /* 成对入组门禁：同一对照对（base72/base50 或 sel72/sel50）同币只要任一臂在途，本轮整对跳过，避免单臂入组破坏配对对照 */
+    const seen=new Set(list.map(t=>t.id));
+    const openArm=new Set(list.filter(active).map(t=>`${t.arm}|${t.sym}`));
+    const openPair=new Set(list.filter(active).map(t=>`${pairGroupOf(t.arm)}|${t.sym}`));
+    const add=rows.filter(r=>r&&!seen.has(r.id)&&!openArm.has(`${r.arm}|${r.sym}`)&&!openPair.has(`${pairGroupOf(r.arm)}|${r.sym}`));
     return {next:[...add,...list],added:add.length};
   }
   const closed=t=>t&&['tp2_win','be_win','sl_loss','time_exit'].includes(t.status)&&t.replayVersion===1&&t.auditComplete===true&&!t.auditError&&finite(t.realizedR);
   function stats(rows){
     const c=rows.filter(closed).sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt));
-    const n=c.length;if(!n)return {n:0,win:null,ev:null,pf:null,dd:0,streak:0};
+    const n=c.length;if(!n)return {n:0,win:null,ev:null,pf:null,pfInfinite:false,dd:0,streak:0};
     let eq=0,peak=0,dd=0,s=0,streak=0,gw=0,gl=0,wins=0;
     for(const t of c){
       const r=t.realizedR;eq+=r;if(eq>peak)peak=eq;if(peak-eq>dd)dd=peak-eq;
       if(r>0){wins++;gw+=r;s=0}else{gl+=Math.abs(r);s++;if(s>streak)streak=s}
     }
-    return {n,win:wins/n*100,ev:eq/n,pf:gl>0?gw/gl:(gw>0?Infinity:0),dd,streak};
+    const pfInfinite=gl===0&&gw>0;
+    return {n,win:wins/n*100,ev:eq/n,pf:gl>0?gw/gl:(pfInfinite?Infinity:0),pfInfinite,dd,streak};
   }
-  function summarize(list,now,policy){
-    const own=list.filter(t=>t&&t.version===V&&(!policy||t.policySha256===policy));
+  function pairedComparison(rows,armA,armB){
+    const sigKey=(t,arm)=>{
+      if(typeof t.id==='string'&&t.id.includes(`_${arm}_`))return t.id.replace(`_${arm}_`,'_');
+      return `${t.sym||''}_${t.signalAt||t.openedAt||''}`;
+    };
+    const mapA=new Map(),mapB=new Map();
+    for(const t of rows){
+      if(!closed(t))continue;
+      if(t.arm===armA)mapA.set(sigKey(t,armA),t);
+      else if(t.arm===armB)mapB.set(sigKey(t,armB),t);
+    }
+    const matchedA=[],matchedB=[];
+    for(const [k,aRow] of mapA.entries()){
+      const bRow=mapB.get(k);
+      if(bRow){matchedA.push(aRow);matchedB.push(bRow)}
+    }
+    const n=matchedA.length;
+    const meanDeltaR=n?matchedB.reduce((acc,bRow,i)=>acc+(bRow.realizedR-matchedA[i].realizedR),0)/n:null;
+    return {
+      n,
+      unmatchedA:mapA.size-n,
+      unmatchedB:mapB.size-n,
+      [armA]:stats(matchedA),
+      [armB]:stats(matchedB),
+      meanDeltaR,
+      jointFactors:'TP1分仓(72% vs 50%)与最大持仓(48h vs 24h)同时变化，不可单独归因于分仓比例'
+    };
+  }
+  function summarize(list,now,policy,freezeEpoch){
+    const own=(list||[]).filter(t=>{
+      if(!t||t.version!==V)return false;
+      if(policy&&t.policySha256!==policy)return false;
+      if(finite(freezeEpoch)&&freezeEpoch>0){
+        if(finite(t.freezeEpoch)&&t.freezeEpoch>0&&t.freezeEpoch!==freezeEpoch)return false;
+        if(!finite(t.openedAt)||t.openedAt<freezeEpoch)return false;
+      }
+      return true;
+    });
     const arms={};for(const a of ['base72','base50','sel72','sel50'])arms[a]=stats(own.filter(t=>t.arm===a));
+    const paired={
+      base:pairedComparison(own,'base72','base50'),
+      sel:pairedComparison(own,'sel72','sel50')
+    };
     const byTag=new Map();
     for(const t of own.filter(t=>t.arm==='base72'))(byTag.get(t.tag)||byTag.set(t.tag,[]).get(t.tag)).push(t);
     const health=[...byTag.entries()].map(([tag,rows])=>{
@@ -122,7 +181,10 @@
       const status=all.n<30?'研究观察':all.ev>=.12&&all.pf>=1.4&&all.win>=62?'优先验证':all.ev>=0&&all.pf>=1?'保留':all.n>=60&&all.ev<0&&all.pf<1?'淘汰候选':'暂停评估';
       return {tag,all,d30,regimes:reg,status};
     }).sort((a,b)=>b.all.n-a.all.n||(b.all.ev??-9)-(a.all.ev??-9));
-    return {version:V,total:own.length,active:own.filter(active).length,arms,health};
+    return {
+      version:V,total:own.length,active:own.filter(active).length,arms,paired,health,
+      riskUnitDisclosure:'Study21 核心统计以策略 R 为准；仅入组冻结 unitRiskAtFill 的新记录输出模拟美元，无风险基数的旧记录不按当前配置折算美元'
+    };
   }
   return Object.freeze({VERSION:V,estimate,structure,oiChange,classify,createRows,append,summarize});
 });

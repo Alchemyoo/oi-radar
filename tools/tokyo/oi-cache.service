@@ -1,8 +1,8 @@
 [Unit]
-Description=Binance OI cache (tokyo, every 10m aligned to 15m TTL)
+Description=Binance OI cache (tokyo, every 5m aligned to 15m TTL)
 
 [Service]
 Type=oneshot
 User=ubuntu
 ExecStart=/opt/alpha-card/oi-radar/tools/tokyo/oi-cache.sh
-TimeoutStartSec=120
+TimeoutStartSec=150

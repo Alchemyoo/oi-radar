@@ -96,7 +96,11 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     scanned:0,
     failed:0,
     universeGaps:0,
-    err:''
+    err:'',
+    auditFailed:0,
+    auditErr:'',
+    lastAudit:null,
+    _activeLedgerView:null
   };
 
   const fin=x=>typeof x==='number'&&Number.isFinite(x);
@@ -180,6 +184,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       style:DECIDE.style||'swing',
       sizingMode:sMode,
       slPolicyMode:slMode,
+      autoTrackMode:DECIDE.autoTrackMode||'bucket_cap',
       accountUsd:Math.round((parseFloat(DECIDE.accountUsd)||500)*100)/100,
       maxLossUsd:sMode==='fixed_margin'?(Math.round((parseFloat(DECIDE.maxLossUsd)||100)*100)/100):null,
       riskUsd:sMode==='risk_budget'?(Math.round((parseFloat(DECIDE.riskUsd)||100)*100)/100):null,
@@ -434,7 +439,22 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       return false;
     }
   }
-  function saveStudy21(){try{localStorage.setItem(STUDY21_KEY,JSON.stringify(DECIDE.study21.slice(0,1200)))}catch(e){}}
+  function saveStudy21(){
+    try{
+      /* 活跃 (open/pending) 研究记录 100% 无损保留，1200 条上限仅裁剪已终结记录 */
+      const full=Array.isArray(DECIDE.study21)?DECIDE.study21.slice():[];
+      const active=[],terminal=[];
+      for(const t of full){
+        if(t&&(t.status==='open'||t.status==='pending'))active.push(t);
+        else if(t)terminal.push(t);
+      }
+      const keepTerminal=terminal.slice(0,1200);
+      const keepSet=new Set([...active,...keepTerminal]);
+      const next=full.filter(t=>keepSet.has(t));
+      localStorage.setItem(STUDY21_KEY,JSON.stringify(next));
+      DECIDE.study21=next;
+    }catch(e){}
+  }
   function saveResearchEvents(){
     try{
       if(DECIDE.researchEvents.length>MAX_RESEARCH_EVENTS){
@@ -514,11 +534,54 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     saveResearchEvents();
     return rec;
   }
+  function isTradeInCurrentPolicyEpoch(t,curSha,curEpoch){
+    if(!t||!curSha||t.policySha256!==curSha)return false;
+    if(fin(curEpoch)&&curEpoch>0){
+      if(fin(t.freezeEpoch)&&t.freezeEpoch>0&&t.freezeEpoch!==curEpoch)return false;
+      if(!fin(t.openedAt)||t.openedAt<curEpoch)return false;
+    }
+    return true;
+  }
+  function hydrateStudy21Stat(st){
+    if(!st||typeof st!=='object')return st;
+    const isInf=st.pf===Infinity||st.pf==='Infinity'||st.pfInfinite===true;
+    return isInf?{...st,pf:'Infinity',pfInfinite:true}:{...st};
+  }
+  function hydrateStudy21Summary(s){
+    if(!s||typeof s!=='object')return null;
+    const out={...s};
+    if(s.arms&&typeof s.arms==='object'){
+      out.arms={};
+      for(const [k,v] of Object.entries(s.arms))out.arms[k]=hydrateStudy21Stat(v);
+    }
+    if(s.paired&&typeof s.paired==='object'){
+      out.paired={};
+      for(const [pk,pv] of Object.entries(s.paired)){
+        if(!pv||typeof pv!=='object'){out.paired[pk]=pv;continue}
+        const cp={...pv};
+        for(const armKey of ['base72','base50','sel72','sel50']){
+          if(cp[armKey])cp[armKey]=hydrateStudy21Stat(cp[armKey]);
+        }
+        out.paired[pk]=cp;
+      }
+    }
+    if(Array.isArray(s.health)){
+      out.health=s.health.map(h=>{
+        if(!h||typeof h!=='object')return h;
+        const regs=h.regimes&&typeof h.regimes==='object'
+          ?Object.fromEntries(Object.entries(h.regimes).map(([rk,rv])=>[rk,hydrateStudy21Stat(rv)]))
+          :h.regimes;
+        return {...h,all:hydrateStudy21Stat(h.all),d30:hydrateStudy21Stat(h.d30),regimes:regs};
+      });
+    }
+    return out;
+  }
   function normalizeDaemonTrade(t,snap){
     if(!t)return null;
     const pol=snap?.policy?.snapshot||{};
-    const isClosed=CLOSED_LEDGER_STATUSES.includes(t.status);
-    const rv=fin(t.replayVersion)?t.replayVersion:((t.auditComplete&&!t.auditError&&(isClosed||t.status==='cancelled'))?1:0);
+    /* 严禁替缺证/历史记录伪造 replayVersion=1 或回填快照当前政策指纹，缺证行仅作展示绝不计达标 */
+    const rv=fin(t.replayVersion)?t.replayVersion:null;
+    const pSha=(typeof t.policySha256==='string'&&t.policySha256)?t.policySha256:null;
     const regTxt=(t.regime&&t.regime!=='unknown')?` · ${t.regime}`:'';
     return {
       ...t,
@@ -530,7 +593,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       leverage:fin(t.leverage)?t.leverage:(fin(pol.orderLev)?pol.orderLev:10),
       riskScale:fin(t.riskScale)?t.riskScale:1,
       replayVersion:rv,
-      policySha256:t.policySha256||snap?.policy?.policySha256||null,
+      policySha256:pSha,
+      freezeEpoch:fin(t.freezeEpoch)?t.freezeEpoch:null,
       note:t.note||`${t.tag||'Tokyo影子'}${regTxt}`
     };
   }
@@ -551,15 +615,17 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const records=[...byId.values()].sort((a,b)=>(b.openedAt||0)-(a.openedAt||0));
     const closedRecords=records.filter(t=>CLOSED_LEDGER_STATUSES.includes(t.status)&&t.replayVersion===1&&t.auditComplete===true&&!t.auditError&&fin(t.realizedR));
     const cohorts=Array.isArray(ms.cohorts)?ms.cohorts:[];
-    const curCohort=cohorts.find(c=>c&&c.isCurrentPolicy)||cohorts[0]||null;
+    /* 严禁回退到 cohorts[0]（旧政策队列）或抹除显式 0，当前政策进度必须严格来自 isCurrentPolicy 队列或显式 currentPolicyVerifiedCnt */
+    const curCohort=cohorts.find(c=>c&&c.isCurrentPolicy===true)||null;
     const msWinRate=fin(ms.winRate)?ms.winRate:(fin(ms.wr)?ms.wr:(()=>{
       const cs=cohorts.filter(c=>fin(c?.wr)&&c.verifiedCnt>0);
       const tot=cs.reduce((a,c)=>a+c.verifiedCnt,0);
       return tot>0?cs.reduce((a,c)=>a+c.wr*c.verifiedCnt,0)/tot:null;
     })());
-    const curVerCnt=(fin(ms.currentPolicyVerifiedCnt)&&ms.currentPolicyVerifiedCnt>0)
+    const verifiedCnt=fin(ms.verifiedCnt)?ms.verifiedCnt:closedRecords.length;
+    const curVerCnt=fin(ms.currentPolicyVerifiedCnt)
       ?ms.currentPolicyVerifiedCnt
-      :(fin(curCohort?.verifiedCnt)?curCohort.verifiedCnt:(ms.verifiedCnt||closedRecords.length));
+      :(fin(curCohort?.verifiedCnt)?curCohort.verifiedCnt:0);
     const limClosed=closedRecords.filter(t=>t.execMode==='limit').length;
     const limOpenFilled=records.filter(t=>t.execMode==='limit'&&t.status==='open'&&fin(t.filledAt)).length;
     const limFilled=fin(ms.limitFilledCnt)&&ms.limitResolvedCnt>0?ms.limitFilledCnt:(limClosed+limOpenFilled);
@@ -568,8 +634,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const limRes=fin(ms.limitResolvedCnt)&&ms.limitResolvedCnt>0?ms.limitResolvedCnt:(limFilled+limCanc);
     const limFillRate=fin(ms.limitFillRate)?ms.limitFillRate:(limRes>0?(limFilled/limRes*100):null);
     const summary={
-      closedCnt:ms.verifiedCnt||closedRecords.length,
-      verifiedCnt:ms.verifiedCnt||closedRecords.length,
+      closedCnt:verifiedCnt,
+      verifiedCnt,
       currentCohortVerifiedCnt:curVerCnt,
       legacyCnt:ms.legacyCnt||0,
       archivedCnt:ms.archivedCnt||0,
@@ -588,6 +654,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       mixedUnits:cohorts.length>1,
       cohorts,
       currentPolicySha256:snap.policy?.policySha256||currentPolicySha256(),
+      freezeEpoch:snap.policy?.freezeEpoch??null,
       circuitTripped:(ms.todayR??0)<=-DECIDE.dailyStopR
     };
     const counterfactual=(snap.counterfactual||[]).map(t=>normalizeDaemonTrade(t,snap)).filter(Boolean);
@@ -596,9 +663,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       closedRecords,
       summary,
       counterfactual,
+      mainSelfReview:snap.mainSelfReview||null,
+      windowMeta:snap.windowMeta||null,
+      run:snap.run||null,
       policySha:snap.policy?.policySha256||currentPolicySha256(),
       policySnapshot:snap.policy?.snapshot||currentPolicySnapshot(),
-      freezeEpoch:snap.policy?.freezeEpoch||DECIDE.freezeEpoch,
+      freezeEpoch:snap.policy?.freezeEpoch??DECIDE.freezeEpoch,
       updatedAt:snap.updatedAt||null,
       updatedAtIso:snap.updatedAtIso||'',
       runsTotal:snap.run?.runsTotal||1
@@ -629,7 +699,15 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const lv=resolveLedgerView(ledgerSummary());
     const useTokyo=sourceMode==='tokyo'?(!!lv.daemon):(sourceMode==='local'?false:lv.isTokyo);
     if(useTokyo&&lv.daemon){
-      return sr.analyze({
+      /* 若远程快照已附带生产端全量主账本计算的 mainSelfReview，直接复用并标示窗口元数据，避免因导出截断产生全量与窗口口径不一致 */
+      if(lv.daemon.mainSelfReview&&typeof lv.daemon.mainSelfReview==='object'){
+        return {
+          ...lv.daemon.mainSelfReview,
+          fromFullProducerLedger:true,
+          windowMeta:lv.daemon.windowMeta||null
+        };
+      }
+      const ana=sr.analyze({
         activeAndMain:lv.daemon.records.slice(),
         archived:[],
         counterfactual:lv.daemon.counterfactual.slice(),
@@ -638,6 +716,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         policySnapshot:lv.daemon.policySnapshot,
         freezeEpoch:lv.daemon.freezeEpoch
       });
+      return {...ana,fromFullProducerLedger:false,windowMeta:lv.daemon.windowMeta||null};
     }
     return sr.analyze({
       activeAndMain:DECIDE.ledger.slice(),
@@ -652,6 +731,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
   function exportFullLedgerJson(){
     const localSum=ledgerSummary();
     const lv=resolveLedgerView(localSum);
+    const s21Local=typeof Study21!=='undefined'?Study21.summarize(DECIDE.study21,Date.now(),currentPolicySha256(),DECIDE.freezeEpoch):null;
+    const msUi=typeof MarketStateUi!=='undefined'?MarketStateUi:(root&&root.MarketStateUi?root.MarketStateUi:null);
     const payload=lv.isTokyo&&lv.daemon?{
       exportedAt:new Date().toISOString(),
       schemaVersion:'ledger-export-v2-tokyo',
@@ -661,13 +742,16 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       policySha256:lv.daemon.policySha,
       policySnapshot:lv.daemon.policySnapshot,
       freezeEpoch:lv.daemon.freezeEpoch,
+      windowMeta:lv.daemon.windowMeta||null,
       summary:lv.sum,
       selfReview:getSelfReviewAnalysis('tokyo'),
       cohorts:lv.sum.cohorts||[],
       activeAndMain:lv.daemon.records.slice(),
       counterfactual:lv.daemon.counterfactual.slice(),
-      study21Summary:DECIDE.daemonSnap?.study21Summary||null,
-      closedStudy21:DECIDE.daemonSnap?.closedStudy21||DECIDE.daemonSnap?.recentStudy21||[]
+      study21Summary:hydrateStudy21Summary(DECIDE.daemonSnap?.study21Summary||null),
+      activeStudy21:Array.isArray(DECIDE.daemonSnap?.activeStudy21)?DECIDE.daemonSnap.activeStudy21.slice():[],
+      closedStudy21:Array.isArray(DECIDE.daemonSnap?.closedStudy21)?DECIDE.daemonSnap.closedStudy21.slice():(DECIDE.daemonSnap?.recentStudy21||[]),
+      marketStateForward:(msUi&&typeof msUi.exportPayload==='function')?msUi.exportPayload(lv.daemon.records,lv.daemon.counterfactual):null
     }:{
       exportedAt:new Date().toISOString(),
       schemaVersion:'ledger-export-v2',
@@ -682,7 +766,11 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       archived:loadArchivedLedger(),
       counterfactual:DECIDE.counterfactualLedger.slice(),
       researchEligibleEvents:DECIDE.researchEvents.slice(),
-      study21:DECIDE.study21.slice()
+      study21Summary:hydrateStudy21Summary(s21Local),
+      activeStudy21:DECIDE.study21.filter(t=>t&&(t.status==='open'||t.status==='pending')),
+      closedStudy21:DECIDE.study21.filter(t=>t&&CLOSED_LEDGER_STATUSES.includes(t.status)),
+      study21:DECIDE.study21.slice(),
+      marketStateForward:(msUi&&typeof msUi.exportPayload==='function')?msUi.exportPayload(DECIDE.ledger,DECIDE.counterfactualLedger):null
     };
     try{
       if(typeof Blob!=='undefined'&&typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'&&typeof document!=='undefined'&&typeof document.createElement==='function'){
@@ -2451,7 +2539,13 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const activeCf=DECIDE.counterfactualLedger.filter(t=>t.status==='pending'||t.status==='open');
     const activeS21=DECIDE.study21.filter(t=>t.status==='pending'||t.status==='open');
     const active=[...activeMain,...activeCf,...activeS21];
-    if(!active.length||typeof LedgerAudit==='undefined'){if(manualToast)toast('当前无待核验的影子记录');return}
+    DECIDE.auditFailed=0;
+    DECIDE.auditErr='';
+    if(!active.length||typeof LedgerAudit==='undefined'){
+      DECIDE.lastAudit={at:Date.now(),activeCnt:0,complete:0,waiting:0,failed:0,lastClosedBarEnd:null,errors:[]};
+      if(manualToast)toast('当前无待核验的影子记录');
+      return;
+    }
     DECIDE.auditing=true;
     try{
       const result=await LedgerAudit.run(active,{
@@ -2460,9 +2554,34 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         fetchKlines:(sym,start,end)=>jget(`${API}/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=5m&limit=${Math.max(1,Math.min(1000,Math.floor((end-start)/300000)+2))}&startTime=${start}&endTime=${end}`,12000),
         onTP1:t=>{if(!t.counterfactual&&!t.arm&&typeof rtNotifyAlert==='function')rtNotifyAlert(`${t.sym} 影子记录已达TP1（完整5m闭线，非成交回报）`)}
       });
-      if(manualToast)toast(result.failed?`核验未完成 ${result.failed} 笔；已保留连续闭线进度`:`核验完成 ${result.complete} 笔，${result.waiting} 笔等待下一根闭线`);
+      const auditErrors=active.filter(t=>t&&t.auditError).map(t=>({id:t.id,sym:t.sym,arm:t.arm||null,err:String(t.auditError)}));
+      const auditedBars=active.map(t=>t&&fin(t.auditedThrough)?t.auditedThrough:null).filter(x=>x!==null);
+      const lastClosedBarEnd=auditedBars.length?Math.max(...auditedBars):null;
+      const failCnt=Math.max(result.failed||0,auditErrors.length);
+      DECIDE.auditFailed=failCnt;
+      DECIDE.auditErr=failCnt?`账本5m闭线核验失败 ${failCnt}/${active.length} 笔：${auditErrors[0]?.err||'fetch_error'}`:'';
+      DECIDE.lastAudit={
+        at:Date.now(),
+        activeCnt:active.length,
+        complete:result.complete||0,
+        waiting:result.waiting||0,
+        failed:failCnt,
+        lastClosedBarEnd,
+        errors:auditErrors.slice(0,20)
+      };
+      if(manualToast)toast(failCnt?`核验未完成 ${failCnt} 笔；已保留连续闭线进度`:`核验完成 ${result.complete} 笔，${result.waiting} 笔等待下一根闭线`);
       for(const t of active){
         if(!t)continue;
+        /* Study21 对照队列仅在入组已冻结 unitRiskAtFill/riskUsd 时输出模拟美元；无风险基数的旧研究单严禁回退当前可变 DECIDE.riskUsd */
+        if(t.arm){
+          const frozenRisk=(fin(t.unitRiskAtFill)&&t.unitRiskAtFill>0)?t.unitRiskAtFill:((fin(t.riskUsd)&&t.riskUsd>0)?t.riskUsd:null);
+          if(CLOSED_LEDGER_STATUSES.includes(t.status)&&fin(t.realizedR)){
+            t.pnlUsd=frozenRisk!=null?(t.realizedR*frozenRisk):null;
+          }else if(t.status==='open'&&fin(t.floatR)){
+            t.floatPnlUsd=frozenRisk!=null?(t.floatR*frozenRisk):null;
+          }
+          continue;
+        }
         const uRisk=tradeUnitRiskUsd(t);
         if(CLOSED_LEDGER_STATUSES.includes(t.status)&&fin(t.realizedR)){
           t.pnlUsd=t.realizedR*uRisk;
@@ -2471,7 +2590,10 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         }
       }
     }catch(e){
-      if(manualToast)toast('账本核验失败：'+String(e.message||e));
+      DECIDE.auditFailed=active.length;
+      DECIDE.auditErr='账本核验失败：'+String(e?.message||e);
+      DECIDE.lastAudit={at:Date.now(),activeCnt:active.length,complete:0,waiting:0,failed:active.length,lastClosedBarEnd:null,errors:[{id:'audit',sym:'',err:String(e?.message||e)}]};
+      if(manualToast)toast(DECIDE.auditErr);
     }finally{
       DECIDE.auditing=false;saveLedger();if(activeCf.length)saveCounterfactualLedger();if(activeS21.length)saveStudy21();decideRender();
     }
@@ -2518,7 +2640,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     if(fin(t.pnlUsd))return t.pnlUsd;
     return 0;
   }
-  function tradeCohortInfo(t,curSha){
+  function tradeCohortInfo(t,curSha,curEpoch){
     const hasExplicitMode=(t&&t.sizingMode==='fixed_margin')||(t&&t.sizingMode==='risk_budget');
     const mode=hasExplicitMode?t.sizingMode:'legacy_risk_budget';
     const isLegacy=!hasExplicitMode||!t.policySha256;
@@ -2528,16 +2650,18 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       :(fin(t.riskBaseUsd)&&t.riskBaseUsd>0?Math.round(t.riskBaseUsd):(fin(t.baseRiskUsd)&&t.baseRiskUsd>0?Math.round(t.baseRiskUsd):Math.round(parseFloat(DECIDE.riskUsd)||100)));
     const pSha=typeof t?.policySha256==='string'&&t.policySha256?t.policySha256:null;
     const pTag=pSha?pSha.slice(0,8):'legacy';
-    /* 有政策指纹时杠杆上限已包含在指纹内；C1 结构优先模式同一政策会按单笔止损产生 3x/5x 等不同杠杆，
-       故分组键不再拼接单笔杠杆，避免同一政策被拆成多个队列导致 x/30 进度少算；仅无指纹的旧记录保留杠杆维度 */
-    const cohortKey=pSha?`${mode}|${riskBase}|${pTag}`:`${mode}|${riskBase}|${lev}x|${pTag}`;
+    const isCurrentPolicy=isTradeInCurrentPolicyEpoch(t,curSha,curEpoch);
+    /* A→B→A 费率回退后，旧纪元记录虽与当前政策指纹相同，但冻结纪元不同或开仓早于重置点，必须拆出独立旧纪元队列避免重新计入当前进度 */
+    const preEpochSuffix=(pSha&&curSha&&pSha===curSha&&!isCurrentPolicy)?`|pre_${fin(t?.freezeEpoch)?t.freezeEpoch:'epoch'}`:'';
+    const cohortKey=pSha?`${mode}|${riskBase}|${pTag}${preEpochSuffix}`:`${mode}|${riskBase}|${lev}x|${pTag}`;
     const levTxt=pSha?'{LEV}':String(lev);
+    const epochTag=preEpochSuffix?' · 旧纪元':'';
     const label=mode==='fixed_margin'
-      ?`等额 $${riskBase}×${levTxt}x (${pTag})`
-      :(hasExplicitMode?`以损定仓 $${riskBase}R×${levTxt}x (${pTag})`:`旧口径 Legacy ($${riskBase}R)`);
+      ?`等额 $${riskBase}×${levTxt}x (${pTag}${epochTag})`
+      :(hasExplicitMode?`以损定仓 $${riskBase}R×${levTxt}x (${pTag}${epochTag})`:`旧口径 Legacy ($${riskBase}R)`);
     return {
       cohortKey,label,sizingMode:mode,isLegacy,
-      isCurrentPolicy:!!(pSha&&curSha&&pSha===curSha),
+      isCurrentPolicy,
       policySha256:pSha,leverage:lev,
       marginUsd:mode==='fixed_margin'?riskBase:null,
       riskBaseUsd:riskBase
@@ -2571,7 +2695,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       normTotR+=nR;
       if(nR>0)normGw+=nR;else normGl+=Math.abs(nR);
 
-      const ci=tradeCohortInfo(t,curSha);
+      const ci=tradeCohortInfo(t,curSha,DECIDE.freezeEpoch);
       unitBuckets.add(`${ci.sizingMode}|${ci.riskBaseUsd}`);
       let cg=cohortMap.get(ci.cohortKey);
       if(!cg){
@@ -2681,20 +2805,29 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     if(!validGeom)return fail('invalid_direction_geometry');
 
     const now=Date.now();
-    /* 1) 市价单三时钟二次硬门禁：严禁缺失上游时间戳、回退 kline_close 或超 15 秒陈旧报价伪造市价成交 */
+    /* 1) 市价单与限价单时钟硬门禁：市价单必须携带有效新鲜交易所/报价时钟，严禁无时钟或 kline_close 绕过；限价单附带的盘口时钟过期同样拒入 */
+    const isBadClock=ts=>fin(ts)&&(ts>now+5000||now-ts>MAX_PLAN_TRACK_AGE_MS);
     if(execMode==='market'){
-      const hasClockFields=('planCreatedAt' in plan)||('quoteSourceAt' in plan)||('quoteReceivedAt' in plan)||plan.priceSource==='kline_close';
-      const badSource=hasClockFields&&(
+      const hasPrimaryClock=(fin(plan.quoteSourceAt)&&plan.quoteSourceAt>0)||(fin(plan.quoteAt)&&plan.quoteAt>0);
+      const badSource=
         plan.priceSource==='kline_close'||
-        !(fin(plan.quoteAt)&&plan.quoteAt>0)||
+        !hasPrimaryClock||
         ('quoteSourceAt' in plan&&!(fin(plan.quoteSourceAt)&&plan.quoteSourceAt>0))||
-        ('quoteReceivedAt' in plan&&!(fin(plan.quoteReceivedAt)&&plan.quoteReceivedAt>0))
-      );
-      const isBadClock=ts=>fin(ts)&&(ts>now+5000||now-ts>MAX_PLAN_TRACK_AGE_MS);
+        ('quoteReceivedAt' in plan&&!(fin(plan.quoteReceivedAt)&&plan.quoteReceivedAt>0))||
+        ('quoteAt' in plan&&!(fin(plan.quoteAt)&&plan.quoteAt>0));
       const anyStale=isBadClock(plan.quoteSourceAt)||isBadClock(plan.quoteReceivedAt)||isBadClock(plan.quoteAt)||isBadClock(plan.planCreatedAt);
       if(badSource||anyStale){
         if(!isAutoShadow){
           toast('该信号实时报价已过期或缺少交易所源时间，正在重新扫描最新盘口后再确认入账');
+          decideScan(true);
+        }
+        return fail('stale_or_missing_quote_clock');
+      }
+    }else{
+      const anyLimStale=isBadClock(plan.quoteAt)||isBadClock(plan.quoteReceivedAt)||isBadClock(plan.planCreatedAt);
+      if(anyLimStale){
+        if(!isAutoShadow){
+          toast('该限价计划的盘口评估已过期，正在重新扫描最新盘口后再确认入账');
           decideScan(true);
         }
         return fail('stale_or_missing_quote_clock');
@@ -2786,6 +2919,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       accountUsdAtOpen:sz.acct,capped:!!sz.capped,notional:sz.notional,
       policySha256:plan.policySha256||activePolicySha,
       freezeEpoch:plan.freezeEpoch||DECIDE.freezeEpoch||now,
+      autoTrackMode:effAutoMode,
       inputHash:plan.inputHash||null,
       evaluatedEntry:plan.metaLabel?.evaluatedEntry??plan.entry,
       evaluatedSl:plan.metaLabel?.evaluatedSl??plan.sl,
@@ -2870,6 +3004,9 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         costPct:plan.costPct,baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale||1,
         effectiveAccountScale:sz.effectiveAccountScale,riskUsd:sz.effectiveRiskUsd,
         accountUsdAtOpen:sz.acct,capped:!!sz.capped,notional:sz.notional,
+        policySha256:plan.policySha256||syncFreezeEpoch(false),
+        freezeEpoch:plan.freezeEpoch||DECIDE.freezeEpoch||now,
+        autoTrackMode:DECIDE.autoTrackMode||'bucket_cap',
         signalAt:fin(plan.signalAt)?plan.signalAt:null,
         quoteSourceAt:fin(plan.quoteSourceAt)?plan.quoteSourceAt:null,
         quoteReceivedAt:fin(plan.quoteReceivedAt)?plan.quoteReceivedAt:null,
@@ -3234,13 +3371,27 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
      2) P1-R1 铁律：市价计划按最新实时价重算 entry、stopPct、tp1Pct、tp2Pct、成本与净 RR，若已越目标/击穿止损/超止损上限或净 RR 失效则直接淘汰；限价计划固定挂单价但重验有效/失效边界。 */
   async function refreshFinalPlansQuotes(plans){
     if(!Array.isArray(plans)||!plans.length)return;
+    const nowMs=Date.now();
+    const markInvalid=(plan,reason,freshPx)=>{
+      if(!plan)return;
+      if(fin(freshPx)&&freshPx>0)plan.close=freshPx;
+      plan.quoteSourceAt=null;
+      plan.quoteAt=null;
+      plan.quoteReceivedAt=nowMs;
+      plan._quoteInvalid=true;
+      plan._quoteInvalidReason=reason;
+    };
+    const isFreshExchangeTs=ts=>fin(ts)&&ts>0&&ts<=nowMs+5000&&nowMs-ts<=MAX_PLAN_TRACK_AGE_MS;
     try{
       const [premArr,bookArr]=await Promise.all([
         jget(API+'/fapi/v1/premiumIndex',8000).catch(()=>null),
         jget(API+'/fapi/v1/ticker/bookTicker',8000).catch(()=>null)
       ]);
-      if(!Array.isArray(premArr)&&!Array.isArray(bookArr))return;
-      const nowMs=Date.now();
+      /* 断网或两源均不可用时必须禁用待入账候选，严禁沿用过期限价/市价计划放行 */
+      if(!Array.isArray(premArr)&&!Array.isArray(bookArr)){
+        for(const plan of plans)markInvalid(plan,'quote_refresh_failed',null);
+        return;
+      }
       const prMap=new Map();
       for(const p of (Array.isArray(premArr)?premArr:[])){
         if(p&&p.symbol)prMap.set(p.symbol,{mark:+p.markPrice,time:(p.time!==null&&p.time!==undefined&&p.time!==''&&typeof p.time!=='boolean'&&fin(+p.time)&&+p.time>0)?+p.time:null});
@@ -3255,76 +3406,96 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         if(!plan||!plan.sym)continue;
         const pr=prMap.get(plan.sym);
         const bk=bkMap.get(plan.sym);
-        if(!pr&&!bk)continue;
-        let freshPx=null,freshSourceAt=null,freshPriceSource=null;
-        if(pr&&fin(pr.mark)&&pr.mark>0&&fin(pr.time)&&pr.time>0){
-          freshPx=pr.mark;freshSourceAt=pr.time;freshPriceSource='markPrice';
-        }else if(bk&&fin(bk.bid)&&fin(bk.ask)&&bk.bid>0&&bk.ask>=bk.bid&&fin(bk.time)&&bk.time>0){
-          freshPx=(bk.bid+bk.ask)/2;freshSourceAt=bk.time;freshPriceSource='bookMid';
-        }else{
-          freshPx=(pr&&fin(pr.mark)&&pr.mark>0)?pr.mark:(bk?(bk.bid+bk.ask)/2:null);
+        if(!pr&&!bk){
+          markInvalid(plan,'quote_refresh_missing_symbol',null);
+          continue;
         }
-        /* 严禁补造源时间：上游缺交易所 time 或源时间过期/超前，保持 unknown (null) 并拒绝认证 */
-        if(!freshSourceAt||freshSourceAt>nowMs+5000||nowMs-freshSourceAt>MAX_PLAN_TRACK_AGE_MS||!(fin(freshPx)&&freshPx>0)){
-          plan.quoteSourceAt=null;
-          plan.quoteAt=null;
-          plan.quoteReceivedAt=nowMs;
-          if(fin(freshPx)&&freshPx>0)plan.close=freshPx;
-          plan._quoteInvalid=true;
-          plan._quoteInvalidReason=!freshSourceAt?'missing_exchange_source_time':'stale_or_invalid_refresh_quote';
+        /* 下单参考价源（markPrice/bookMid）与成本盘口源（bookTicker）必须分别独立验时：
+           严禁用新鲜 markPrice 搭配陈旧/缺时间的 bookTicker 算点差与成本，也严禁在 markPrice 过期时静默回退 bookMid */
+        let freshPx=null,freshSourceAt=null,freshPriceSource=null;
+        if(pr&&fin(pr.mark)&&pr.mark>0){
+          freshPx=pr.mark;
+          if(!pr.time){
+            markInvalid(plan,'missing_exchange_source_time',freshPx);
+            continue;
+          }
+          if(!isFreshExchangeTs(pr.time)){
+            markInvalid(plan,'stale_or_invalid_refresh_quote',freshPx);
+            continue;
+          }
+          freshSourceAt=pr.time;freshPriceSource='markPrice';
+        }else if(bk&&fin(bk.bid)&&fin(bk.ask)&&bk.bid>0&&bk.ask>=bk.bid){
+          freshPx=(bk.bid+bk.ask)/2;
+          if(!bk.time){
+            markInvalid(plan,'missing_exchange_source_time',freshPx);
+            continue;
+          }
+          if(!isFreshExchangeTs(bk.time)){
+            markInvalid(plan,'stale_or_invalid_refresh_quote',freshPx);
+            continue;
+          }
+          freshSourceAt=bk.time;freshPriceSource='bookMid';
+        }else{
+          markInvalid(plan,'stale_or_invalid_refresh_quote',null);
+          continue;
+        }
+        if(!bk||!(fin(bk.bid)&&fin(bk.ask)&&bk.bid>0&&bk.ask>=bk.bid)){
+          markInvalid(plan,'missing_book_quote',freshPx);
+          continue;
+        }
+        if(!bk.time){
+          markInvalid(plan,'missing_exchange_source_time',freshPx);
+          continue;
+        }
+        if(!isFreshExchangeTs(bk.time)){
+          markInvalid(plan,'stale_book_quote',freshPx);
           continue;
         }
         const isLong=plan.side==='long';
-        if(plan.execMode==='market'){
-          /* 市价计划：已越过 TP1/TP2 或已击穿止损则彻底失效，绝不用新时钟重新认证旧入场价 */
-          const inValidRange=isLong?(plan.sl<freshPx&&freshPx<plan.tp1):(plan.tp1<freshPx&&freshPx<plan.sl);
-          if(!inValidRange){
-            plan.close=freshPx;
-            plan.quoteSourceAt=null;
-            plan.quoteAt=null;
-            plan.quoteReceivedAt=nowMs;
-            plan._quoteInvalid=true;
-            plan._quoteInvalidReason='market_price_crossed_target_or_sl';
-            continue;
-          }
-          const newStopPct=Math.abs(freshPx-plan.sl)/freshPx;
-          const newTp1Pct=Math.abs(plan.tp1-freshPx)/freshPx;
-          const newTp2Pct=Math.abs(plan.tp2-freshPx)/freshPx;
-          const newSpreadPct=bk?((bk.ask-bk.bid)/((bk.ask+bk.bid)/2)*100):(fin(plan.spreadPct)?plan.spreadPct:0.02);
-          const feeVal=fin(DECIDE.feePct)?DECIDE.feePct:0.08;
-          const newCostPct=feeVal+newSpreadPct;
-          const unitLoss=newStopPct+newCostPct/100;
-          const newNetRR1=unitLoss>0?(newTp1Pct-newCostPct/100)/unitLoss:0;
-          const newNetRR2=unitLoss>0?(newTp2Pct-newCostPct/100)/unitLoss:0;
-          const spRefresh=precisionStopProfile(DECIDE.style==='swing',!!plan.isStock,newCostPct/100);
-          const maxStopCap=spRefresh.maxStop;
-          const fmRefresh=spRefresh.fm;
-          const minStopCap=fmRefresh?(spRefresh.minStop*0.95):0.008;
-          /* C1 结构优先模式：按刷新后的止损宽度重新反推允许杠杆并按单笔杠杆核算风险，
-             严禁用全局杠杆上限的名义仓位误判超额（否则需降杠杆的 C1 市价单会被集体淘汰） */
+        const newSpreadPct=(bk.ask-bk.bid)/((bk.ask+bk.bid)/2)*100;
+        const feeVal=fin(DECIDE.feePct)?DECIDE.feePct:0.08;
+        const newCostPct=feeVal+newSpreadPct;
+        const spRefresh=precisionStopProfile(DECIDE.style==='swing',!!plan.isStock,newCostPct/100);
+        const maxStopCap=spRefresh.maxStop;
+        const fmRefresh=spRefresh.fm;
+        const minStopCap=fmRefresh?(spRefresh.minStop*0.95):0.008;
+
+        const evalRiskCap=stopPctVal=>{
           let overMaxLoss=false,c1Lev=null,c1AllowedLev=null;
           if(fmRefresh&&spRefresh.autoLevFromStructure&&typeof SmcCore!=='undefined'&&typeof SmcCore.calcRiskAllowedLeverage==='function'){
             const lpRefresh=SmcCore.calcRiskAllowedLeverage({
-              marginUsd:fmRefresh.margin,maxLossUsd:fmRefresh.maxLossUsd,stopPct:newStopPct,costFrac:newCostPct/100,
+              marginUsd:fmRefresh.margin,maxLossUsd:fmRefresh.maxLossUsd,stopPct:stopPctVal,costFrac:newCostPct/100,
               ladder:C1_LEV_LADDER,allowCustom:false,maxExchangeLev:clampLev(DECIDE.orderLev)
             });
             if(!lpRefresh||!lpRefresh.ok){
               overMaxLoss=true;
             }else{
               c1Lev=lpRefresh.chosenLev;c1AllowedLev=lpRefresh.allowedLev;
-              overMaxLoss=fmRefresh.margin*c1Lev*(newStopPct+newCostPct/100)>fmRefresh.maxLossUsd+0.01;
+              overMaxLoss=fmRefresh.margin*c1Lev*(stopPctVal+newCostPct/100)>fmRefresh.maxLossUsd+0.01;
             }
           }else{
-            overMaxLoss=!!(fmRefresh&&fmRefresh.notional*(newStopPct+newCostPct/100)>fmRefresh.maxLossUsd+0.01);
+            overMaxLoss=!!(fmRefresh&&fmRefresh.notional*(stopPctVal+newCostPct/100)>fmRefresh.maxLossUsd+0.01);
           }
+          return {overMaxLoss,c1Lev,c1AllowedLev};
+        };
+
+        if(plan.execMode==='market'){
+          /* 市价计划：已越过 TP1/TP2 或已击穿止损则彻底失效，绝不用新时钟重新认证旧入场价 */
+          const inValidRange=isLong?(plan.sl<freshPx&&freshPx<plan.tp1):(plan.tp1<freshPx&&freshPx<plan.sl);
+          if(!inValidRange){
+            markInvalid(plan,'market_price_crossed_target_or_sl',freshPx);
+            continue;
+          }
+          const newStopPct=Math.abs(freshPx-plan.sl)/freshPx;
+          const newTp1Pct=Math.abs(plan.tp1-freshPx)/freshPx;
+          const newTp2Pct=Math.abs(plan.tp2-freshPx)/freshPx;
+          const unitLoss=newStopPct+newCostPct/100;
+          const newNetRR1=unitLoss>0?(newTp1Pct-newCostPct/100)/unitLoss:0;
+          const newNetRR2=unitLoss>0?(newTp2Pct-newCostPct/100)/unitLoss:0;
+          const {overMaxLoss,c1Lev,c1AllowedLev}=evalRiskCap(newStopPct);
           const atrTooFar=fin(plan.atr)&&plan.atr>0&&Math.abs(freshPx-plan.entry)>plan.atr*0.55;
           if(!(newStopPct>=minStopCap&&newStopPct<=maxStopCap&&!overMaxLoss&&newNetRR1>=0.68&&newSpreadPct<=0.22&&!atrTooFar)){
-            plan.close=freshPx;
-            plan.quoteSourceAt=null;
-            plan.quoteAt=null;
-            plan.quoteReceivedAt=nowMs;
-            plan._quoteInvalid=true;
-            plan._quoteInvalidReason='market_reval_failed_risk_gate';
+            markInvalid(plan,'market_reval_failed_risk_gate',freshPx);
             continue;
           }
           if(c1Lev!=null){plan.recommendedLev=c1Lev;plan.allowedLev=c1AllowedLev;}
@@ -3343,20 +3514,35 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
           plan.planCreatedAt=nowMs;
           plan.priceSource=freshPriceSource;
           plan._quoteInvalid=false;
+          plan._quoteInvalidReason='';
           /* P2-N3 同快照保证：市价 entry/目标刷新后立即重推理并重验 5m 时效，或回滚降级为旧快照参考 */
           if(!reconcilePlanMetaSnapshot(plan,nowMs))continue;
         }else{
-          /* 限价挂单：保持原挂单价，但重验现价尚未提前触发 TP1（踏空失效）或击穿 SL（结构失效） */
+          /* 限价挂单：保持原挂单价，同时重验现价未提前触及 TP1/SL，并按最新盘口点差重算成本、净盈亏比与等额风控上限 */
           const limInvalid=isLong?(freshPx>=plan.tp1||freshPx<=plan.sl):(freshPx<=plan.tp1||freshPx>=plan.sl);
           if(limInvalid){
-            plan.close=freshPx;
-            plan.quoteSourceAt=null;
-            plan.quoteAt=null;
-            plan.quoteReceivedAt=nowMs;
-            plan._quoteInvalid=true;
-            plan._quoteInvalidReason='limit_invalidated_by_live_price';
+            markInvalid(plan,'limit_invalidated_by_live_price',freshPx);
             continue;
           }
+          const newStopPct=Math.abs(plan.entry-plan.sl)/plan.entry;
+          const newTp1Pct=Math.abs(plan.tp1-plan.entry)/plan.entry;
+          const newTp2Pct=Math.abs(plan.tp2-plan.entry)/plan.entry;
+          const unitLoss=newStopPct+newCostPct/100;
+          const newNetRR1=unitLoss>0?(newTp1Pct-newCostPct/100)/unitLoss:0;
+          const newNetRR2=unitLoss>0?(newTp2Pct-newCostPct/100)/unitLoss:0;
+          const {overMaxLoss,c1Lev,c1AllowedLev}=evalRiskCap(newStopPct);
+          plan.spreadPct=newSpreadPct;
+          plan.costPct=newCostPct;
+          plan.stopPct=newStopPct;
+          plan.tp1Pct=newTp1Pct;
+          plan.tp2Pct=newTp2Pct;
+          plan.netRR1=newNetRR1;
+          plan.netRR2=newNetRR2;
+          if(overMaxLoss||!(newNetRR1>=0.68)||!(newSpreadPct<=0.22)){
+            markInvalid(plan,'limit_reval_failed_risk_gate',freshPx);
+            continue;
+          }
+          if(c1Lev!=null){plan.recommendedLev=c1Lev;plan.allowedLev=c1AllowedLev;}
           plan.close=freshPx;
           plan.quoteSourceAt=freshSourceAt;
           plan.quoteAt=freshSourceAt;
@@ -3364,10 +3550,13 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
           plan.planCreatedAt=nowMs;
           plan.priceSource=freshPriceSource;
           plan._quoteInvalid=false;
+          plan._quoteInvalidReason='';
           reconcilePlanMetaSnapshot(plan,nowMs);
         }
       }
-    }catch(e){}
+    }catch(e){
+      for(const plan of plans)markInvalid(plan,'quote_refresh_failed',null);
+    }
   }
 
   async function decideScan(force){
@@ -3485,7 +3674,10 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       const added=new Set();
       if(typeof Study21!=='undefined'&&!policyDrifted&&div.plans.length){
         const now21=Date.now(),rows21=[];
-        for(const p of div.plans)rows21.push(...Study21.createRows(p,now21,DECIDE.style,scanPolicySha));
+        for(const p of div.plans){
+          const sz21=calcSizing(p);
+          rows21.push(...Study21.createRows(p,now21,DECIDE.style,scanPolicySha,sz21?{...sz21,freezeEpoch:DECIDE.freezeEpoch}:{freezeEpoch:DECIDE.freezeEpoch}));
+        }
         const merged=Study21.append(DECIDE.study21,rows21);
         if(merged.added){DECIDE.study21=merged.next;saveStudy21()}
       }
@@ -3574,10 +3766,39 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     return {sizingMode:sMode,acct,marginUsd:margin10x,baseRiskUsd,riskUsd,scale,effectiveRiskUsd,effectiveAccountScale,notional,rawNotional,capped,leverage:lev,maxLev,realLev,qty,margin10x,marginPctOfAcct,liqDistPct,liqPrice,stopRoePct,unitLossRoePct,margin5x:notional/5};
   }
 
+  /* 复制计划、跳转作战室与入账共用同一有效性判定，杜绝失效/超预算旧计划仍被复制或带入作战室 */
+  function checkPlanActionable(plan){
+    if(!plan||plan._quoteInvalid)return {ok:false,reason:'invalid_or_quote_invalid_plan'};
+    if(!(fin(plan.entry)&&plan.entry>0&&fin(plan.sl)&&plan.sl>0&&fin(plan.tp1)&&plan.tp1>0)){
+      return {ok:false,reason:'invalid_levels'};
+    }
+    const activePolicySha=syncFreezeEpoch(false);
+    if(DECIDE.plansStale===true||plan._policyStale===true||(typeof plan.policySha256==='string'&&plan.policySha256&&plan.policySha256!==activePolicySha)){
+      return {ok:false,reason:'policy_changed_stale_plan'};
+    }
+    const stopPctNow=Math.abs(plan.entry-plan.sl)/plan.entry;
+    const sz=calcSizing({...plan,stopPct:stopPctNow});
+    if(!sz||!fin(sz.effectiveRiskUsd)||!(sz.notional>0))return {ok:false,reason:'invalid_sizing'};
+    if(sz.sizingMode==='fixed_margin'){
+      const fmNow=fixedMarginRiskBudget();
+      if(fmNow&&sz.effectiveRiskUsd>fmNow.maxLossUsd+0.01){
+        return {ok:false,reason:'exceeds_fixed_max_loss',sizing:sz,maxLossUsd:fmNow.maxLossUsd};
+      }
+    }
+    return {ok:true,reason:'actionable',sizing:sz};
+  }
+
   function decideOpenInCockpit(plan,allShown){
+    const chk=checkPlanActionable(plan);
+    if(!chk.ok){
+      toast(chk.reason==='policy_changed_stale_plan'
+        ?'风控或杠杆政策已变更，旧候选计划已失效，请重新扫描后再转入作战室'
+        :'该计划已失效或超出单笔止损预算，已禁止带入作战室');
+      return false;
+    }
     if(typeof setJumpContext==='function'&&Array.isArray(allShown))setJumpContext(allShown.map(p=>p.sym),'今日实战决策单');
     const ltfIv=DECIDE.style==='intraday'?'15m':'1h';
-    const sz=calcSizing(plan);
+    const sz=chk.sizing||calcSizing(plan);
     if(typeof SmcState!=='undefined'){
       if(SmcState.SMCUI)SmcState.SMCUI.tf=ltfIv;
       if(SmcState.RISK){
@@ -3592,10 +3813,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         R.leverage=sz.leverage||clampLev(DECIDE.orderLev);
         R.sizingMode=sz.sizingMode||DECIDE.sizingMode;
         R.riskScale=sz.scale;
-        R.riskUsd=sz.sizingMode==='fixed_margin'?DECIDE.riskUsd:sz.baseRiskUsd;
+        const budgetRiskUsd=sz.sizingMode==='fixed_margin'?DECIDE.riskUsd:sz.baseRiskUsd;
+        R.riskUsd=budgetRiskUsd;
         R.feePct=DECIDE.feePct;
         R.planCtx={
-          sym:plan.sym,sizingMode:sz.sizingMode||DECIDE.sizingMode,accountUsd:sz.acct,maxLossUsd:DECIDE.maxLossUsd,baseRiskUsd:sz.baseRiskUsd,riskScale:sz.scale,leverage:sz.leverage||clampLev(DECIDE.orderLev),
+          sym:plan.sym,sizingMode:sz.sizingMode||DECIDE.sizingMode,accountUsd:sz.acct,marginUsd:sz.margin10x,maxLossUsd:DECIDE.maxLossUsd,
+          budgetRiskUsd,baseRiskUsd:budgetRiskUsd,riskScale:sz.scale,leverage:sz.leverage||clampLev(DECIDE.orderLev),
           baseFeePct:DECIDE.feePct,costPct:(plan.costPct!=null?plan.costPct:0.10),stopPct:plan.stopPct,
           entryNum:plan.entry,slNum:plan.sl,tpNum:plan.tp1,
           isStock:!!plan.isStock,maxLevCrypto:sz.leverage||DECIDE.maxLevCrypto,maxLevStock:sz.leverage||DECIDE.maxLevStock
@@ -3610,10 +3833,18 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     if(typeof S!=='undefined'&&S.tac)S.tac.tf=ltfIv;
     if(typeof jumpSym==='function')jumpSym(plan.sym);
     if(typeof SmcState!=='undefined'&&typeof SmcState.riskRender==='function')setTimeout(()=>SmcState.riskRender(),30);
+    return true;
   }
 
   function decideCopyPlan(plan){
-    const sz=calcSizing(plan),ref=plan.entry,lev=sz.leverage||10,isFixed=sz.sizingMode==='fixed_margin';
+    const chk=checkPlanActionable(plan);
+    if(!chk.ok){
+      toast(chk.reason==='policy_changed_stale_plan'
+        ?'风控或杠杆政策已变更，旧候选计划已失效，禁止复制（请先重新扫描）'
+        :'该计划已失效或超出单笔止损预算，禁止复制下单指令');
+      return false;
+    }
+    const sz=chk.sizing||calcSizing(plan),ref=plan.entry,lev=sz.leverage||10,isFixed=sz.sizingMode==='fixed_margin';
     const tp1PctLabel=Math.round(TP1_WEIGHT*100),remPctLabel=Math.round(REM_WEIGHT*100);
     const dir=plan.side==='long'?'【做多 LONG】':'【做空 SHORT】';
     const mode=plan.execMode==='market'?'⚡现价执行':'⏳限价挂单(勿追单)';
@@ -3631,6 +3862,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       `失效条件 · ${plan.invalidNote}\n计划风险为估算，跳价、滑点和资金费可能使实际损失超出预算。`;
     if(navigator.clipboard?.writeText)navigator.clipboard.writeText(txt).then(()=>toast(`已复制 ${lev}x 杠杆完整下单与风控指令`)).catch(()=>toast(txt));
     else toast(txt);
+    return true;
   }
 
   async function loadDaemonShadowSnap(force){
@@ -3674,17 +3906,20 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       const tot=cs.reduce((a,c)=>a+c.verifiedCnt,0);
       return tot>0?cs.reduce((a,c)=>a+c.wr*c.verifiedCnt,0)/tot:null;
     })());
+    const fmtPf=a=>(a&&(a.pf===Infinity||a.pf==='Infinity'||a.pfInfinite===true))?'∞':fmt(a?.pf);
     const armRows=[['base72','2.0 基准 72%/48h'],['base50','退出对照 50%/24h'],['sel72','2.1 精选 72%/48h'],['sel50','2.1 精选 50%/24h']].map(([k,n])=>{
       const a=arms[k]||{n:0};
-      return `<tr><td>${n}</td><td>${a.n||0}</td><td>${fmt(a.win,'%')}</td><td>${fmt(a.ev,'R')}</td><td>${a.pf===Infinity?'∞':fmt(a.pf)}</td><td>${fmt(a.dd,'R')}</td></tr>`;
+      return `<tr><td>${n}</td><td>${a.n||0}</td><td>${fmt(a.win,'%')}</td><td>${fmt(a.ev,'R')}</td><td>${fmtPf(a)}</td><td>${fmt(a.dd,'R')}</td></tr>`;
     }).join('');
     const recent=(d.recentMain||[]).slice(0,8).map(t=>`<tr><td>${esc(t.base||t.sym)}</td><td>${t.side==='long'?'多':'空'}/${t.execMode==='limit'?'限':'市'}</td><td>${esc(t.status||'')}</td><td>${fin(t.entry)?fmtScale(t.entry,t.entry):'—'}</td><td>${fin(t.realizedR)?(t.realizedR>=0?'+':'')+t.realizedR.toFixed(2)+'R':(fin(t.floatR)?(t.floatR>=0?'+':'')+t.floatR.toFixed(2)+'R':'—')}</td><td>${esc(t.tag||'')}</td></tr>`).join('')
       ||'<tr><td colspan="6" class="mut">Tokyo 守护进程已启动，正在等待首个合格信号触发</td></tr>';
     const pol=String(d.policy?.policySha256||'').slice(0,8)||'—';
+    const auditWarn=run.auditFailed?` · ⚠️ 核验失败 ${run.auditFailed} 笔`:'';
+    const lastBarTxt=fin(run.lastAuditedBarEnd)?` · 闭线至 ${new Date(run.lastAuditedBarEnd).toISOString().slice(11,16)} UTC`:'';
     return `<details class="card" id="dcDaemonShadow" open style="margin-top:10px;padding:10px 13px">`+
       `<summary><b>🛰️ Tokyo 24h 自动影子收集（纯模拟）</b> · 更新于 ${fmtAgo(d.updatedAt)} · 已跑 ${run.runsTotal||1} 轮 · 主账本已结 ${ms.verifiedCnt||0} / 活跃 ${ms.activeCnt||0} · 2.1 对照 ${s21.total||0} 笔</summary>`+
       `<div class="row" style="justify-content:space-between;align-items:center;margin:8px 0;gap:8px;flex-wrap:wrap">`+
-        `<span class="mut" style="font-size:11.5px">时间 ${esc((d.updatedAtIso||'').replace('T',' ').slice(0,16))} UTC · 政策 <code>${esc(pol)}</code> · 本轮扫描 ${run.scanned||0} 币 / 合格 ${run.plansFound||0} · 主账本胜率 ${fmt(msWinRate,'%')} / PF ${fmt(ms.usdPf)} / 策略 ${fin(ms.strategyTotR)?(ms.strategyTotR>=0?'+':'')+ms.strategyTotR.toFixed(2)+'R':'—'}${run.err?` · ⚠️ ${esc(run.err)}`:''}</span>`+
+        `<span class="mut" style="font-size:11.5px">时间 ${esc((d.updatedAtIso||'').replace('T',' ').slice(0,16))} UTC · 政策 <code>${esc(pol)}</code> · 本轮扫描 ${run.scanned||0} 币 / 失败 ${run.failed||0} / 合格 ${run.plansFound||0} · 主账本胜率 ${fmt(msWinRate,'%')} / PF ${fmt(ms.usdPf)} / 策略 ${fin(ms.strategyTotR)?(ms.strategyTotR>=0?'+':'')+ms.strategyTotR.toFixed(2)+'R':'—'}${lastBarTxt}${auditWarn}${run.err?` · ⚠️ ${esc(run.err)}`:''}</span>`+
         `<button type="button" class="btn mini" id="dcRefreshDaemon" ${DECIDE.daemonSnapLoading?'disabled':''}>↻ 刷新远程进度</button>`+
       `</div>`+
       `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Tokyo 2.1 对照队列</th><th>已结</th><th>净胜率</th><th>均期望</th><th>PF</th><th>最大回撤</th></tr></thead><tbody>${armRows}</tbody></table></div>`+
@@ -3693,18 +3928,24 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
   }
   function renderStudy21Card(){
     if(typeof Study21==='undefined')return '';
-    const localS=Study21.summarize(DECIDE.study21,Date.now(),currentPolicySha256());
+    /* 与主账本、自我纠错体检、导出严格共用同一次 resolveLedgerView 选源，消除自动选源分裂 */
+    const lv=resolveLedgerView(ledgerSummary());
+    const localS=Study21.summarize(DECIDE.study21,Date.now(),currentPolicySha256(),DECIDE.freezeEpoch);
     const remoteS=DECIDE.daemonSnap?.study21Summary||null;
-    const useRemote=!!(remoteS&&(DECIDE.ledgerSource==='tokyo'||(DECIDE.ledgerSource!=='local'&&(remoteS.total||0)>(localS.total||0))));
-    const s=useRemote?remoteS:localS;
+    const useRemote=!!lv.isTokyo;
+    const s=useRemote?(hydrateStudy21Summary(remoteS)||{total:0,active:0,arms:{},health:[],paired:null}):localS;
     const arms=s.arms||{};
     const healthArr=Array.isArray(s.health)?s.health:[];
     const fmt=(v,u='')=>fin(v)?v.toFixed(u==='%'?1:2)+u:'—';
-    const rows=[['base72','2.0 基准 72%/48h'],['base50','退出对照 50%/24h'],['sel72','2.1 精选 72%/48h'],['sel50','2.1 精选 50%/24h']].map(([k,n])=>{const a=arms[k]||{n:0,dd:0};return `<tr><td>${n}</td><td>${a.n||0}</td><td>${fmt(a.win,'%')}</td><td>${fmt(a.ev,'R')}</td><td>${a.pf===Infinity?'∞':fmt(a.pf)}</td><td>${fmt(a.dd,'R')}</td></tr>`}).join('');
-    const health=healthArr.length?healthArr.map(h=>`<tr><td>${esc(h.tag||'未命名')}</td><td>${h.all?.n||0}</td><td>${fmt(h.all?.win,'%')}</td><td>${fmt(h.all?.ev,'R')}</td><td>${h.all?.pf===Infinity?'∞':fmt(h.all?.pf)}</td><td>${h.all?.streak||0}</td><td>${fmt(h.d30?.win,'%')}</td><td>${esc(h.status||'')}</td></tr>`).join(''):'<tr><td colspan="8" class="mut">当前政策尚未积累 2.1 已结对照样本（目标前向 ≥100 笔再评估）</td></tr>';
+    const fmtPf=a=>(a&&(a.pf===Infinity||a.pf==='Infinity'||a.pfInfinite===true))?'∞':fmt(a?.pf);
+    const rows=[['base72','2.0 基准 72%/48h'],['base50','退出对照 50%/24h'],['sel72','2.1 精选 72%/48h'],['sel50','2.1 精选 50%/24h']].map(([k,n])=>{const a=arms[k]||{n:0,dd:0};return `<tr><td>${n}</td><td>${a.n||0}</td><td>${fmt(a.win,'%')}</td><td>${fmt(a.ev,'R')}</td><td>${fmtPf(a)}</td><td>${fmt(a.dd,'R')}</td></tr>`}).join('');
+    const health=healthArr.length?healthArr.map(h=>`<tr><td>${esc(h.tag||'未命名')}</td><td>${h.all?.n||0}</td><td>${fmt(h.all?.win,'%')}</td><td>${fmt(h.all?.ev,'R')}</td><td>${fmtPf(h.all)}</td><td>${h.all?.streak||0}</td><td>${fmt(h.d30?.win,'%')}</td><td>${esc(h.status||'')}</td></tr>`).join(''):'<tr><td colspan="8" class="mut">当前政策尚未积累 2.1 已结对照样本（目标前向 ≥100 笔再评估）</td></tr>';
     const srcTag=useRemote?` <span class="dc-setup-tag" style="margin:0 0 0 4px;border-color:rgba(46,189,133,.5);color:var(--up);font-size:11px">🛰️ Tokyo 24h</span>`:'';
+    const pb=s.paired?.base;
+    const pairedNote=(pb&&pb.n>0)?`配对基线 ${pb.n} 对（未匹配 base72:${pb.unmatchedA||0}/base50:${pb.unmatchedB||0}；配对均值 ${fmt(pb.base72?.ev,'R')} vs ${fmt(pb.base50?.ev,'R')}；TP1比例与持有期同时变化，不可单归因于分仓）。`:'';
+    const missingRemoteNote=(useRemote&&!remoteS)?'（Tokyo 快照暂未包含 2.1 对照摘要）':'';
     return `<details class="card" id="dcStudy21" open style="margin-top:10px;padding:10px 13px"><summary><b>2.1 双组对照与策略健康度</b>${srcTag} · 已录 ${s.total||0} 笔（活跃 ${s.active||0}）</summary>`+
-      `<p class="mut" style="margin:6px 0 8px;font-size:11.5px">${useRemote?'已联动 Tokyo 24h 影子守护全量对照数据（可在上方「模拟账本 · 前向验证」切回本机浏览器账本）；':'仅记录波段加密同源已闭线前向影子对照；'}不改旧账本，不承诺胜率或收益。7个月 1h 代理回放（214天/1321笔）均值为负，实效待独立前向样本验证。</p>`+
+      `<p class="mut" style="margin:6px 0 8px;font-size:11.5px">${useRemote?`已与主账本统一使用 Tokyo 24h 数据源${missingRemoteNote}（可在上方「模拟账本 · 前向验证」切回本机浏览器账本）；`:'仅记录波段加密同源已闭线前向影子对照；'}核心指标以策略 R 统计（非账户实盘美元）；${pairedNote}7个月 1h 代理回放（214天/1321笔）均值为负，实效待独立前向样本验证。</p>`+
       `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>对照队列</th><th>已结</th><th>净胜率</th><th>均期望</th><th>PF</th><th>最大回撤</th></tr></thead><tbody>${rows}</tbody></table></div>`+
       `<div style="overflow-x:auto;margin-top:8px"><table class="tbl"><thead><tr><th>战法</th><th>已结</th><th>净胜率</th><th>均期望</th><th>PF</th><th>连亏</th><th>近30天</th><th>状态</th></tr></thead><tbody>${health}</tbody></table></div></details>`;
   }
@@ -3768,7 +4009,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       `<div class="row" style="justify-content:space-between;gap:8px;margin:0 2px 7px;flex-wrap:wrap;align-items:center">`+
         srcSwitchHtml+
         (lv.isTokyo
-          ?`<span class="mut" style="font-size:11px">政策指纹 <code>${esc((lgSum.currentPolicySha256||'').slice(0,10))}</code> · Tokyo 24h 只读镜像（${esc((lv.daemon.updatedAtIso||'').replace('T',' ').slice(0,16))} UTC） · 含近 ${lv.daemon.records.length} 笔明细与全量自我纠错体检</span>`
+          ?`<span class="mut" style="font-size:11px">政策指纹 <code>${esc((lgSum.currentPolicySha256||'').slice(0,10))}</code> · Tokyo 24h 只读镜像（${esc((lv.daemon.updatedAtIso||'').replace('T',' ').slice(0,16))} UTC） · ${lv.daemon.windowMeta?.mainTruncated?`窗口明细 ${lv.daemon.records.length}/${lv.daemon.windowMeta.mainTotal} 笔（汇总与纠错体检为全量）`:`含 ${lv.daemon.records.length} 笔明细与全量自我纠错体检`}</span>`
           :`<div class="row" style="gap:6px;align-items:center"><span class="mut" style="font-size:11.5px">策略单自动入账：</span>`+
             `<div class="seg">`+
               `<button type="button" data-dc-at="all_signals" class="${autoMode==='all_signals'?'on':''}" title="所有合格策略提示单自动加入影子账本（同币持仓自动去重）">⚡ 全部策略单</button>`+
@@ -4288,6 +4529,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       const v=el.dataset.copy;if(!v)return;
       if(navigator.clipboard?.writeText)navigator.clipboard.writeText(v).then(()=>toast('已复制价格 '+v));
     });
+    DECIDE._activeLedgerView={
+      records:evView.isTokyo&&evView.daemon?evView.daemon.records:DECIDE.ledger,
+      counterfactual:evView.isTokyo&&evView.daemon?evView.daemon.counterfactual:DECIDE.counterfactualLedger,
+      isTokyo:evView.isTokyo,
+      windowMeta:evView.isTokyo&&evView.daemon?evView.daemon.windowMeta:null
+    };
     if(typeof MarketStateUi!=='undefined')MarketStateUi.render(host,DECIDE,shown);
     if(book&&lgFold){
       lgFold.open=wasOpen;book.append(lgFold);

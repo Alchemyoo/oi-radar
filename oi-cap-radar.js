@@ -203,7 +203,7 @@ function init(host,deps={}){
   const snap=state.snapshot;if(!snap)return '<details class="cap-history"><summary>最近小时快照 · 暂无可回看记录</summary><p>仅保存本页读取的、生成时间不超过2小时的官方缓存。</p></details>';
   const h=ranks(state.snapshotRows),utc=t=>new Date(t).toISOString().slice(0,19).replace('T',' ')+' UTC';
   const rows=(list,key)=>list.map(r=>'<li><button data-cap-symbol="'+esc(r.sym)+'">'+symbol(r.sym)+'</button><b>'+r[key].toFixed(1)+'%</b></li>').join('')||'<li>该次快照无有效记录</li>';
-  return '<details class="cap-history"><summary>最近小时快照 · '+(Date.now()>=snap.expiresAt?'已过期，仅回看':'新鲜快照副本')+'</summary><p>生成 '+utc(snap.generatedAt)+'；窗口 '+utc(snap.w.start)+' → '+utc(snap.w.end)+'</p><p>OI '+state.snapshotRows.length+'/'+snap.total+'；当时市值有效 '+state.snapshotRows.filter(r=>finite(r.ratio)).length+'。历史排行仅供回看，不参与当前榜单；市值为生成时的独立快照。</p><h4>该次1H OI增长</h4><ul>'+rows(h.growth,'growth')+'</ul><h4>该次OI/流通市值</h4><ul>'+rows(h.ratio,'ratio')+'</ul><p>自动采集计划每小时17分（可能延迟）；立即采集可请求新数据。</p></details>';
+  return '<details class="cap-history"><summary>最近小时快照 · '+(Date.now()>=snap.expiresAt?'已过期，仅回看':'新鲜快照副本')+'</summary><p>生成 '+utc(snap.generatedAt)+'；窗口 '+utc(snap.w.start)+' → '+utc(snap.w.end)+'</p><p>OI '+state.snapshotRows.length+'/'+snap.total+'；当时市值有效 '+state.snapshotRows.filter(r=>finite(r.ratio)).length+'。历史排行仅供回看，不参与当前榜单；市值为生成时的独立快照。</p><h4>该次1H OI增长</h4><ul>'+rows(h.growth,'growth')+'</ul><h4>该次OI/流通市值</h4><ul>'+rows(h.ratio,'ratio')+'</ul><p>自动采集计划每5分钟刷新（若远端调度滞后可点击立即采集请求新数据）。</p></details>';
  }
  async function refresh(){
   if(state.running||state.collecting)return;

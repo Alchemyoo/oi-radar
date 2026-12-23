@@ -180,7 +180,15 @@
     const active=all.filter(t=>t.status==='open'||t.status==='pending');
     const closedAll=all.filter(isVerifiedClosed);
     const cancelledAll=all.filter(isVerifiedCancelled);
-    const closedCur=curPolicySha?closedAll.filter(t=>t.policySha256===curPolicySha):closedAll;
+    const isCurrentPolicyEpoch=t=>{
+      if(!t||!curPolicySha||t.policySha256!==curPolicySha)return false;
+      if(fin(freezeEpoch)&&freezeEpoch>0){
+        if(fin(t.freezeEpoch)&&t.freezeEpoch>0&&t.freezeEpoch!==freezeEpoch)return false;
+        if(!fin(t.openedAt)||t.openedAt<freezeEpoch)return false;
+      }
+      return true;
+    };
+    const closedCur=curPolicySha?closedAll.filter(isCurrentPolicyEpoch):closedAll;
 
     const daySet=arr=>new Set(arr.map(t=>Math.floor((fin(t.closedAt)?t.closedAt:(fin(t.openedAt)?t.openedAt:0))/DAY_MS)).filter(x=>x>0)).size;
     const curDays=daySet(closedCur);
@@ -290,12 +298,24 @@
       };
     });
 
-    /* 5) 反事实状态门控有效性评估 */
+    /* 5) 反事实状态门控有效性评估（严格遵照预登记每独立组 n>=30 门槛，严禁跨币凑数触发误杀告警） */
     const cfClosed=cfList.filter(isVerifiedClosed);
     const cfSummary=summarizeGroup(cfClosed,'state_gate_blocked_cf');
+    const cfGroupCounts=new Map();
+    for(const t of cfClosed){
+      const s=t.marketState;
+      const iv=s?.ltf?.intervalMs;
+      const tf=iv===900000?'15m':(iv===3600000?'1h':(t.style==='intraday'?'15m':'1h'));
+      const stKey=s?.ltf?.key||t.regime||'unknown';
+      const gk=`${t.sym||t.symbol||'UNKNOWN'}|${t.tag||t.strategyTag||'unknown'}|${tf}|${stKey}|${t.side||'unknown'}`;
+      cfGroupCounts.set(gk,(cfGroupCounts.get(gk)||0)+1);
+    }
+    const cfReadyGroups=[...cfGroupCounts.values()].filter(n=>n>=30).length;
     const counterfactualAudit={
       totalCf:cfList.length,
       closedCf:cfClosed.length,
+      independentGroups:cfGroupCounts.size,
+      readyGroups:cfReadyGroups,
       wr:cfSummary.wr,
       meanNetR:cfSummary.meanNetR,
       totUsd:cfSummary.totUsd,
@@ -385,13 +405,13 @@
         suggestion:`${guardPrefix}${assetAdvice}`
       });
     }
-    if(cfClosed.length>=5&&cfSummary.meanNetR!=null&&cfSummary.meanNetR>0.15){
+    if(cfReadyGroups>0&&cfSummary.meanNetR!=null&&cfSummary.meanNetR>0.15){
       findings.push({
         id:'STATE_GATE_OVERBLOCKING',
         severity:'warn',
-        title:`反事实门控可能误杀正期望机会：被拦 ${cfClosed.length} 笔均赚 +${cfSummary.meanNetR}R`,
-        evidence:`反事实被拒样本胜率 ${cfSummary.wr}% · 美元累计 +$${Math.round(cfSummary.totUsd)}`,
-        suggestion:`${guardPrefix}达到 30 笔后应复验 1h high/trend 状态门控阈值是否过严。`
+        title:`反事实门控可能误杀正期望机会：已有 ${cfReadyGroups} 个独立组达 ≥30 笔，均赚 +${cfSummary.meanNetR}R`,
+        evidence:`反事实被拒样本共 ${cfClosed.length} 笔 · 胜率 ${cfSummary.wr}% · 美元累计 +$${Math.round(cfSummary.totUsd)}`,
+        suggestion:`${guardPrefix}已满足预登记独立组门槛，可复验 1h high/trend 状态门控阈值是否过严。`
       });
     }
     if(policySnapshot&&fin(+policySnapshot.feePct)){

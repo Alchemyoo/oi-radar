@@ -1,8 +1,9 @@
 [Unit]
-Description=Hourly multi-venue OI snapshot (on the 38th minute, within 2h TTL)
+Description=Half-hourly multi-venue OI snapshot (every 30m, well within 2h TTL)
 
 [Timer]
-OnCalendar=*-*-* *:38:00
+OnCalendar=*-*-* *:08,38:00
+RandomizedDelaySec=10
 Persistent=true
 
 [Install]

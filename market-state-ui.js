@@ -44,7 +44,8 @@
   const groups=new Map();let excluded=0,active=0,closed=0;
   for(const t of records||[]){
    const s=t.marketState;
-   if(!s||s.version!==M.VERSION||s.recordMode!=='shadow-forward'||!fin(s.observedAt)||s.observedAt<epoch||!fin(t.openedAt)||t.openedAt<epoch||s.observedAt>t.openedAt||t.openedAt-s.observedAt>maxStateLagMs(s)){excluded++;continue}
+   /* 严格晚于冻结起点 (> epoch)，与 FORWARD_PREREGISTRATION.md 及 CLI futureCohort 口径完全一致 */
+   if(!s||s.version!==M.VERSION||s.recordMode!=='shadow-forward'||!fin(s.observedAt)||s.observedAt<=epoch||!fin(t.openedAt)||t.openedAt<=epoch||s.observedAt>t.openedAt||t.openedAt-s.observedAt>maxStateLagMs(s)){excluded++;continue}
    if(t.status==='pending'||t.status==='open'){active++;continue}
    if(!CLOSED_STATUSES.includes(t.status)||!fin(t.realizedR)||!t.auditComplete||t.auditError||t.replayVersion!==1){excluded++;continue}
    closed++;
@@ -75,7 +76,7 @@
   if(Array.isArray(counterfactualRecords))out.counterfactualRecords=cfOut;
   return out;
  }
- function render(host,state,shown=state.plans){
+ function render(host,state,shown=state.plans,sourceView){
   if(typeof document==='undefined'||!host||typeof host.append!=='function')return;
   host.querySelectorAll('[data-dc-chart]').forEach(b=>{
    const p=shown[+b.dataset.dcChart];if(!p)return;
@@ -83,21 +84,26 @@
    const line=document.createElement('p');line.className='dc-state-tags';line.textContent=label(p.marketState);line.title='已闭线市场状态标签；4h+1h 加密波段在 1h 高波/趋势效率高状态暂停新开仓，被拦截信号转入独立反事实纸面队列。';
    card.append(line);
   });
-  const sum=summarize(state.ledger),cfSum=summarize(state.counterfactualLedger||[]),box=document.createElement('details');box.className='card dc-state-report';box.id='dcStateReport';
+  const view=sourceView||state?._activeLedgerView||null;
+  const activeRecords=Array.isArray(view?.records)?view.records:(state.ledger||[]);
+  const activeCf=Array.isArray(view?.counterfactual)?view.counterfactual:(state.counterfactualLedger||[]);
+  const isTokyo=!!view?.isTokyo;
+  const winNotice=view?.windowMeta?.mainTruncated?`（当前展示远程窗口明细 ${activeRecords.length} 条；全量汇总见主账本卡）`:'';
+  const sum=summarize(activeRecords),cfSum=summarize(activeCf),box=document.createElement('details');box.className='card dc-state-report';box.id='dcStateReport';
   const cfHtml=(cfSum.closed||cfSum.active)?
    '<b style="font-size:12px;display:block;margin:8px 0 4px">门控拦截反事实纸面队列（1h high/trend · 未建仓独立追踪：已核验 '+cfSum.closed+' · 进行中 '+cfSum.active+'）</b>'+
    '<div class="tblwrap"><table class="tbl"><thead><tr><th>币种 / 战法 / 状态 / 方向 (反事实)</th><th>笔数</th><th>净盈利占比</th><th>平均R</th><th>PF</th></tr></thead><tbody>'+
    (cfSum.rows.length?cfSum.rows.map(g=>'<tr><td>'+esc(g.key)+(g.smallSample?' · 样本不足':'')+'</td><td>'+g.n+'</td><td>'+(g.winRate*100).toFixed(1)+'%</td><td>'+g.meanR.toFixed(3)+'</td><td>'+(g.pf===null?'—':g.pf.toFixed(2))+'</td></tr>').join(''):'<tr><td colspan="5">反事实记录进行中，等待 5m 闭线完结核验。</td></tr>')+
    '</tbody></table></div>':'';
-  box.innerHTML='<summary><b>市场状态诊断 · 新记录</b><span>放行已核验 '+sum.closed+' (进行中 '+sum.active+') · 反事实已核验 '+cfSum.closed+' (进行中 '+cfSum.active+')</span></summary>'+
-   '<p class="mut">冻结版本之后的影子记录；旧记录与历史回测不回填。每个「币种/战法/状态/方向」独立计组（不足30笔标样本不足，严禁跨币合并凑数）。被 1h 高波/趋势门控拦截的信号并行存入独立反事实纸面队列。</p>'+
+  box.innerHTML='<summary><b>市场状态诊断 · 新记录'+(isTokyo?' (🛰️ Tokyo 24h)':' (💻 本机)')+'</b><span>放行已核验 '+sum.closed+' (进行中 '+sum.active+') · 反事实已核验 '+cfSum.closed+' (进行中 '+cfSum.active+')</span></summary>'+
+   '<p class="mut">冻结版本之后的影子记录；旧记录与历史回测不回填。每个「币种/战法/状态/方向」独立计组（不足30笔标样本不足，严禁跨币合并凑数）。被 1h 高波/趋势门控拦截的信号并行存入独立反事实纸面队列。'+esc(winNotice)+'</p>'+
    '<div class="tblwrap"><table class="tbl"><thead><tr><th>币种 / 战法 / 状态 / 方向</th><th>笔数</th><th>净盈利占比</th><th>平均R</th><th>PF</th></tr></thead><tbody>'+
    (sum.rows.length?sum.rows.map(g=>'<tr><td>'+esc(g.key)+(g.smallSample?' · 样本不足':'')+'</td><td>'+g.n+'</td><td>'+(g.winRate*100).toFixed(1)+'%</td><td>'+g.meanR.toFixed(3)+'</td><td>'+(g.pf===null?'—':g.pf.toFixed(2))+'</td></tr>').join(''):'<tr><td colspan="5">尚无足够新状态样本；不能填写历史胜率。</td></tr>')+
-   '</tbody></table></div>'+cfHtml+'<p class="mut">未纳入新状态统计 '+sum.excluded+' 条（无状态、旧版本、非前向或未核验）。冻结起点 '+new Date(EPOCH).toISOString()+'</p><button type="button" class="btn mini" id="dcStateExport">导出状态与反事实记录 JSON</button>';
+   '</tbody></table></div>'+cfHtml+'<p class="mut">未纳入新状态统计 '+sum.excluded+' 条（无状态、旧版本、非前向或未核验）。冻结起点 '+new Date(EPOCH).toISOString()+'</p><button type="button" class="btn mini" id="dcStateExport">导出状态与反事实记录 JSON'+(isTokyo?' (Tokyo)':'')+'</button>';
   host.append(box);
   box.querySelector('#dcStateExport').onclick=()=>{
-   const payload=exportPayload(state.ledger,state.counterfactualLedger||[]);
-   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='oi-state-records.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+   const payload=exportPayload(activeRecords,activeCf);
+   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=isTokyo?'oi-state-records-tokyo.json':'oi-state-records.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   };
  }
  return Object.freeze({EPOCH,normalize,annotate,summarize,label,render,exportPayload,shouldBlock});

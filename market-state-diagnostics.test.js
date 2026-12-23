@@ -146,6 +146,7 @@ test('验收闭环 L2 / L3 / L4：正式诊断同时消费 records 与 counterfa
     r:opts.r!=null?opts.r:0.4,
     grossR:null,costPaidFrac:null,fundingR:null,unitRisk:null,
     state:{
+      version:'market-state-v1',
       ltf:{...state(opts.stateKey||'mid/trend'),intervalMs:opts.intervalMs||H},
       htf:{...state('mid/trend'),intervalMs:4*H}
     }

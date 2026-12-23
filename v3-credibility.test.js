@@ -130,10 +130,12 @@ test('decision 影子账本：新单自动注入 maxHoldMs，time_exit 纳入统
     {id:'transient429',sym:'BTCUSDT',macroBucket:'CRYPTO_BETA',side:'long',status:'open',replayVersion:1,auditError:'HTTP 429',openedAt:Date.now()-3600000},
     {id:'legacy1',sym:'ETHUSDT',macroBucket:'CRYPTO_BETA',side:'long',status:'open',openedAt:Date.now()-86400000}
   ];
+  const nowSample=Date.now();
   const samplePlan={
     sym:'BTCUSDT',base:'BTC',name:'Bitcoin',isStock:false,macroBucket:'CRYPTO_BETA',
     side:'long',execMode:'market',tier:'S',tag:'顺势回踩',entry:90000,sl:88500,tp1:91600,tp2:94200,
-    close:90000,stopPct:1500/90000,costPct:0.10,riskScale:1
+    close:90000,stopPct:1500/90000,costPct:0.10,riskScale:1,
+    priceSource:'markPrice',quoteAt:nowSample,quoteSourceAt:nowSample,quoteReceivedAt:nowSample,planCreatedAt:nowSample
   };
   a.equal(c.__t.trackPlanInLedger(samplePlan,true),false,'HTTP 429 瞬时报错期间不得释放风险槽位导致重复建仓');
   c.DECIDE.ledger[0].status='quarantined';
@@ -1922,9 +1924,10 @@ test('影子账本自我纠错引擎 (LedgerSelfReview)：防过拟合样本门�
       tag:isWeakTag?'高噪市价追多':'顺势回踩闭线确认'
     });
   }
-  const cfList=Array.from({length:6},(_,i)=>({
-    id:'cf_'+i,sym:'ETHUSDT',base:'ETH',side:'long',status:'tp2_win',realizedR:1.1,
-    unitRiskAtFill:80,riskUsd:80,replayVersion:1,auditComplete:true,openedAt:T0+i*H,closedAt:T0+(i+5)*H
+  const cfList=Array.from({length:30},(_,i)=>({
+    id:'cf_'+i,sym:'ETHUSDT',base:'ETH',tag:'顺势回踩闭线确认',style:'swing',side:'long',status:'tp2_win',realizedR:1.1,
+    unitRiskAtFill:80,riskUsd:80,replayVersion:1,auditComplete:true,openedAt:T0+i*H,closedAt:T0+(i+5)*H,
+    marketState:{version:'market-state-v1',recordMode:'shadow-forward',observedAt:T0+i*H-1000,ltf:{intervalMs:H,key:'high/trend'}}
   }));
   const maturePayload={policySha256:'pol_mature_02',freezeEpoch:T0,activeAndMain:matureList,counterfactual:cfList};
   const rMature=SelfReview.analyze(maturePayload);
@@ -2112,7 +2115,7 @@ test('验收整改 20261209：C1 作战室杠杆不回写全局、C1 同政策�
   const curSha=ctx.__r9.currentPolicySha256();
   const mkClosed=(id,lev,r)=>({id,sym:id+'USDT',base:id,side:'long',execMode:'market',leverage:lev,sizingMode:'fixed_margin',marginUsd:500,
     unitRiskAtFill:80,riskUsd:80,entry:100,sl:95,tp1:110,tp2:120,status:r>0?'be_win':'sl_loss',realizedR:r,
-    replayVersion:1,auditComplete:true,openedAt:NOW-5*H,filledAt:NOW-5*H,closedAt:NOW-H,policySha256:curSha,tag:'顺势回踩闭线确认'});
+    replayVersion:1,auditComplete:true,openedAt:NOW,filledAt:NOW,closedAt:NOW+4*H,policySha256:curSha,freezeEpoch:ctx.DECIDE.freezeEpoch,tag:'顺势回踩闭线确认'});
   ctx.DECIDE.ledger=[mkClosed('AA',3,0.6),mkClosed('BB',5,-1),mkClosed('CC',3,0.7)];
   const sum=ctx.__r9.ledgerSummary();
   a.equal(sum.currentCohortVerifiedCnt,3,'C1 同政策 3x/5x 混合杠杆单必须全部计入当前政策进度');

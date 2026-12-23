@@ -190,10 +190,12 @@
         out.lastPx = b.c;
         result.processed++; result.changed = true;
         expected = b.t + p.iv;
+        let filledThisBar = false;
         if (out.status === 'pending') {
           const fill = p.long ? b.l <= p.e : b.h >= p.e;
           if (fill) {
             out.status = 'open'; out.filledAt = b.t;
+            filledThisBar = true;
             out.note = '完整挂单后K线触及入场价（仅bar级成交时间）';
           } else if (p.long ? b.h >= p.tp1 : b.l <= p.tp1) {
             close('cancelled', b.endT, null, () => '未成交先达TP1，已自动撤单');
@@ -212,7 +214,15 @@
             out.hitTp1 = true; out.tp1At = b.endT;
             out.activeSl = p.be; out.lockedR = p.weight * net(p.tp1);
             out.remainingWeight = 1 - p.weight;
-            out.note = '已达TP1(平' + pct + '%)，余仓止损已推至保本价';
+            if (filledThisBar) {
+              /* 限价单在同一根 5m OHLC 内既触及入场价又触及 TP1：无法从 OHLC 分辨先达 TP1(应撤单)还是先成交后达 TP1，必须显式标记歧义 */
+              out.sameBarFillTp1Ambiguous = true;
+              out.sameBarAmbiguityBarT = b.t;
+              out.sameBarAmbiguityReason = 'pending_fill_and_tp1_same_ohlc_bar';
+              out.note = '已达TP1(平' + pct + '%)，余仓止损已推至保本价（同根5m OHLC同时触及限价与TP1，无法判定先后次序）';
+            } else {
+              out.note = '已达TP1(平' + pct + '%)，余仓止损已推至保本价';
+            }
             // Never re-use this candle's earlier low/high for the NEW stop or TP2.
           } else if (hadTp1 && (p.long ? b.h >= p.tp2 : b.l <= p.tp2)) {
             close('tp2_win', b.endT, p.tp2, r => 'TP1+TP2 全目标止盈 (' + r + 'R)');
