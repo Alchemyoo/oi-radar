@@ -456,4 +456,3 @@ print('M1_M2_OK')
   const sec6Legacy = htmlLegacy.slice(htmlLegacy.indexOf('⑥'));
   a.match(sec6Legacy, /P12-only/, '即使加载旧基线 JSON 也须展示 P12-only 边际对照');
 });
-});
