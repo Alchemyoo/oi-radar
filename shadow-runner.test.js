@@ -77,3 +77,74 @@ test('shadow-runner populates mainSummary.winRate & currentPolicyVerifiedCnt and
   a.ok(snapPad.closedMain.some(t=>t.id==='tr_old_win'),'70 条撤单之后早期已结主账本单仍必须保留在 closedMain 中');
   a.ok(snapPad.closedStudy21.some(t=>t.id==='s21_old_sl'),'70 条撤单之后早期已结 2.1 对照单仍必须保留在 closedStudy21 中');
 });
+
+test('模拟账本·前向验证、自我纠错体检与 2.1 策略健康度自动联动 Tokyo 24h 快照且支持无缝切回本机账本',()=>{
+  const probe=runner.createRuntime({});
+  const polSha=probe.ctx.currentPolicySha256();
+  const now=Date.UTC(2026,11,23,13,0,0),DAY=86400000;
+  // 构造跨 6 个独立 UTC 日块的 16 笔已结主账本（10 胜 6 负）以进入自我纠错「初诊参考期」
+  const trades=Array.from({length:16},(_,i)=>{
+    const win=i<10;
+    const tClose=now-(i%6)*DAY-3600000;
+    return {
+      id:`tk_${i}`,sym:i%2===0?'BTCUSDT':'ETHUSDT',base:i%2===0?'BTC':'ETH',
+      tag:i%2===0?'主跌反抽压力高空':'右侧EMA50破位确认',side:'short',execMode:'limit',style:'swing',
+      sizingMode:'fixed_margin',accountUsd:500,marginUsd:500,leverage:10,unitRiskAtFill:90,riskUsd:90,
+      entry:45000,sl:45800,tp1:44100,tp2:43200,costPct:0.1,
+      replayVersion:1,auditComplete:true,auditError:'',status:win?'be_win':'sl_loss',
+      realizedR:win?0.72:-1.0,pnlUsd:win?64.8:-90,
+      policySha256:polSha,openedAt:tClose-7200000,filledAt:tClose-5400000,closedAt:tClose
+    };
+  });
+  const rtSrc=runner.createRuntime({storageInit:{oif_live_ledger_v3:JSON.stringify(trades)}});
+  const snap=runner.buildSnapshot(rtSrc,{startedAt:now-1500,finishedAt:now,auditOnly:false,newStudy21Added:0,runsTotal:841});
+  snap.study21Summary={
+    version:'focus-21.1',total:295,active:0,
+    arms:{base72:{n:84,win:58.3,ev:0.17,pf:1.42,dd:11},base50:{n:85,win:57.6,ev:0.19,pf:1.46,dd:9.39},sel72:{n:3,win:66.7,ev:0.23,pf:1.68,dd:1},sel50:{n:3,win:66.7,ev:0.06,pf:1.19,dd:1}},
+    health:[{tag:'主跌反抽压力高空',all:{n:25,win:64,ev:0.30,pf:1.83,dd:5,streak:3},d30:{n:25,win:64},status:'研究观察'}]
+  };
+
+  // 空本机浏览器加载 Tokyo 快照：自动切换到 Tokyo 24h 前向验证与自我纠错体检
+  const rtUi=runner.createRuntime({});
+  rtUi.ctx.DECIDE.daemonSnap=snap;
+  const localSum=rtUi.ctx.__daemon.ledgerSummary();
+  a.equal(localSum.verifiedCnt,0,'本机 localStorage 账本必须保持纯净 0 笔不被污染');
+  const lvAuto=rtUi.ctx.__daemon.resolveLedgerView(localSum);
+  a.equal(lvAuto.isTokyo,true);
+  a.equal(lvAuto.sum.currentCohortVerifiedCnt,16);
+
+  const ledgerHtml=rtUi.ctx.__daemon.renderLedgerSection(localSum);
+  a.ok(ledgerHtml.includes('Tokyo 24h · 已跑 841 轮'));
+  a.ok(ledgerHtml.includes('当前政策 <b>16/30笔</b>'));
+  a.ok(ledgerHtml.includes('路径胜率 <b>63%</b>'));
+  a.ok(ledgerHtml.includes('data-dc-lsrc="tokyo"'));
+  a.ok(ledgerHtml.includes('初诊参考期 (16/30笔'));
+  a.ok(ledgerHtml.includes('<svg '),'Tokyo 模式下必须绘制前向已结资金曲线');
+
+  const s21Html=rtUi.ctx.__daemon.renderStudy21Card();
+  a.ok(s21Html.includes('🛰️ Tokyo 24h'));
+  a.ok(s21Html.includes('已录 295 笔'));
+  a.ok(s21Html.includes('主跌反抽压力高空'));
+
+  // 兼容旧版快照（缺少 replayVersion / closedMain / marginUsd）也能正常做前向统计与自我纠错
+  const legacySnap={
+    ...snap,
+    closedMain:undefined,
+    recentMain:snap.recentMain.map(({replayVersion,sizingMode,marginUsd,leverage,note,...rest})=>rest)
+  };
+  rtUi.ctx.DECIDE.daemonSnap=legacySnap;
+  const anaLegacy=rtUi.ctx.getSelfReviewAnalysis('tokyo');
+  a.equal(anaLegacy.readiness.currentVerifiedN,16,'旧格式 Tokyo 快照经规范化回填后仍须完整计入自我纠错体检');
+  a.equal(anaLegacy.readiness.stage,'early_diagnostic');
+  a.equal(anaLegacy.readiness.uniqueUtcDaysCurrent,6);
+  const expTokyo=rtUi.ctx.exportFullLedgerJson();
+  a.equal(expTokyo.schemaVersion,'ledger-export-v2-tokyo');
+
+  // 手动切换回本机账本：立即恢复 0/30 笔本机视图
+  rtUi.ctx.DECIDE.ledgerSource='local';
+  const localHtml=rtUi.ctx.__daemon.renderLedgerSection(localSum);
+  a.ok(localHtml.includes('当前政策 <b>0/30笔</b>'));
+  a.ok(!localHtml.includes('Tokyo 24h · 已跑 841 轮'));
+  const s21LocalHtml=rtUi.ctx.__daemon.renderStudy21Card();
+  a.ok(s21LocalHtml.includes('已录 0 笔'));
+});

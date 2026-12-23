@@ -136,7 +136,7 @@ function createRuntime(opts){
   }
   const decisionSrc=fs.readFileSync(path.join(ROOT,'decision.js'),'utf8');
   vm.runInContext(
-    decisionSrc.replace('  root.DECIDE=DECIDE;','  root.__daemon={ledgerSummary,saveLedger,saveRiskCfg,saveStudy21,allLedgerRecords,renderDaemonShadowCard};\n  root.DECIDE=DECIDE;'),
+    decisionSrc.replace('  root.DECIDE=DECIDE;','  root.__daemon={ledgerSummary,saveLedger,saveRiskCfg,saveStudy21,allLedgerRecords,renderDaemonShadowCard,renderLedgerSection,renderStudy21Card,resolveLedgerView};\n  root.DECIDE=DECIDE;'),
     ctx,
     {filename:'decision.js'}
   );
@@ -147,14 +147,18 @@ function slimTrade(t){
   if(!t)return null;
   return {
     id:t.id,sym:t.sym,base:t.base||t.sym,arm:t.arm||null,tag:t.tag||'',side:t.side,
-    execMode:t.execMode,tier:t.tier||null,grade:t.grade||null,score:t.score??null,
-    status:t.status,auditComplete:!!t.auditComplete,auditError:t.auditError||'',
-    entry:t.entry,sl:t.sl,tp1:t.tp1,tp2:t.tp2,tp1Weight:t.tp1Weight??0.72,maxHoldMs:t.maxHoldMs??null,
+    execMode:t.execMode,style:t.style||'swing',isStock:!!t.isStock,
+    sizingMode:t.sizingMode||null,marginUsd:t.marginUsd??null,leverage:t.leverage??null,riskScale:t.riskScale??1,
+    tier:t.tier||null,grade:t.grade||null,score:t.score??null,
+    status:t.status,replayVersion:t.replayVersion??1,auditComplete:!!t.auditComplete,auditError:t.auditError||'',
+    entry:t.entry,sl:t.sl,tp1:t.tp1,tp2:t.tp2,costPct:t.costPct??null,lastPx:t.lastPx??null,
+    tp1Weight:t.tp1Weight??0.72,maxHoldMs:t.maxHoldMs??null,
     hitTp1:!!t.hitTp1,realizedR:t.realizedR??null,floatR:t.floatR??null,
     pnlUsd:t.pnlUsd??null,unitRiskAtFill:t.unitRiskAtFill??t.riskUsd??null,
     openedAt:t.openedAt??null,filledAt:t.filledAt??null,closedAt:t.closedAt??null,
     auditedThrough:t.auditedThrough??null,policySha256:t.policySha256||null,
-    regime:t.regime||t.marketState?.ltf?.key||'unknown'
+    regime:t.regime||t.marketState?.ltf?.key||'unknown',
+    note:t.note||''
   };
 }
 
@@ -174,6 +178,7 @@ function buildSnapshot(runtime,meta){
   const activeStudy21=allS21.filter(t=>t&&(t.status==='open'||t.status==='pending')).map(slimTrade);
   const recentStudy21=allS21.slice(0,80).map(slimTrade);
   const closedStudy21=allS21.filter(t=>t&&CLOSED_SET.has(t.status)).slice(0,240).map(slimTrade);
+  const counterfactual=(D.counterfactualLedger||[]).slice(0,60).map(slimTrade);
   const currentPlans=(D.plans||[]).slice(0,12).map(p=>({
     sym:p.sym,base:p.base,side:p.side,execMode:p.execMode,tier:p.tier,tag:p.tag,
     score:p.score,estExpR:p.estExpR,entry:p.entry,sl:p.sl,tp1:p.tp1,tp2:p.tp2,
@@ -225,6 +230,12 @@ function buildSnapshot(runtime,meta){
       totUsd:lgSum.totUsd??0,
       strategyTotR:lgSum.strategyTotR??0,
       todayR:lgSum.todayR??0,
+      marginReturnPct:lgSum.marginReturnPct??null,
+      limitFillRate:lgSum.limitFillRate??null,
+      limitFilledCnt:lgSum.limitFilledCnt??0,
+      limitCancelledCnt:lgSum.limitCancelledCnt??0,
+      limitResolvedCnt:lgSum.limitResolvedCnt??0,
+      limitPendingCnt:lgSum.limitPendingCnt??0,
       cohorts:(lgSum.cohorts||[]).slice(0,6)
     },
     study21Summary:s21,
@@ -234,7 +245,8 @@ function buildSnapshot(runtime,meta){
     closedMain,
     activeStudy21,
     recentStudy21,
-    closedStudy21
+    closedStudy21,
+    counterfactual
   };
 }
 

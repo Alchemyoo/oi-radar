@@ -70,6 +70,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     daemonSnapLoading:false,
     daemonSnapErr:'',
     daemonSnapAt:0,
+    ledgerSource:'auto', /* auto | tokyo | local：自动优先接入 Tokyo 24h 影子主账本用于前向验证与自我纠错体检 */
     plansPolicySha256:null,
     plansStale:false,
     freezeEpoch:null,
@@ -513,9 +514,131 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     saveResearchEvents();
     return rec;
   }
-  function getSelfReviewAnalysis(){
+  function normalizeDaemonTrade(t,snap){
+    if(!t)return null;
+    const pol=snap?.policy?.snapshot||{};
+    const isClosed=CLOSED_LEDGER_STATUSES.includes(t.status);
+    const rv=fin(t.replayVersion)?t.replayVersion:((t.auditComplete&&!t.auditError&&(isClosed||t.status==='cancelled'))?1:0);
+    const regTxt=(t.regime&&t.regime!=='unknown')?` · ${t.regime}`:'';
+    return {
+      ...t,
+      base:t.base||t.sym,
+      style:t.style||snap?.run?.style||'swing',
+      isStock:!!t.isStock,
+      sizingMode:t.sizingMode||pol.sizingMode||'fixed_margin',
+      marginUsd:fin(t.marginUsd)?t.marginUsd:(fin(pol.accountUsd)?pol.accountUsd:500),
+      leverage:fin(t.leverage)?t.leverage:(fin(pol.orderLev)?pol.orderLev:10),
+      riskScale:fin(t.riskScale)?t.riskScale:1,
+      replayVersion:rv,
+      policySha256:t.policySha256||snap?.policy?.policySha256||null,
+      note:t.note||`${t.tag||'Tokyo影子'}${regTxt}`
+    };
+  }
+  function daemonMainView(snap){
+    if(!snap||snap.schema!=='oi-shadow-daemon-v1')return null;
+    const ms=snap.mainSummary||{};
+    const rawList=[...(snap.activeMain||[]),...(snap.closedMain||[]),...(snap.recentMain||[])];
+    const byId=new Map();
+    const termSet=new Set([...CLOSED_LEDGER_STATUSES,'cancelled']);
+    for(const item of rawList){
+      const nt=normalizeDaemonTrade(item,snap);
+      if(!nt||!nt.id)continue;
+      const prev=byId.get(nt.id);
+      if(!prev||(termSet.has(nt.status)&&!termSet.has(prev.status))||((nt.auditedThrough||0)>(prev.auditedThrough||0))){
+        byId.set(nt.id,nt);
+      }
+    }
+    const records=[...byId.values()].sort((a,b)=>(b.openedAt||0)-(a.openedAt||0));
+    const closedRecords=records.filter(t=>CLOSED_LEDGER_STATUSES.includes(t.status)&&t.replayVersion===1&&t.auditComplete===true&&!t.auditError&&fin(t.realizedR));
+    const cohorts=Array.isArray(ms.cohorts)?ms.cohorts:[];
+    const curCohort=cohorts.find(c=>c&&c.isCurrentPolicy)||cohorts[0]||null;
+    const msWinRate=fin(ms.winRate)?ms.winRate:(fin(ms.wr)?ms.wr:(()=>{
+      const cs=cohorts.filter(c=>fin(c?.wr)&&c.verifiedCnt>0);
+      const tot=cs.reduce((a,c)=>a+c.verifiedCnt,0);
+      return tot>0?cs.reduce((a,c)=>a+c.wr*c.verifiedCnt,0)/tot:null;
+    })());
+    const curVerCnt=(fin(ms.currentPolicyVerifiedCnt)&&ms.currentPolicyVerifiedCnt>0)
+      ?ms.currentPolicyVerifiedCnt
+      :(fin(curCohort?.verifiedCnt)?curCohort.verifiedCnt:(ms.verifiedCnt||closedRecords.length));
+    const limClosed=closedRecords.filter(t=>t.execMode==='limit').length;
+    const limOpenFilled=records.filter(t=>t.execMode==='limit'&&t.status==='open'&&fin(t.filledAt)).length;
+    const limFilled=fin(ms.limitFilledCnt)&&ms.limitResolvedCnt>0?ms.limitFilledCnt:(limClosed+limOpenFilled);
+    const limCanc=fin(ms.limitCancelledCnt)&&ms.limitResolvedCnt>0?ms.limitCancelledCnt:records.filter(t=>t.execMode==='limit'&&t.status==='cancelled').length;
+    const limPend=fin(ms.limitPendingCnt)?ms.limitPendingCnt:records.filter(t=>t.execMode==='limit'&&t.status==='pending').length;
+    const limRes=fin(ms.limitResolvedCnt)&&ms.limitResolvedCnt>0?ms.limitResolvedCnt:(limFilled+limCanc);
+    const limFillRate=fin(ms.limitFillRate)?ms.limitFillRate:(limRes>0?(limFilled/limRes*100):null);
+    const summary={
+      closedCnt:ms.verifiedCnt||closedRecords.length,
+      verifiedCnt:ms.verifiedCnt||closedRecords.length,
+      currentCohortVerifiedCnt:curVerCnt,
+      legacyCnt:ms.legacyCnt||0,
+      archivedCnt:ms.archivedCnt||0,
+      activeCnt:fin(ms.activeCnt)?ms.activeCnt:records.filter(t=>t.status==='open'||t.status==='pending').length,
+      wr:msWinRate,
+      usdPf:ms.usdPf??null,
+      totUsd:ms.totUsd??0,
+      strategyTotR:ms.strategyTotR??0,
+      todayR:ms.todayR??0,
+      marginReturnPct:fin(ms.marginReturnPct)?ms.marginReturnPct:(curCohort?.marginReturnPct??null),
+      limitFillRate:limFillRate,
+      limitFilledCnt:limFilled,
+      limitCancelledCnt:limCanc,
+      limitResolvedCnt:limRes,
+      limitPendingCnt:limPend,
+      mixedUnits:cohorts.length>1,
+      cohorts,
+      currentPolicySha256:snap.policy?.policySha256||currentPolicySha256(),
+      circuitTripped:(ms.todayR??0)<=-DECIDE.dailyStopR
+    };
+    const counterfactual=(snap.counterfactual||[]).map(t=>normalizeDaemonTrade(t,snap)).filter(Boolean);
+    return {
+      records,
+      closedRecords,
+      summary,
+      counterfactual,
+      policySha:snap.policy?.policySha256||currentPolicySha256(),
+      policySnapshot:snap.policy?.snapshot||currentPolicySnapshot(),
+      freezeEpoch:snap.policy?.freezeEpoch||DECIDE.freezeEpoch,
+      updatedAt:snap.updatedAt||null,
+      updatedAtIso:snap.updatedAtIso||'',
+      runsTotal:snap.run?.runsTotal||1
+    };
+  }
+  function resolveLedgerView(localSum){
+    const dm=daemonMainView(DECIDE.daemonSnap);
+    const tokyoHasData=!!(dm&&((dm.summary.verifiedCnt||0)>0||(dm.summary.activeCnt||0)>0||dm.records.length>0));
+    const localN=(localSum.verifiedCnt||0)+(localSum.activeCnt||0);
+    const tokyoN=tokyoHasData?((dm.summary.verifiedCnt||0)+(dm.summary.activeCnt||0)):0;
+    const useTokyo=tokyoHasData&&(DECIDE.ledgerSource==='tokyo'||(DECIDE.ledgerSource!=='local'&&tokyoN>localN));
+    return {
+      isTokyo:useTokyo,
+      tokyoAvailable:tokyoHasData,
+      sum:useTokyo?dm.summary:localSum,
+      rows:useTokyo?dm.records.slice(0,30):DECIDE.ledger.slice(0,20),
+      closedAsc:useTokyo
+        ?dm.closedRecords.slice().sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt))
+        :allLedgerRecords().records.filter(isValidVerifiedClosedTrade).sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt)),
+      daemon:dm,
+      localCount:localSum.verifiedCnt||0,
+      tokyoCount:dm?dm.summary.verifiedCnt||0:0
+    };
+  }
+  function getSelfReviewAnalysis(sourceMode){
     const sr=typeof LedgerSelfReview!=='undefined'?LedgerSelfReview:(root&&root.LedgerSelfReview?root.LedgerSelfReview:null);
     if(!sr||typeof sr.analyze!=='function')return null;
+    const lv=resolveLedgerView(ledgerSummary());
+    const useTokyo=sourceMode==='tokyo'?(!!lv.daemon):(sourceMode==='local'?false:lv.isTokyo);
+    if(useTokyo&&lv.daemon){
+      return sr.analyze({
+        activeAndMain:lv.daemon.records.slice(),
+        archived:[],
+        counterfactual:lv.daemon.counterfactual.slice(),
+        researchEligibleEvents:[],
+        policySha256:lv.daemon.policySha,
+        policySnapshot:lv.daemon.policySnapshot,
+        freezeEpoch:lv.daemon.freezeEpoch
+      });
+    }
     return sr.analyze({
       activeAndMain:DECIDE.ledger.slice(),
       archived:loadArchivedLedger(),
@@ -527,17 +650,34 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     });
   }
   function exportFullLedgerJson(){
-    const sum=ledgerSummary();
-    const payload={
+    const localSum=ledgerSummary();
+    const lv=resolveLedgerView(localSum);
+    const payload=lv.isTokyo&&lv.daemon?{
+      exportedAt:new Date().toISOString(),
+      schemaVersion:'ledger-export-v2-tokyo',
+      source:'tokyo-systemd-shadow-runner',
+      runsTotal:lv.daemon.runsTotal,
+      snapshotUpdatedAt:lv.daemon.updatedAtIso,
+      policySha256:lv.daemon.policySha,
+      policySnapshot:lv.daemon.policySnapshot,
+      freezeEpoch:lv.daemon.freezeEpoch,
+      summary:lv.sum,
+      selfReview:getSelfReviewAnalysis('tokyo'),
+      cohorts:lv.sum.cohorts||[],
+      activeAndMain:lv.daemon.records.slice(),
+      counterfactual:lv.daemon.counterfactual.slice(),
+      study21Summary:DECIDE.daemonSnap?.study21Summary||null,
+      closedStudy21:DECIDE.daemonSnap?.closedStudy21||DECIDE.daemonSnap?.recentStudy21||[]
+    }:{
       exportedAt:new Date().toISOString(),
       schemaVersion:'ledger-export-v2',
       policySha256:currentPolicySha256(),
       policySnapshot:currentPolicySnapshot(),
       freezeEpoch:DECIDE.freezeEpoch,
       capacityPolicy:{active:'unbounded_lossless',mainTerminalMax:MAX_TERMINAL_LEDGER,archiveTerminalMax:MAX_ARCHIVED_LEDGER,counterfactualTerminalMax:MAX_COUNTERFACTUAL_TERMINAL,researchEventsMax:MAX_RESEARCH_EVENTS},
-      summary:sum,
-      selfReview:getSelfReviewAnalysis(),
-      cohorts:sum.cohorts||[],
+      summary:localSum,
+      selfReview:getSelfReviewAnalysis('local'),
+      cohorts:localSum.cohorts||[],
       activeAndMain:DECIDE.ledger.slice(),
       archived:loadArchivedLedger(),
       counterfactual:DECIDE.counterfactualLedger.slice(),
@@ -550,12 +690,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         const url=URL.createObjectURL(blob);
         const aEl=document.createElement('a');
         aEl.href=url;
-        aEl.download=`oi-radar-shadow-ledger-${new Date().toISOString().slice(0,10)}.json`;
+        aEl.download=`oi-radar-${lv.isTokyo?'tokyo-':''}shadow-ledger-${new Date().toISOString().slice(0,10)}.json`;
         if(document.body&&typeof document.body.appendChild==='function')document.body.appendChild(aEl);
         if(typeof aEl.click==='function')aEl.click();
         if(aEl.parentNode)aEl.parentNode.removeChild(aEl);
         if(typeof URL.revokeObjectURL==='function')setTimeout(()=>URL.revokeObjectURL(url),1000);
-        toast('已导出完整影子账本（含本地归档记录）');
+        toast(lv.isTokyo?'已导出 Tokyo 24h 影子账本与自我纠错复盘包 JSON':'已导出完整影子账本（含本地归档记录）');
       }
     }catch(e){}
     return payload;
@@ -3553,17 +3693,25 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
   }
   function renderStudy21Card(){
     if(typeof Study21==='undefined')return '';
-    const s=Study21.summarize(DECIDE.study21,Date.now(),currentPolicySha256());
+    const localS=Study21.summarize(DECIDE.study21,Date.now(),currentPolicySha256());
+    const remoteS=DECIDE.daemonSnap?.study21Summary||null;
+    const useRemote=!!(remoteS&&(DECIDE.ledgerSource==='tokyo'||(DECIDE.ledgerSource!=='local'&&(remoteS.total||0)>(localS.total||0))));
+    const s=useRemote?remoteS:localS;
+    const arms=s.arms||{};
+    const healthArr=Array.isArray(s.health)?s.health:[];
     const fmt=(v,u='')=>fin(v)?v.toFixed(u==='%'?1:2)+u:'—';
-    const rows=[['base72','2.0 基准 72%/48h'],['base50','退出对照 50%/24h'],['sel72','2.1 精选 72%/48h'],['sel50','2.1 精选 50%/24h']].map(([k,n])=>{const a=s.arms[k];return `<tr><td>${n}</td><td>${a.n}</td><td>${fmt(a.win,'%')}</td><td>${fmt(a.ev,'R')}</td><td>${a.pf===Infinity?'∞':fmt(a.pf)}</td><td>${fmt(a.dd,'R')}</td></tr>`}).join('');
-    const health=s.health.length?s.health.map(h=>`<tr><td>${esc(h.tag||'未命名')}</td><td>${h.all.n}</td><td>${fmt(h.all.win,'%')}</td><td>${fmt(h.all.ev,'R')}</td><td>${h.all.pf===Infinity?'∞':fmt(h.all.pf)}</td><td>${h.all.streak}</td><td>${fmt(h.d30.win,'%')}</td><td>${esc(h.status)}</td></tr>`).join(''):'<tr><td colspan="8" class="mut">当前政策尚未积累 2.1 已结对照样本（目标前向 ≥100 笔再评估）</td></tr>';
-    return `<details class="card" id="dcStudy21" open style="margin-top:10px;padding:10px 13px"><summary><b>2.1 双组对照与策略健康度</b> · 已录 ${s.total} 笔（活跃 ${s.active}）</summary>`+
-      `<p class="mut" style="margin:6px 0 8px;font-size:11.5px">仅记录波段加密同源已闭线前向影子对照；不改旧账本，不承诺胜率或收益。7个月 1h 代理回放（214天/1321笔）均值为负，实效待独立前向样本验证。</p>`+
+    const rows=[['base72','2.0 基准 72%/48h'],['base50','退出对照 50%/24h'],['sel72','2.1 精选 72%/48h'],['sel50','2.1 精选 50%/24h']].map(([k,n])=>{const a=arms[k]||{n:0,dd:0};return `<tr><td>${n}</td><td>${a.n||0}</td><td>${fmt(a.win,'%')}</td><td>${fmt(a.ev,'R')}</td><td>${a.pf===Infinity?'∞':fmt(a.pf)}</td><td>${fmt(a.dd,'R')}</td></tr>`}).join('');
+    const health=healthArr.length?healthArr.map(h=>`<tr><td>${esc(h.tag||'未命名')}</td><td>${h.all?.n||0}</td><td>${fmt(h.all?.win,'%')}</td><td>${fmt(h.all?.ev,'R')}</td><td>${h.all?.pf===Infinity?'∞':fmt(h.all?.pf)}</td><td>${h.all?.streak||0}</td><td>${fmt(h.d30?.win,'%')}</td><td>${esc(h.status||'')}</td></tr>`).join(''):'<tr><td colspan="8" class="mut">当前政策尚未积累 2.1 已结对照样本（目标前向 ≥100 笔再评估）</td></tr>';
+    const srcTag=useRemote?` <span class="dc-setup-tag" style="margin:0 0 0 4px;border-color:rgba(46,189,133,.5);color:var(--up);font-size:11px">🛰️ Tokyo 24h</span>`:'';
+    return `<details class="card" id="dcStudy21" open style="margin-top:10px;padding:10px 13px"><summary><b>2.1 双组对照与策略健康度</b>${srcTag} · 已录 ${s.total||0} 笔（活跃 ${s.active||0}）</summary>`+
+      `<p class="mut" style="margin:6px 0 8px;font-size:11.5px">${useRemote?'已联动 Tokyo 24h 影子守护全量对照数据（可在上方「模拟账本 · 前向验证」切回本机浏览器账本）；':'仅记录波段加密同源已闭线前向影子对照；'}不改旧账本，不承诺胜率或收益。7个月 1h 代理回放（214天/1321笔）均值为负，实效待独立前向样本验证。</p>`+
       `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>对照队列</th><th>已结</th><th>净胜率</th><th>均期望</th><th>PF</th><th>最大回撤</th></tr></thead><tbody>${rows}</tbody></table></div>`+
       `<div style="overflow-x:auto;margin-top:8px"><table class="tbl"><thead><tr><th>战法</th><th>已结</th><th>净胜率</th><th>均期望</th><th>PF</th><th>连亏</th><th>近30天</th><th>状态</th></tr></thead><tbody>${health}</tbody></table></div></details>`;
   }
-  function renderLedgerSection(lgSum){
-    const rows=DECIDE.ledger.slice(0,20);
+  function renderLedgerSection(localSum){
+    const lv=resolveLedgerView(localSum);
+    const lgSum=lv.sum;
+    const rows=lv.rows;
     const wrTxt=lgSum.wr!=null?lgSum.wr.toFixed(0)+'%':'—';
     const usdPfTxt=lgSum.usdPf!=null?lgSum.usdPf.toFixed(2):'—';
     const totUsdCls=lgSum.totUsd>0?'up':(lgSum.totUsd<0?'down':'');
@@ -3573,11 +3721,14 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const otherVerCnt=Math.max(0,(lgSum.verifiedCnt||0)-curVerCnt);
 
     const autoMode=DECIDE.autoTrackMode||'bucket_cap';
-    const autoBadge=autoMode==='all_signals'
+    const srcBadge=lv.isTokyo
+      ?`<span class="dc-setup-tag" style="margin:0 0 0 6px;border-color:rgba(46,189,133,.55);color:var(--up);font-size:11px">🛰️ Tokyo 24h · 已跑 ${lv.daemon.runsTotal} 轮</span>`
+      :'';
+    const autoBadge=lv.isTokyo?'':(autoMode==='all_signals'
       ?`<span class="dc-setup-tag" style="margin:0 0 0 6px;border-color:rgba(46,189,133,.5);color:var(--up);font-size:11px">⚡ 策略单全自动入账${DECIDE.lastAutoAdded?` (+${DECIDE.lastAutoAdded})`:''}</span>`
       :(autoMode==='bucket_cap'
         ?`<span class="dc-setup-tag" style="margin:0 0 0 6px;border-color:rgba(240,185,11,.5);color:var(--acc);font-size:11px">⚖️ 同因子限1单自动入账${DECIDE.lastAutoAdded?` (+${DECIDE.lastAutoAdded})`:''}</span>`
-        :`<span class="dc-setup-tag" style="margin:0 0 0 6px;font-size:11px">⏸ 仅手动入账</span>`);
+        :`<span class="dc-setup-tag" style="margin:0 0 0 6px;font-size:11px">⏸ 仅手动入账</span>`));
 
     const cohortStrip=(lgSum.cohorts&&lgSum.cohorts.length)
       ?`<div class="row" style="gap:6px;flex-wrap:wrap;margin:0 2px 7px;font-size:11px">`+
@@ -3590,9 +3741,18 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
        `</div>`
       :'';
 
+    const srcSwitchHtml=lv.tokyoAvailable
+      ?`<div class="row" style="gap:6px;align-items:center"><span class="mut" style="font-size:11.5px">前向数据源：</span>`+
+         `<div class="seg">`+
+           `<button type="button" data-dc-lsrc="tokyo" class="${lv.isTokyo?'on':''}" title="使用 Tokyo 24h 无人值守连续跑出的纯模拟前向主账本与自我纠错体检">🛰️ Tokyo 24h (${lv.tokyoCount}笔)</button>`+
+           `<button type="button" data-dc-lsrc="local" class="${!lv.isTokyo?'on':''}" title="查看当前浏览器本地 localStorage 模拟账本">💻 本机账本 (${lv.localCount}笔)</button>`+
+         `</div>`+
+       `</div>`
+      :'';
+
     let h=`<details class="card dc-ledger" ${DECIDE.ledgerOpen?'open':''} id="dcLedgerFold">`+
       `<summary class="dc-ledger-sum">`+
-        `<span>📋 <b>模拟账本 · 前向验证</b>${autoBadge} <small class="mut">（本地OHLC模拟记录，非交易所成交）</small></span>`+
+        `<span>📋 <b>模拟账本 · 前向验证</b>${srcBadge}${autoBadge} <small class="mut">（${lv.isTokyo?'Tokyo 24h 远程OHLC模拟记录，非交易所成交':'本地OHLC模拟记录，非交易所成交'}）</small></span>`+
         `<span class="dc-ledger-kpis">`+
           `<span>当前政策 <b>${Math.min(30,curVerCnt)}/30笔</b>${otherVerCnt?` (另含历史/异模式${otherVerCnt}笔不混算)`:''}${lgSum.archivedCnt?` · 归档${lgSum.archivedCnt}笔`:''}${lgSum.legacyCnt?` · ${lgSum.legacyCnt}笔未核验`:''}</span>`+
           `<span>进行中 <b>${lgSum.activeCnt}</b></span>`+
@@ -3606,14 +3766,17 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       `<div style="margin-top:9px">`+
       cohortStrip+
       `<div class="row" style="justify-content:space-between;gap:8px;margin:0 2px 7px;flex-wrap:wrap;align-items:center">`+
-        `<div class="row" style="gap:6px;align-items:center"><span class="mut" style="font-size:11.5px">策略单自动入账：</span>`+
-          `<div class="seg">`+
-            `<button type="button" data-dc-at="all_signals" class="${autoMode==='all_signals'?'on':''}" title="所有合格策略提示单自动加入影子账本（同币持仓自动去重）">⚡ 全部策略单</button>`+
-            `<button type="button" data-dc-at="bucket_cap" class="${autoMode==='bucket_cap'?'on':''}" title="仅 S 级或首选主战单自动入账，且同宏观因子每方向最多 1 笔并发">⚖️ 同因子限1单</button>`+
-            `<button type="button" data-dc-at="off" class="${autoMode==='off'?'on':''}" title="关闭自动入账，改为点击卡片手动加入盯盘">⏸ 仅手动</button>`+
+        srcSwitchHtml+
+        (lv.isTokyo
+          ?`<span class="mut" style="font-size:11px">政策指纹 <code>${esc((lgSum.currentPolicySha256||'').slice(0,10))}</code> · Tokyo 24h 只读镜像（${esc((lv.daemon.updatedAtIso||'').replace('T',' ').slice(0,16))} UTC） · 含近 ${lv.daemon.records.length} 笔明细与全量自我纠错体检</span>`
+          :`<div class="row" style="gap:6px;align-items:center"><span class="mut" style="font-size:11.5px">策略单自动入账：</span>`+
+            `<div class="seg">`+
+              `<button type="button" data-dc-at="all_signals" class="${autoMode==='all_signals'?'on':''}" title="所有合格策略提示单自动加入影子账本（同币持仓自动去重）">⚡ 全部策略单</button>`+
+              `<button type="button" data-dc-at="bucket_cap" class="${autoMode==='bucket_cap'?'on':''}" title="仅 S 级或首选主战单自动入账，且同宏观因子每方向最多 1 笔并发">⚖️ 同因子限1单</button>`+
+              `<button type="button" data-dc-at="off" class="${autoMode==='off'?'on':''}" title="关闭自动入账，改为点击卡片手动加入盯盘">⏸ 仅手动</button>`+
+            `</div>`+
           `</div>`+
-        `</div>`+
-        `<span class="mut" style="font-size:11px">政策指纹 <code>${esc((lgSum.currentPolicySha256||'').slice(0,10))}</code> · 活跃单 100% 保留 · 研究队列 ${DECIDE.researchEvents.length}/${MAX_RESEARCH_EVENTS} · 归档 ${lgSum.archivedCnt||0}/${MAX_ARCHIVED_LEDGER}</span>`+
+          `<span class="mut" style="font-size:11px">政策指纹 <code>${esc((lgSum.currentPolicySha256||'').slice(0,10))}</code> · 活跃单 100% 保留 · 研究队列 ${DECIDE.researchEvents.length}/${MAX_RESEARCH_EVENTS} · 归档 ${lgSum.archivedCnt||0}/${MAX_ARCHIVED_LEDGER}</span>`)+
       `</div>`;
 
     if(!rows.length){
@@ -3622,7 +3785,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         ((lgSum.archivedCnt||DECIDE.researchEvents.length)?`<button type="button" class="btn mini" id="dcExportLedger" title="导出完整账本、Cohort 汇总与研究 eligible 队列 JSON">📥 导出完整账本</button>`:'')+
       `</div>`;
     }else{
-      const closedAsc=allLedgerRecords().records.filter(isValidVerifiedClosedTrade).sort((a,b)=>(a.closedAt||a.openedAt)-(b.closedAt||b.openedAt));
+      const closedAsc=lv.closedAsc;
       let eqSvg='';
       if(closedAsc.length>=1){
         const pts=[0];let acc=0;
@@ -3639,14 +3802,17 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       h+=`<div class="row" style="justify-content:space-between;margin-bottom:6px;align-items:center">`+
         `<div class="row" style="gap:8px;align-items:center">${eqSvg}<span class="mut">达 TP1 按「平${Math.round(TP1_WEIGHT*100)}% + 余${Math.round(REM_WEIGHT*100)}%推保本」高胜率规则核算净 R</span></div>`+
         `<div class="row" style="gap:6px">`+
-          `<button type="button" class="btn mini" id="dcAuditNow" ${DECIDE.auditing?'disabled':''}>↻ 立即核验K线盈亏</button>`+
-          `<button type="button" class="btn mini" id="dcExportLedger" title="导出活跃单 + 主表完结单 + 本地归档库完整 JSON">📥 导出完整账本</button>`+
-          `<button type="button" class="btn mini" id="dcClearClosed">清理已结单</button>`+
-          `<button type="button" class="btn mini" id="dcResetAll" style="opacity:.85" title="清空主表与归档库旧账本，按当前规则重新累计战绩">🧹 重置账本</button>`+
+          (lv.isTokyo
+            ?`<button type="button" class="btn mini" id="dcRefreshDaemonTop" ${DECIDE.daemonSnapLoading?'disabled':''}>↻ 刷新 Tokyo 快照</button>`+
+             `<button type="button" class="btn mini" id="dcExportLedger" title="导出 Tokyo 24h 影子主账本、2.1 对照与自我纠错复盘包 JSON">📥 导出 Tokyo 账本</button>`
+            :`<button type="button" class="btn mini" id="dcAuditNow" ${DECIDE.auditing?'disabled':''}>↻ 立即核验K线盈亏</button>`+
+             `<button type="button" class="btn mini" id="dcExportLedger" title="导出活跃单 + 主表完结单 + 本地归档库完整 JSON">📥 导出完整账本</button>`+
+             `<button type="button" class="btn mini" id="dcClearClosed">清理已结单</button>`+
+             `<button type="button" class="btn mini" id="dcResetAll" style="opacity:.85" title="清空主表与归档库旧账本，按当前规则重新累计战绩">🧹 重置账本</button>`)+
         `</div>`+
       `</div>`+
       `<div class="tblwrap"><table class="tbl">`+
-        `<thead><tr><th>标的/方向</th><th>状态</th><th>入场/现价</th><th>止损/目标</th><th>浮动/已结R</th><th>风控备注</th><th>操作</th></tr></thead><tbody>`;
+        `<thead><tr><th>标的/方向</th><th>状态</th><th>入场/现价</th><th>止损/目标</th><th>浮动/已结R</th><th>风控备注</th><th>${lv.isTokyo?'来源':'操作'}</th></tr></thead><tbody>`;
       for(const t of rows){
         const ref=t.entry;
         const stMap={
@@ -3663,7 +3829,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         const [stTxt,stCls]=isTimeoutCancel?['⚪ 超时自动撤单','mut']:(stMap[t.status]||[esc(t.status),'mut']);
         const rRaw=(t.status==='open')?t.floatR:t.realizedR;
         const rVal=(fin(rRaw))?(rRaw*ledgerRiskScale(t)):null;
-        const usdVal=(fin(rRaw))?(rRaw*tradeUnitRiskUsd(t)):null;
+        const usdVal=(fin(t.pnlUsd)&&t.status!=='open'&&t.status!=='pending')?t.pnlUsd:((fin(rRaw))?(rRaw*tradeUnitRiskUsd(t)):null);
         const isFixedRec=t.sizingMode==='fixed_margin'&&fin(t.marginUsd)&&t.marginUsd>0;
         const rStr=usdVal!=null
           ?(isFixedRec
@@ -3671,7 +3837,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
             :`${rVal>=0?'+':''}${Number(rVal).toFixed(2)}R (${usdVal>=0?'+$':'-$'}${Math.abs(Math.round(usdVal))})`)
           :'—';
         const rCls=rVal>0?'up':(rVal<0?'down':'mut');
-        const canQuarantine=(t.status==='open'||t.status==='pending')&&(t.auditError||t.replayVersion!==1);
+        const canQuarantine=!lv.isTokyo&&(t.status==='open'||t.status==='pending')&&(t.auditError||t.replayVersion!==1);
         h+=`<tr>`+
           `<td><b>${esc(t.base)}</b> <span class="${t.side==='long'?'up':'down'}">${t.side==='long'?'多':'空'}</span> <small class="mut">${t.leverage||10}x ${t.execMode==='market'?'市':'限'}</small></td>`+
           `<td class="${stCls}"><b>${stTxt}</b>${t.auditError?`<br><small class="down" title="${esc(t.auditError)}">待重验</small>`:''}</td>`+
@@ -3679,14 +3845,14 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
           `<td><span class="down">${fmtScale(t.sl,ref)}</span> / <span class="up">${fmtScale(t.tp1,ref)}</span></td>`+
           `<td class="${rCls}"><b>${rStr}</b></td>`+
           `<td class="mut" style="max-width:210px;overflow:hidden;text-overflow:ellipsis">${esc(t.note||'')}</td>`+
-          `<td><div class="row" style="gap:4px">${canQuarantine?`<button type="button" class="btn mini" data-lg-quar="${esc(t.id)}" style="padding:2px 6px;font-size:11px" title="手动归档隔离不可重建异常单，释放槽位">隔离</button>`:''}<button type="button" class="btn mini" data-lg-del="${esc(t.id)}" style="padding:2px 7px;font-size:11px">移除</button></div></td>`+
+          `<td>${lv.isTokyo?'<span class="mut" style="font-size:11px">Tokyo</span>':`<div class="row" style="gap:4px">${canQuarantine?`<button type="button" class="btn mini" data-lg-quar="${esc(t.id)}" style="padding:2px 6px;font-size:11px" title="手动归档隔离不可重建异常单，释放槽位">隔离</button>`:''}<button type="button" class="btn mini" data-lg-del="${esc(t.id)}" style="padding:2px 7px;font-size:11px">移除</button></div>`}</td>`+
         `</tr>`;
       }
       h+=`</tbody></table></div>`;
     }
     const srCore=typeof LedgerSelfReview!=='undefined'?LedgerSelfReview:(root&&root.LedgerSelfReview?root.LedgerSelfReview:null);
     if(srCore&&typeof srCore.buildPanelHtml==='function'){
-      h+=srCore.buildPanelHtml(getSelfReviewAnalysis());
+      h+=srCore.buildPanelHtml(getSelfReviewAnalysis(lv.isTokyo?'tokyo':'local'));
     }
     h+=`</div></details>`;
     return h;
@@ -3760,7 +3926,11 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       `</div>`+
     `</div>`;
 
-    html+=`<div class="dc-evidence"><button type="button" id="goReview">影子验证 ${lgSum.currentCohortVerifiedCnt||0}/30 ›</button><span>模拟跟踪 ${lgSum.activeCnt} 笔 · ${(lgSum.currentCohortVerifiedCnt||0)<30?'未完成前向验证':'仍需独立核验'}</span></div>`;
+    const evView=resolveLedgerView(lgSum);
+    const evCurCnt=evView.sum.currentCohortVerifiedCnt||0;
+    const evActiveCnt=evView.sum.activeCnt||0;
+    const evPrefix=evView.isTokyo?`Tokyo 24h · `:'';
+    html+=`<div class="dc-evidence"><button type="button" id="goReview">影子验证 ${evCurCnt}/30 ›</button><span>${evPrefix}模拟跟踪 ${evActiveCnt} 笔 · ${evCurCnt<30?'未完成前向验证':'仍需独立核验'}</span></div>`;
 
     html+=`<div class="card dc-controls" style="padding:10px 12px">`+
       `<div class="row" style="gap:6px;margin-bottom:8px">`+
@@ -3940,6 +4110,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const go=$('#goReview');if(go)go.onclick=()=>layoutNavigate('review');
     const refDaemonBtn=$('#dcRefreshDaemon');
     if(refDaemonBtn)refDaemonBtn.onclick=()=>loadDaemonShadowSnap(true);
+    const refDaemonTop=$('#dcRefreshDaemonTop');
+    if(refDaemonTop)refDaemonTop.onclick=()=>loadDaemonShadowSnap(true);
+    host.querySelectorAll('[data-dc-lsrc]').forEach(b=>b.onclick=()=>{
+      DECIDE.ledgerSource=b.dataset.dcLsrc;
+      decideRender();
+    });
 
     const lgFold=$('#dcLedgerFold');
     if(lgFold)lgFold.ontoggle=()=>{DECIDE.ledgerOpen=lgFold.open};
