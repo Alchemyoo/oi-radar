@@ -212,6 +212,31 @@ def compute_metrics(sym, src_name, spot, contracts, mult=100.0):
     # Primary expiration Max Pain (largest OI expiration)
     main_exp = max(exps_out, key=lambda x: x[1]) if exps_out else None
 
+    # ATM IV (%) per expiration & near-vs-far term structure slope (<0 = backwardation/近端倒挂)
+    term_iv = []
+    for exp in sorted_exps:
+        atms = [c for c in contracts if c["exp"] == exp and 0.03 < float(c.get("iv") or 0) <= 5.0 and 0.80 * spot <= float(c["strike"]) <= 1.25 * spot]
+        if not atms:
+            continue
+        min_d = min(abs(float(c["strike"]) - spot) for c in atms)
+        picked = [c for c in atms if abs(float(c["strike"]) - spot) <= min_d + 1e-9]
+        avg_iv = sum(float(c["iv"]) for c in picked) / len(picked)
+        dte_days = max(0.0, float(picked[0]["t_yrs"]) * 365.0)
+        term_iv.append({"exp": exp, "dte": round(dte_days, 1), "atmIv": round(avg_iv * 100.0, 1)})
+    atm_node = next((x for x in term_iv if x["dte"] >= 0.5), term_iv[0]) if term_iv else None
+    near_node = term_iv[0] if term_iv else None
+    far_node = None
+    if near_node:
+        far_cands = [x for x in term_iv if x["dte"] >= near_node["dte"] + 5.0]
+        if far_cands:
+            mid_range = [x for x in far_cands if 14.0 <= x["dte"] <= 90.0]
+            far_node = min(mid_range or far_cands, key=lambda x: abs(x["dte"] - 30.0))
+        else:
+            alt = [x for x in term_iv if x["dte"] > near_node["dte"] + 1.5]
+            if alt:
+                far_node = alt[-1]
+    term_slope_pct = round((far_node["atmIv"] / near_node["atmIv"] - 1.0) * 100.0, 1) if (near_node and far_node and near_node["atmIv"] > 0) else None
+
     return {
         "sym": sym,
         "src": src_name,
@@ -224,6 +249,13 @@ def compute_metrics(sym, src_name, spot, contracts, mult=100.0):
         "rr25": rr25,
         "buy25": round(p25[1], 4) if p25 else None,
         "sell25": round(c25[1], 4) if c25 else None,
+        "atmIv": atm_node["atmIv"] if atm_node else None,
+        "nearExp": near_node["exp"] if near_node else None,
+        "nearIv": near_node["atmIv"] if near_node else None,
+        "farExp": far_node["exp"] if far_node else None,
+        "farIv": far_node["atmIv"] if far_node else None,
+        "termSlopePct": term_slope_pct,
+        "termIv": term_iv[:8],
         "maxPain": main_exp[5] if main_exp else None,
         "mainExp": main_exp[0] if main_exp else None,
         "strikes": strikes_out,

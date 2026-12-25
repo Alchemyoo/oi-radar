@@ -186,11 +186,14 @@ function layoutInit(){
 }
 
 function applyChartPreset(){
-  const presets={structure:['smc','vwap','rk'],flow:['pressure','oflow','liq','rk'],trend:['rs','vwap','rk'],options:['gex','vwap','rk']};
+  const presets={structure:['smc','vwap','cvd','wh','rk'],flow:['pressure','oflow','cvd','wh','liq','rk'],trend:['rs','vwap','cvd','wh','rk'],options:['gex','vwap','cvd','wh','rk']};
   const active=presets[$('#dtPreset').value];if(!active)return;
   for(const b of $$('#dtTacLayers button')){
     const k=b.dataset.ly;S.tac.layers[k]=active.includes(k);b.classList.toggle('on',S.tac.layers[k]);
   }
+  S.tac.layers.cvd=active.includes('cvd');
+  const cvdBtn=$('#dtCvdBtn');if(cvdBtn)cvdBtn.classList.toggle('on',!!S.tac.layers.cvd);
+  S.tac.gexCorridorOpen=active.includes('gex');
   if(S.tac.layers.oflow&&$('#orderflowFold'))$('#orderflowFold').open=true;
   if(S.tac.layers.gex)$('#dtOptions').open=true;
   dtTacticalDraw();

@@ -1,6 +1,6 @@
 /* 巨鲸持仓 (Hyperliquid) — hourly snapshot cache, same-origin fetch. */
 'use strict';
-const WHALE={data:null,loading:false,pending:null,err:null,coin:null,tab:'list',loadTs:0};
+const WHALE={data:null,loading:false,pending:null,err:null,coin:null,tab:'list',rbWin:'4h',loadTs:0};
 const WHALE_REVALIDATE=30*60*1000,WHALE_SOURCE_MAX=2*60*60*1000;
 function whaleFresh(){const t=Number(WHALE.data?.generatedAt),age=Date.now()-t;return !!(WHALE.data&&t>0&&age>=0&&age<=WHALE_SOURCE_MAX)}
 function whaleEscape(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -32,6 +32,18 @@ function whaleEnsureQuiet(){
   }).finally(()=>{WHALE.pending=null;WHALE.loading=false});
   return WHALE.pending;
 }
+function whaleCalcAvgEntry(c,side){
+  const preset=side==='L'?c?.wl?.avgLongPx:c?.wl?.avgShortPx;
+  if(typeof preset==='number'&&isFinite(preset)&&preset>0)return preset;
+  let num=0,den=0;
+  for(const h of (c?.holders||[])){
+    if(!h||h.s!==side)continue;
+    const ep=+h.e;if(!(ep>0))continue;
+    const w=Math.abs(+h.sz||0)>0?Math.abs(+h.sz):(+h.v>0?(+h.v/ep):0);
+    if(w>0){num+=w*ep;den+=w}
+  }
+  return den>0?(num/den):null;
+}
 function whaleGetCoinSummary(sym){
   if(!whaleFresh()||!Array.isArray(WHALE.data.coins))return null;
   const base=String(sym||'').toUpperCase().replace(/USDT$/,'').replace(/^(1000000|10000|1000)/,'');
@@ -45,10 +57,18 @@ function whaleGetCoinSummary(sym){
     return {px:best.lq,v:best.v,dist:(best.lq/cur-1)*100};
   };
   const nl=near('L'),ns=near('S'),tot=(c.wl?.vL||0)+(c.wl?.vS||0);
-  return {coin:c.coin,base,mark:cur,wl:c.wl,longPct:tot>0?c.wl.vL/tot*100:null,nearLong:nl,nearShort:ns,nearLongPx:nl?.px||null,nearShortPx:ns?.px||null};
+  const avgLongPx=whaleCalcAvgEntry(c,'L'),avgShortPx=whaleCalcAvgEntry(c,'S');
+  return {coin:c.coin,base,mark:cur,wl:c.wl,longPct:tot>0?c.wl.vL/tot*100:null,nearLong:nl,nearShort:ns,nearLongPx:nl?.px||null,nearShortPx:ns?.px||null,avgLongPx,avgShortPx,rebalance:c.rebalance||null};
+}
+function whaleGetRebalanceBoard(win='4h'){
+  if(!whaleFresh()||!WHALE.data?.rebalance?.windows)return null;
+  const rb=WHALE.data.rebalance;
+  const w=rb.windows[win]||rb.windows['1h']||null;
+  return {historyHours:rb.historyHours||0,win:rb.windows[win]?win:'1h',data:w,windows:rb.windows};
 }
 globalThis.whaleEnsureQuiet=whaleEnsureQuiet;
 globalThis.whaleGetCoinSummary=whaleGetCoinSummary;
+globalThis.whaleGetRebalanceBoard=whaleGetRebalanceBoard;
 
 async function whaleOpen(){
   if(!WHALE.data)whaleRenderLoading('加载 Hyperliquid 巨鲸快照…');
@@ -80,8 +100,11 @@ function whaleRender(){
     '<span class="muted" style="font-size:11.5px">现价 '+(c.mark!=null?fN(c.mark,c.mark>=100?1:4):'—')+
     ' · 资金费 '+(c.fund!=null?whalePct(c.fund):'—')+'</span>'+
     '<span class="r muted" style="margin-left:auto;font-size:11px">数据截至 '+hh+':'+mm+' · 扫描前 '+whaleEscape(d.usersScanned)+' 大账户</span></div>';
+  const avgL=whaleCalcAvgEntry(c,'L'),avgS=whaleCalcAvgEntry(c,'S');
+  html+=whaleRebalanceBoardHtml(d);
   html+='<p class="muted hint" style="margin-bottom:6px">口径：Hyperliquid 账户价值前 '+whaleEscape(d.usersScanned)+' 名（命中 '+whaleEscape(d.accountsHit)+' 户）在 '+whaleEscape(whaleSym(c.coin))+' 上的当前持仓，合计 <b>$'+fC(tot)+'</b>'+
-    (c.oi?'，约占全市场 OI $'+fC(c.oi)+' 的 '+(tot/c.oi*100).toFixed(1)+'%':'')+'。</p>';
+    (c.oi?'，约占全市场 OI $'+fC(c.oi)+' 的 '+(tot/c.oi*100).toFixed(1)+'%':'')+
+    (avgL||avgS?' · 加权均价 <span class="up">多 '+(avgL?fN(avgL,avgL>=100?2:4):'—')+'</span> / <span class="down">空 '+(avgS?fN(avgS,avgS>=100?2:4):'—')+'</span>':'')+'。</p>';
   html+='<div class="whale-bar" role="img" aria-label="多空占比">'+
     '<span class="wb-l" style="width:'+longPct.toFixed(1)+'%"></span><span class="wb-s"></span></div>';
   html+='<div class="row" style="font-size:11.5px;margin:4px 0 2px">'+
@@ -90,8 +113,10 @@ function whaleRender(){
   html+='<div class="seg" style="margin:8px 0" id="whaleTabs">'+
     '<button data-t="list"'+(WHALE.tab==='list'?' class="on"':'')+'>大户列表</button>'+
     '<button data-t="ladder"'+(WHALE.tab==='ladder'?' class="on"':'')+'>价位分布</button>'+
+    '<button data-t="rebalance"'+(WHALE.tab==='rebalance'?' class="on"':'')+'>调仓足迹</button>'+
     '<button data-t="liq"'+(WHALE.tab==='liq'?' class="on"':'')+'>爆仓分布</button></div>';
   if(WHALE.tab==='ladder')html+=whaleLadder(c);
+  else if(WHALE.tab==='rebalance')html+=whaleRebalanceView(c,d);
   else if(WHALE.tab==='liq')html+='<div id="liqLiveBox">'+(WHALE.live&&WHALE.live.coin===c.coin?whaleLiveBlock(WHALE.live):'<p class="muted hint">正在连接 Hyperliquid 实时数据…</p>')+'</div>'+whaleLiq(c);
   else{
     html+='<div class="tblwrap"><table class="tbl whale-tbl"><thead><tr>'+
@@ -123,7 +148,72 @@ function whaleRender(){
   };
   /* whaleRender 末尾已按 tab 启停实时轮询，这里不再重复 start（原先每次切 tab 立即发 2 次 metaAndAssetCtxs） */
   $$('#whaleTabs button').forEach(b=>b.onclick=()=>{WHALE.tab=b.dataset.t;whaleRender()});
+  $$('#whaleHost [data-rb-win]').forEach(b=>b.onclick=()=>{WHALE.rbWin=b.dataset.rbWin;whaleRender()});
+  $$('#whaleHost [data-rb-coin]').forEach(b=>b.onclick=()=>{WHALE.coin=b.dataset.rbCoin;WHALE.tab='rebalance';whaleRender()});
   if(WHALE.tab==='liq')whaleLiveStart(c.coin);else whaleLiveStop();
+}
+
+function whaleRebalanceBoardHtml(d){
+  const rb=d?.rebalance;
+  const win=WHALE.rbWin||'4h';
+  const winSeg='<div class="seg" style="margin:0">'+['1h','4h','24h'].map(w=>'<button type="button" data-rb-win="'+w+'" class="'+(win===w?'on':'')+'">'+w+'</button>').join('')+'</div>';
+  if(!rb||!rb.windows){
+    return '<div class="whale-rb-board"><div class="row" style="justify-content:space-between;gap:6px"><b>🐋 大户增仓榜（1h / 4h / 24h）</b>'+winSeg+'</div>'+
+      '<p class="muted hint" style="margin:4px 0 0">等待 Tokyo 服务端按小时写入 24h 历史快照（部署后满 2 帧自动计算 1h 调仓，满 5 帧自动计算 4h 调仓；按真实持仓币量差分，绝不把价格涨跌误算为加仓）。</p></div>';
+  }
+  const wData=rb.windows[win];
+  if(!wData||!wData.available){
+    return '<div class="whale-rb-board"><div class="row" style="justify-content:space-between;gap:6px"><b>🐋 大户增仓榜 · '+win+'</b>'+winSeg+'</div>'+
+      '<p class="muted hint" style="margin:4px 0 0">当前已积累 <b>'+(rb.historyHours||0)+'</b> 帧小时快照，'+win+' 窗口基线尚未就绪（可切换已有周期查看）。</p></div>';
+  }
+  const pill=(x,isUp)=>'<button type="button" class="whale-rb-pill '+(isUp?'up':'down')+'" data-rb-coin="'+whaleEscape(x.coin)+'" title="净流向 '+(x.netDelta>=0?'+':'-')+'$'+fC(Math.abs(x.netDelta))+' · 调仓 '+x.whalesChanged+' 户">'+
+    '<b>'+whaleEscape(whaleSym(x.coin))+'</b> <span>'+(x.netDelta>=0?'+':'-')+'$'+fC(Math.abs(x.netDelta))+'</span></button>';
+  const ups=(wData.topInflow||[]).slice(0,6).map(x=>pill(x,true)).join('');
+  const dns=(wData.topOutflow||[]).slice(0,6).map(x=>pill(x,false)).join('');
+  return '<div class="whale-rb-board">'+
+    '<div class="row" style="justify-content:space-between;gap:6px;flex-wrap:wrap">'+
+      '<span><b>🐋 大户增仓榜 · '+win+'</b> <small class="muted">实测跨度 '+wData.spanMin+'m · 净增 '+wData.coinsNetUp+' 币 / 净减 '+wData.coinsNetDown+' 币 · 已存 '+(rb.historyHours||0)+' 帧</small></span>'+
+      winSeg+
+    '</div>'+
+    (ups?'<div class="whale-rb-pills"><span class="muted">净加多/空回补：</span>'+ups+'</div>':'')+
+    (dns?'<div class="whale-rb-pills"><span class="muted">净加空/多减仓：</span>'+dns+'</div>':'')+
+  '</div>';
+}
+
+function whaleRebalanceView(c,d){
+  const win=WHALE.rbWin||'4h';
+  const r=c?.rebalance?.[win];
+  if(!r){
+    const hrs=d?.rebalance?.historyHours||0;
+    return '<p class="muted hint">当前标的在 <b>'+win+'</b> 窗口暂无可用历史基线（已累计 '+hrs+' 帧小时快照；满 2 帧自动启用 1h，满 5 帧启用 4h）。按持仓币量真实差分计算，不凭空补零。</p>';
+  }
+  const cur=c.mark;
+  const netCls=r.netDelta>0?'up':(r.netDelta<0?'down':'');
+  const fmtPx=v=>v!=null&&isFinite(v)?fN(v,v>=100?2:4):'—';
+  let html='<div class="whale-rb-kpis">'+
+    '<div><span>'+win+' 净流向 (Δ币量×价)</span><b class="'+netCls+'">'+(r.netDelta>=0?'+':'-')+'$'+fC(Math.abs(r.netDelta))+'</b><small class="muted">调仓 '+r.whalesChanged+' 户 · 跨度 '+r.spanMin+'m</small></div>'+
+    '<div><span>多加最多</span><b class="up">'+(r.topLongAdd?'+$'+fC(r.topLongAdd.usd)+' @ '+fmtPx(r.topLongAdd.px):'—')+'</b><small class="muted">多 +$'+fC(r.lAdd)+' / -$'+fC(r.lSub)+'</small></div>'+
+    '<div><span>空加最多</span><b class="down">'+(r.topShortAdd?'+$'+fC(r.topShortAdd.usd)+' @ '+fmtPx(r.topShortAdd.px):'—')+'</b><small class="muted">空 +$'+fC(r.sAdd)+' / -$'+fC(r.sSub)+'</small></div>'+
+  '</div>';
+  const bands=Array.isArray(r.bands)?r.bands:[];
+  if(!bands.length){
+    return html+'<p class="muted hint">该周期内大户持仓币量变动均小于 $5K 门槛，无显著调仓价位带。</p>';
+  }
+  const mx=Math.max(...bands.map(b=>Math.max(b.lAdd,b.sAdd,b.lSub,b.sSub)),1);
+  html+='<div class="whale-ladder"><div class="wl-head"><span class="up">价格带 · 加多 / 减多</span><span class="muted">实测调仓大户足迹</span><span class="down">加空 / 减空</span></div>';
+  for(const b of bands){
+    const wL=(b.lAdd/mx*100).toFixed(1),wS=(b.sAdd/mx*100).toFixed(1);
+    const isNear=cur&&cur>=b.lo&&cur<=b.hi;
+    const wTags=(b.whales||[]).map(t=>'<span class="whale-tag">'+whaleEscape(t)+'</span>').join('');
+    html+='<div class="wl-row'+(isNear?' curRow':'')+'" title="区间 '+fmtPx(b.lo)+'–'+fmtPx(b.hi)+' · 多+$'+fC(b.lAdd)+'/-$'+fC(b.lSub)+' · 空+$'+fC(b.sAdd)+'/-$'+fC(b.sSub)+'">'+
+      '<span class="wl-px'+(isNear?' cur':'')+'">'+fmtPx(b.mid)+(isNear?' ★':'')+'</span>'+
+      '<span class="wl-l"><i class="wl-lbar" style="width:'+wL+'%"></i>'+(b.lAdd?'<em>+'+fC(b.lAdd)+'</em>':'')+'</span>'+
+      '<span class="wl-s">'+(b.sAdd?'<em>+'+fC(b.sAdd)+'</em>':'')+'<i class="wl-sbar" style="width:'+wS+'%"></i></span>'+
+    '</div>'+
+    (wTags?'<div class="whale-rb-whales"><span>'+fmtPx(b.lo)+'–'+fmtPx(b.hi)+'</span>'+wTags+'</div>':'');
+  }
+  html+='<div class="wl-note">口径：严格基于每小时持仓币量（szi）变化 × 对应参考价核算，排除单纯币价涨跌造成的名义额漂移；新开仓按真实 entryPx 落箱，存量加减仓按窗口标记价落箱。</div></div>';
+  return html;
 }
 
 function whaleLadder(c){

@@ -139,7 +139,7 @@ input[type=number]{text-align:right}
 #stTime{overflow-wrap:anywhere;max-width:100%}
 #toast.on{opacity:1;transform:translateX(-50%)}
 </style>
-<link rel="stylesheet" href="layout.css?v=20261115-cg112-r204">
+<link rel="stylesheet" href="layout.css?v=20261115-cg113-r205">
 <link rel="stylesheet" href="mb-studies.css?v=20261213-v11">
 </head>
 <body>
@@ -217,13 +217,18 @@ input[type=number]{text-align:right}
         <div class="row" style="gap:5px;flex-wrap:wrap">
           <div class="seg" id="dtTacTf"><button type="button" data-tf="15m" class="on">15m</button><button type="button" data-tf="1h">1h</button><button type="button" data-tf="4h">4h</button></div>
           <select id="dtPreset" aria-label="图层组合"><option value="structure">结构与风险</option><option value="flow">订单流确认</option><option value="trend">波动趋势</option><option value="options">期权墙</option><option value="custom" disabled>自定义</option></select>
+          <button type="button" class="btn mini on" id="dtCvdBtn" title="主图正下方联动展示逐根主动净量与累计 CVD 面积副图">CVD副图</button>
+          <button type="button" class="btn mini" id="dtCorridorBtn" title="展开/收起右侧期权行权价走廊侧栏">期权走廊</button>
           <details id="dtOptions"><summary>自选图层</summary>
-          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex">GEX墙</button><button type="button" data-ly="rs">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on" title="叠加滚动VWAP、零前视多空波段锚定AVWAP与72柱成交量分布POC/VAH/VAL">AVWAP/筹码</button><button type="button" data-ly="pressure" title="叠加 Megaboard 盘口/主动买卖压力带 (1%~2.5%)">压力带</button><button type="button" data-ly="oflow" title="叠加逐笔完全吸收 L() 带、大单扩展带与六周期关键位">吸收/大单</button><button type="button" data-ly="rk" class="on">算仓线</button><button type="button" data-ly="liq" title="叠加币安 !forceOrder@arr 实时强平气泡（单柱 ≥$10K，统计下限）">爆仓流</button></div>
+          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex">GEX墙</button><button type="button" data-ly="rs">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on" title="叠加滚动VWAP、零前视多空波段锚定AVWAP与72柱成交量分布POC/VAH/VAL">AVWAP/筹码</button><button type="button" data-ly="wh" title="叠加 Hyperliquid 大户多/空加权入场均价线与最近强平价">HL巨鲸线</button><button type="button" data-ly="pressure" title="叠加 Megaboard 盘口/主动买卖压力带 (1%~2.5%)">压力带</button><button type="button" data-ly="oflow" title="叠加逐笔完全吸收 L() 带、大单扩展带与六周期关键位">吸收/大单</button><button type="button" data-ly="rk" class="on">算仓线</button><button type="button" data-ly="liq" title="叠加币安 !forceOrder@arr 实时强平气泡（单柱 ≥$10K，统计下限）">爆仓流</button></div>
           <div class="seg" id="dtGexExp" title="Deribit 期权 GEX 到期口径切换"><button type="button" data-gexp="ALL" class="on">ALL</button><button type="button" data-gexp="0">最近</button><button type="button" data-gexp="1">次近</button><button type="button" data-gexp="w1">≤7天</button><button type="button" data-gexp="M1">≤30天</button></div>
           </details>
         </div>
       </div>
-      <div class="dt-tac-wrap"><canvas id="dtTacCanvas"></canvas></div>
+      <div class="dt-tac-split" id="dtTacSplit">
+        <div class="dt-tac-wrap"><canvas id="dtTacCanvas"></canvas></div>
+        <aside class="dt-gex-corridor" id="dtGexCorridor" hidden></aside>
+      </div>
       <div id="dtFocus" aria-live="polite"></div>
     </div>
     <details class="fold" id="mbStudies"><summary>MegaBoard · 资金与清算 <span>展开查看</span></summary><div class="fold-body"></div></details>
@@ -445,13 +450,13 @@ input[type=number]{text-align:right}
 <script src="radar.js?v=20261004-3"></script>
 <script src="rolling-oi.js?v=20261007-rolling1"></script>
 <script src="rolling-scan.js?v=20261125-rs2"></script>
-<script src="whale.js?v=20261206-acc1"></script>
-<script src="stock.js?v=20261213-mb1-r203"></script>
+<script src="whale.js?v=20261225-rb1"></script>
+<script src="stock.js?v=20261225-gexiv1"></script>
 <script src="capview.js?v=20261206-integrity1"></script>
 <script src="live-liq.js?v=20261213-mb1"></script>
 <script src="cg.js?v=20261115-cg34-r203"></script>
 <script src="smc.js?v=20261223-accfix1"></script>
-<script src="tac-chart.js?v=20261213-mb1"></script>
+<script src="tac-chart.js?v=20261225-cvd1"></script>
 <script src="market-state.js?v=20261206-state1"></script>
 <script src="market-state-ui.js?v=20261223-accfix1"></script>
 <script src="ledger-replay.js?v=20261223-accfix1"></script>
@@ -1964,7 +1969,7 @@ $('#idTbl').addEventListener('click',e=>{const a=e.target.closest('a[data-sym]')
 /* ================= 交易向增强模块：直连5m扫描 / 单币作战室 / 实战K线 / 共振战法池 / 异动提示音 ================= */
 S.liveMeta=new Map();
 S.jumpCtx={list:[],label:'单币终端'};
-S.tac={sym:'',tf:'15m',bars:null,pocBars:null,rs:null,loading:false,err:'',gexExpiry:'ALL',layers:{gex:false,rs:false,smc:true,vwap:true,pressure:false,oflow:false,rk:true,liq:false}};
+S.tac={sym:'',tf:'15m',bars:null,pocBars:null,rs:null,loading:false,err:'',gexExpiry:'ALL',gexCorridorOpen:false,gexCorMode:'gex',layers:{gex:false,rs:false,smc:true,vwap:true,cvd:true,wh:true,pressure:false,oflow:false,rk:true,liq:false}};
 S.res={preset:'squeeze',loading:false,rows:[],ready:false,ts:0,cgFresh:false,cgSourceAt:null,capFresh:false,capSourceAt:null,premSourceAt:null};
 S.rtSound=store.get('oif_rtsound',false);
 
@@ -2068,11 +2073,18 @@ function dtLiveStripRender(sym){
     return;
   }
   const ratioPct=cr?.ratio!=null?(cr.ratio*100):null;
+  const whSub=(()=>{
+    if(!wh)return '仅主流57币';
+    const rb4=wh.rebalance?.['4h']||wh.rebalance?.['1h'];
+    const rbTxt=rb4&&isFinite(rb4.netDelta)?` · ${wh.rebalance?.['4h']?'4h':'1h'}${rb4.netDelta>=0?'+':'-'}$${fC(Math.abs(rb4.netDelta))}`:'';
+    if(wh.avgLongPx||wh.avgShortPx)return `多均${wh.avgLongPx?fPrice(wh.avgLongPx):'—'}/空均${wh.avgShortPx?fPrice(wh.avgShortPx):'—'}${rbTxt}`;
+    return wh.nearShort?'空强平 '+fPrice(wh.nearShort.px):'仅主流57币';
+  })();
   el.innerHTML=
     `<div class="dt-lkpi"><span>实时标记价 / 24h</span><b>${px!=null?fPrice(px):'加载中…'} <em class="${clsP(chg)}" style="font-style:normal;font-size:11px">${chg!=null?(chg>=0?'+':'')+chg.toFixed(2)+'%':''}</em></b><small>基差 ${lm?.basis!=null?(lm.basis>=0?'+':'')+lm.basis.toFixed(3)+'%':'—'}</small></div>`+
     `<div class="dt-lkpi"><span>实时资金费率</span><b class="${fr>0.0003?'up':(fr<-0.0001?'down':'')}">${fr!=null?(fr*100).toFixed(4)+'% / '+(lm?.interval||8)+'h':'—'}</b><small>距结算 ${nxtTxt}</small></div>`+
     `<div class="dt-lkpi"><span>合约 OI / 流通市值</span><b class="${ratioPct!=null&&ratioPct>=15?'up':''}">${ratioPct!=null?ratioPct.toFixed(1)+'%':'—'}</b><small>OI ${cr?.oiv!=null?'$'+fC(cr.oiv):'—'} · 市值 ${cr?.mcap!=null?'$'+fC(cr.mcap):'未映射'}</small></div>`+
-    `<div class="dt-lkpi"><span>HL 巨鲸多空占比</span><b class="${wh?.longPct!=null?(wh.longPct>=55?'up':(wh.longPct<=45?'down':'')):''}">${wh?.longPct!=null?'多 '+wh.longPct.toFixed(0)+'% / 空 '+(100-wh.longPct).toFixed(0)+'%':'未收录'}</b><small>${wh?.nearShort?'空强平 '+fPrice(wh.nearShort.px):'仅主流57币'}</small></div>`+
+    `<div class="dt-lkpi"><span>HL 巨鲸多空占比</span><b class="${wh?.longPct!=null?(wh.longPct>=55?'up':(wh.longPct<=45?'down':'')):''}">${wh?.longPct!=null?'多 '+wh.longPct.toFixed(0)+'% / 空 '+(100-wh.longPct).toFixed(0)+'%':'未收录'}</b><small>${whSub}</small></div>`+
     `<div class="dt-lkpi"><span>24h 成交额</span><b>${vol!=null?'$'+fC(vol):'—'}</b><small>USDT 永续单所</small></div>`;
 }
 
@@ -2141,10 +2153,41 @@ function dtTacticalState(){
     rk:hasRisk?SmcState.riskCalc():null,riskSym:hasRisk?SmcState.RISK.sym:null,tp2:hasRisk?parseFloat(SmcState.RISK.tp2)||0:0,fmtPx:fPrice};
 }
 
+function dtRenderGexCorridor(effGx){
+  const aside=$('#dtGexCorridor'),split=$('#dtTacSplit'),btn=$('#dtCorridorBtn');
+  if(!aside||!split)return;
+  const hasGx=!!(effGx&&Array.isArray(effGx.strikes)&&effGx.strikes.length);
+  const wantOpen=!!(S.tac.gexCorridorOpen||(S.tac.layers.gex&&hasGx));
+  if(btn){
+    btn.classList.toggle('on',wantOpen&&hasGx);
+    btn.style.opacity=hasGx?'':'.62';
+    btn.title=hasGx?'展开/收起右侧期权行权价走廊侧栏':'当前标的暂无有效未到期期权链';
+  }
+  if(!wantOpen||!hasGx){
+    aside.hidden=true;
+    split.classList.remove('with-corridor');
+    return;
+  }
+  aside.hidden=false;
+  split.classList.add('with-corridor');
+  if(typeof GexState!=='undefined'&&typeof GexState.renderCorridorHtml==='function'){
+    aside.innerHTML=GexState.renderCorridorHtml(effGx,{mode:S.tac.gexCorMode||'gex'});
+    aside.querySelectorAll('[data-gxm]').forEach(b=>b.onclick=()=>{
+      S.tac.gexCorMode=b.dataset.gxm;
+      dtRenderGexCorridor(effGx);
+    });
+    aside.querySelectorAll('[data-gx-live]').forEach(b=>b.onclick=()=>{
+      if(typeof GexState.refreshCryptoLive==='function')GexState.refreshCryptoLive(false);
+    });
+  }
+}
+
 function dtTacticalDraw(){
   if(typeof drawOverview==='function')drawOverview(S.tac);
+  const stNow=dtTacticalState();
+  dtRenderGexCorridor(stNow.gx);
   /* V1：优先使用 TradingView Lightweight Charts（可缩放/拖动/十字光标）；库未就绪或加载失败时走下方 canvas 兼底 */
-  if(typeof TacChart!=='undefined'&&TacChart.renderTactical(dtTacticalState(),dtTacticalDraw))return;
+  if(typeof TacChart!=='undefined'&&TacChart.renderTactical(stNow,dtTacticalDraw))return;
   const cv=$('#dtTacCanvas');if(!cv)return;
   const wrap=cv.parentElement;
   const W=wrap.clientWidth||340,H=Math.max(290,wrap.clientHeight||290);
@@ -2183,7 +2226,10 @@ function dtTacticalDraw(){
     [rk.en,rk.sl,rk.tp].forEach(p=>{if(p>0&&Math.abs(p-last)<=nearLim){if(p<lo)lo=p;if(p>hi)hi=p}});
   }
   if(T.layers.gex&&gx){
-    [gx.pw,gx.cw,gx.hvl].forEach(p=>{if(p>0&&Math.abs(p-last)<=nearLim){if(p<lo)lo=p;if(p>hi)hi=p}});
+    [gx.pw,gx.cw,gx.hvl,gx.maxPain,gx.buy25,gx.sell25].forEach(p=>{if(p>0&&Math.abs(p-last)<=nearLim){if(p<lo)lo=p;if(p>hi)hi=p}});
+  }
+  if(T.layers.wh!==false&&wh){
+    [wh.avgLongPx,wh.avgShortPx].forEach(p=>{if(p>0&&Math.abs(p-last)<=nearLim){if(p<lo)lo=p;if(p>hi)hi=p}});
   }
   if(T.layers.rs&&rs){
     for(let i=v0;i<bars.length;i++){
@@ -2306,7 +2352,10 @@ function dtTacticalDraw(){
     const topPins=[],botPins=[];
     [['GEX支撑(PutWall)','支撑',gx.pw,'#f6465d',[5,3]],
      ['HVL零Γ翻转','HVL',gx.hvl,'#fbbf24',[4,2]],
-     ['GEX压力(CallWall)','压力',gx.cw,'#2ebd85',[5,3]]
+     ['GEX压力(CallWall)','压力',gx.cw,'#2ebd85',[5,3]],
+     ['Max Pain','MP',gx.maxPain,'#60a5fa',[3,3]],
+     ['25D上行','25D↑',gx.sell25,'#38bdf8',[2,3]],
+     ['25D下行','25D↓',gx.buy25,'#a78bfa',[2,3]]
     ].forEach(([lbl,shortLbl,p,col,dash])=>{
       if(!(p>0))return;
       if(p>hi){topPins.push([`▲ ${shortLbl} $${fPrice(p)}`,col]);return}
@@ -2726,11 +2775,38 @@ try{
     $$('#dtTacTf button').forEach(x=>x.classList.toggle('on',x===b));
     if(S.dt.sym)dtTacticalLoad(S.dt.sym,b.dataset.tf);
   });
-  $$('#dtTacLayers button').forEach(b=>b.onclick=()=>{
-    const k=b.dataset.ly;S.tac.layers[k]=!S.tac.layers[k];
-    $('#dtPreset').value='custom';if(S.tac.layers.oflow&&$('#orderflowFold'))$('#orderflowFold').open=true;
-    b.classList.toggle('on',S.tac.layers[k]);dtTacticalDraw();
+  $$('#dtTacLayers button').forEach(b=>{
+    if(S.tac.layers[b.dataset.ly])b.classList.add('on');
+    b.onclick=()=>{
+      const k=b.dataset.ly;S.tac.layers[k]=!S.tac.layers[k];
+      if(k==='gex'&&!S.tac.layers.gex)S.tac.gexCorridorOpen=false;
+      $('#dtPreset').value='custom';if(S.tac.layers.oflow&&$('#orderflowFold'))$('#orderflowFold').open=true;
+      b.classList.toggle('on',S.tac.layers[k]);dtTacticalDraw();
+    };
   });
+  const cvdBtn=$('#dtCvdBtn');
+  if(cvdBtn){
+    cvdBtn.classList.toggle('on',!!S.tac.layers.cvd);
+    cvdBtn.onclick=()=>{
+      S.tac.layers.cvd=!S.tac.layers.cvd;
+      cvdBtn.classList.toggle('on',!!S.tac.layers.cvd);
+      dtTacticalDraw();
+    };
+  }
+  const corBtn=$('#dtCorridorBtn');
+  if(corBtn)corBtn.onclick=()=>{
+    const hasGx=!!(typeof GexState!=='undefined'&&GexState.sliceOf&&GexState.sliceOf(S.tac.sym,S.tac.gexExpiry));
+    if(!hasGx){toast('当前标的暂无有效未到期期权链（BTC/ETH/SOL/XRP 与美股/ETF 支持期权走廊）');return}
+    S.tac.gexCorridorOpen=!(S.tac.gexCorridorOpen||S.tac.layers.gex);
+    if(S.tac.gexCorridorOpen){
+      S.tac.layers.gex=true;
+      const gb=$('#dtTacLayers [data-ly="gex"]');if(gb)gb.classList.add('on');
+    }else{
+      S.tac.layers.gex=false;
+      const gb=$('#dtTacLayers [data-ly="gex"]');if(gb)gb.classList.remove('on');
+    }
+    dtTacticalDraw();
+  };
   $$('#dtGexExp button').forEach(b=>b.onclick=()=>{
     S.tac.gexExpiry=b.dataset.gexp||'ALL';
     S.tac.layers.gex=true;$('#dtTacLayers [data-ly="gex"]').classList.add('on');$('#dtPreset').value='custom';
@@ -2748,7 +2824,7 @@ try{
 })();
 </script>
 <script src="strong.js?v=20261125-smc3"></script>
-<script src="layout.js?v=20261027-cap1-20261213-v21"></script><script src="oi-cap-radar.js?v=20261223-accfix1"></script>
+<script src="layout.js?v=20261027-cap1-20261225-v22"></script><script src="oi-cap-radar.js?v=20261223-accfix1"></script>
 <script src="coin-evidence.js?v=20261125-rolling2"></script>
 <script src="ls-ratio.js?v=20261207-acc4-r203"></script>
 <script>stBind(false);layoutInit();window.capRadar=OiCapRadar.init(document.querySelector('#oiMarketCapRadar'),{cacheURL:'oi-radar-live.json',fetchJSON:(u,sig)=>jget(u,18000,sig?{signal:sig}:undefined),onCollect:true,getUniverse:()=>S.ov.list,relaySymbols:()=>[...S.ov.list].sort((a,b)=>b.vol-a.vol).slice(0,50).map(x=>x.sym),onSymbol:jumpSym});</script>

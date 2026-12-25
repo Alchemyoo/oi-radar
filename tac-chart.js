@@ -66,6 +66,15 @@
     return `rgba(${r},${g},${b},${alpha})`;
   }
 
+  function fmtShortUsd(v){
+    if(!fin(v))return '—';
+    const sign=v<0?'-':(v>0?'+':''),a=Math.abs(v);
+    if(a>=1e9)return sign+'$'+(a/1e9).toFixed(2)+'B';
+    if(a>=1e6)return sign+'$'+(a/1e6).toFixed(2)+'M';
+    if(a>=1e3)return sign+'$'+(a/1e3).toFixed(1)+'K';
+    return sign+'$'+a.toFixed(0);
+  }
+
   /* 实战 K 线建模：与原 canvas 版保持同一口径（近端 ±12% 过滤、OB/FVG 取最近 4 个、VWAP 窗口按周期） */
   function tacticalModel(st){
     const bars=Array.isArray(st&&st.bars)?st.bars:[];
@@ -144,14 +153,20 @@
     if(layers.gex){
       if(gx){
         const expTag=gx.expiry&&gx.expiry!=='ALL'?`(${gx.expiry})`:'';
-        [['GEX支撑','支撑',gx.pw,'#f6465d'],['HVL零Γ','HVL',gx.hvl,'#fbbf24'],['GEX压力','压力',gx.cw,'#2ebd85'],
-         ['正Γ磁吸','+Γ',gx.maxPosGex,'#5e8ee6'],['负Γ加速','-Γ',gx.maxNegGex,'#b28dcc']].forEach(([title,short,p,color])=>{
+        const seenGxPx=[];
+        const samePx=(a,b)=>fin(a)&&fin(b)&&Math.abs(a-b)<=Math.max(1e-9,Math.abs(b)*1e-4);
+        [['GEX支撑','支撑',gx.pw,'#f6465d',2],['HVL零Γ','HVL',gx.hvl,'#fbbf24',2],['GEX压力','压力',gx.cw,'#2ebd85',2],
+         ['Max Pain','MP',gx.maxPain,'#60a5fa',2],['25D上行','25D↑',gx.sell25,'#38bdf8',1],['25D下行','25D↓',gx.buy25,'#a78bfa',1],
+         ['正Γ磁吸','+Γ',gx.maxPosGex,'#5e8ee6',2],['负Γ加速','-Γ',gx.maxNegGex,'#b28dcc',2]].forEach(([title,short,p,color,style])=>{
           if(!(fin(p)&&p>0))return;
-          if((short==='+Γ'||short==='-Γ')&&(p===gx.cw||p===gx.pw))return;
-          if(near(p)){priceLines.push({price:p,color,title,style:2,width:1});levels.push(p)}
+          if(seenGxPx.some(x=>samePx(x,p)))return;
+          seenGxPx.push(p);
+          if(near(p)){priceLines.push({price:p,color,title,style,width:1});levels.push(p)}
           else pins.push({text:`${p>last?'▲':'▼'} ${short} $${fmt(p)}`,color});
         });
-        if(fin(gx.netGex))hud.push({text:`期权GEX${expTag}:${gx.netGex>=0?'+Γ':'-Γ'}${gx.netGex.toFixed(1)}M · 撑${fmt(gx.pw)} · 压${fmt(gx.cw)}${gx.hvl?' · HVL'+fmt(gx.hvl):''}`,color:gx.netGex>=0?'#65e4b0':'#fda4af'});
+        const ivPart=fin(gx.atmIv)?` · IV ${gx.atmIv.toFixed(1)}%`:'';
+        const slopePart=fin(gx.termSlopePct)?(gx.termSlopePct<0?` · 倒挂${gx.termSlopePct.toFixed(1)}%`:` · 升水+${gx.termSlopePct.toFixed(1)}%`):'';
+        if(fin(gx.netGex))hud.push({text:`期权GEX${expTag}:${gx.netGex>=0?'+Γ':'-Γ'}${gx.netGex.toFixed(1)}M · 撑${fmt(gx.pw)} · 压${fmt(gx.cw)}${gx.hvl?' · HVL'+fmt(gx.hvl):''}${gx.maxPain?' · MP'+fmt(gx.maxPain):''}${ivPart}${slopePart}`,color:gx.netGex>=0?'#65e4b0':'#fda4af'});
       }else if(!st.gxReady)hud.push({text:'期权GEX：正在读取期权快照…',color:'#94a3b8'});
       else hud.push({text:`期权GEX：${st.isPreIpo?'未上市 Pre-IPO 无公开期权链':'该合约暂无公开上市期权链'}`,color:'#fbbf24'});
     }
@@ -220,10 +235,38 @@
       }
     }
     const wh=st.wh;
-    if(wh){
-      [['HL多强平',wh.nearLongPx],['HL空强平',wh.nearShortPx]].forEach(([title,p])=>{
-        if(near(p))priceLines.push({price:p,color:'#a78bfa',title,style:1,width:1});
+    if(wh&&layers.wh!==false){
+      [['HL多均价','HL多均',wh.avgLongPx,'#2ebd85',2],['HL空均价','HL空均',wh.avgShortPx,'#f6465d',2],
+       ['HL多强平','HL多爆',wh.nearLongPx,'#a78bfa',1],['HL空强平','HL空爆',wh.nearShortPx,'#c084fc',1]].forEach(([title,short,p,color,style])=>{
+        if(!(fin(p)&&p>0))return;
+        if(near(p)){priceLines.push({price:p,color,title,style,width:1});if(title.includes('均价'))levels.push(p)}
+        else if(title.includes('均价'))pins.push({text:`${p>last?'▲':'▼'} ${short} $${fmt(p)}`,color});
       });
+      if(layers.wh===true&&(fin(wh.avgLongPx)||fin(wh.avgShortPx))){
+        const rb4=wh.rebalance?.['4h']||wh.rebalance?.['1h'];
+        const rbTxt=rb4&&fin(rb4.netDelta)?` · ${wh.rebalance?.['4h']?'4h':'1h'}净调仓${fmtShortUsd(rb4.netDelta)}`:'';
+        hud.push({text:`HL巨鲸：多均${fin(wh.avgLongPx)?fmt(wh.avgLongPx):'—'} / 空均${fin(wh.avgShortPx)?fmt(wh.avgShortPx):'—'}${rbTxt}`,color:'#c4b5fd'});
+      }
+    }
+    /* 联动 CVD / 主动净量副图数据：严格按真实 tbq 计（缺失留白绝不补 0 伪造卖盘） */
+    let cvd=null;
+    if(layers.cvd){
+      const cvdLine=new Array(n),deltaHist=new Array(n);
+      let cum=0,validCount=0,lastDelta=null,lastCvd=null;
+      for(let i=0;i<n;i++){
+        const b=bars[i];
+        const ok=fin(b.tbq)&&fin(b.q)&&b.q>0&&b.tbq>=0&&b.tbq<=b.q;
+        if(ok){
+          const d=2*b.tbq-b.q;
+          cum+=d;validCount++;lastDelta=d;lastCvd=cum;
+          cvdLine[i]={time:times[i],value:cum};
+          deltaHist[i]={time:times[i],value:d,color:d>=0?'rgba(46,189,133,.50)':'rgba(246,70,93,.50)'};
+        }else{
+          cvdLine[i]={time:times[i]};
+          deltaHist[i]={time:times[i]};
+        }
+      }
+      cvd={hasData:validCount>=3,line:cvdLine,delta:deltaHist,lastCvd,lastDelta,validCount};
     }
     const rk=st.rk;
     if(layers.rk&&rk&&rk.validSide&&st.riskSym===st.sym){
@@ -238,7 +281,7 @@
       for(const lm of st.liqMarkers)if(lm&&fin(lm.time))markers.push(lm);
     }
     if(markers.length)markers.sort((a,b)=>a.time-b.time);
-    return {n,last,lo,hi,precision:pxPrecision(last),candles,volume,lines,cloud,bands,timeZones,markers,zones,priceLines,levels,hud,pins};
+    return {n,last,lo,hi,precision:pxPrecision(last),candles,volume,lines,cloud,bands,timeZones,markers,zones,priceLines,levels,hud,pins,cvd};
   }
 
   /* OI × 价格双轴：day 用 'YYYY-MM-DD' 业务日，5m 用秒级时间戳 */
@@ -419,6 +462,31 @@
 
   /* ---------------- 实战 K 线 ---------------- */
   const TAC={inst:null};
+  function syncCvdPane(I,L,show){
+    if(show&&!I.cvdBase){
+      try{
+        I.cvdDelta=I.chart.addSeries(L.HistogramSeries,{priceScaleId:'cvdDelta',priceLineVisible:false,lastValueVisible:false,priceFormat:{type:'custom',minMove:1,formatter:fmtShortUsd}},1);
+        I.cvdBase=I.chart.addSeries(L.BaselineSeries,{
+          baseValue:{type:'price',price:0},
+          topLineColor:'#2ebd85',topFillColor1:'rgba(46,189,133,.34)',topFillColor2:'rgba(46,189,133,.04)',
+          bottomLineColor:'#f6465d',bottomFillColor1:'rgba(246,70,93,.04)',bottomFillColor2:'rgba(246,70,93,.36)',
+          lineWidth:1.5,priceLineVisible:false,lastValueVisible:true,
+          priceFormat:{type:'custom',minMove:1,formatter:fmtShortUsd}
+        },1);
+        const ps=I.chart.panes?I.chart.panes():[];
+        if(ps.length>=2){
+          if(typeof ps[0].setStretchFactor==='function')ps[0].setStretchFactor(3.1);
+          if(typeof ps[1].setStretchFactor==='function')ps[1].setStretchFactor(1.0);
+        }
+        try{I.chart.priceScale('cvdDelta',1).applyOptions({scaleMargins:{top:.14,bottom:.14},visible:false})}catch(e){}
+      }catch(e){I.cvdBase=null;I.cvdDelta=null}
+    }else if(!show&&I.cvdBase){
+      try{if(I.cvdBase)I.chart.removeSeries(I.cvdBase)}catch(e){}
+      try{if(I.cvdDelta)I.chart.removeSeries(I.cvdDelta)}catch(e){}
+      try{if(I.chart.panes&&I.chart.panes().length>1&&typeof I.chart.removePane==='function')I.chart.removePane(1)}catch(e){}
+      I.cvdBase=null;I.cvdDelta=null;
+    }
+  }
   function renderTactical(st,redraw){
     const cv=typeof document!=='undefined'?document.getElementById('dtTacCanvas'):null;
     if(!cv)return false;
@@ -427,11 +495,11 @@
     let I=TAC.inst;
     if(!I||I.host!==host){
       if(I)try{I.chart.remove()}catch(e){}
-      const chart=L.createChart(host,baseOptions(L));
+      const chart=L.createChart(host,baseOptions(L,{layout:{panes:{separatorColor:'rgba(35,44,63,.95)',separatorHoverColor:'rgba(79,156,249,.65)',enableResize:true}}}));
       const candle=chart.addSeries(L.CandlestickSeries,{upColor:COL.up,downColor:COL.down,borderVisible:false,wickUpColor:COL.up,wickDownColor:COL.down});
       const vol=chart.addSeries(L.HistogramSeries,{priceScaleId:'vol',priceLineVisible:false,lastValueVisible:false,priceFormat:{type:'volume'}});
       chart.priceScale('vol').applyOptions({scaleMargins:{top:.82,bottom:0},visible:false});
-      I={host,chart,candle,vol,lines:{},priceLines:[],key:'',lo:0,hi:0};
+      I={host,chart,candle,vol,cvdBase:null,cvdDelta:null,lines:{},priceLines:[],key:'',lo:0,hi:0};
       /* 叠加指标线不得把价格轴拉出 ±12% 近端范围（与原 canvas 版一致） */
       const clamp=orig=>{const r=orig();if(!r||!r.priceRange)return null;const mn=Math.max(r.priceRange.minValue,I.lo),mx=Math.min(r.priceRange.maxValue,I.hi);return mn<=mx?{priceRange:{minValue:mn,maxValue:mx}}:null};
       const mk=(id,o)=>{I.lines[id]=chart.addSeries(L.LineSeries,lineOpts(o.color,o.w,o.s,{autoscaleInfoProvider:clamp,lineType:o.step?1:0}))};
@@ -445,14 +513,17 @@
       mk('avwapBear',{color:'#f97316',w:2});
       I.overlay=makeOverlay();candle.attachPrimitive(I.overlay.api);
       I.markers=L.createSeriesMarkers?L.createSeriesMarkers(candle,[]):null;
-      /* 十字光标 OHLC 图例 */
+      /* 十字光标 OHLC + CVD 图例 */
       const legend=el('div','lwc-legend','position:absolute;left:6px;top:4px;z-index:3;font-size:10.5px;color:#cbd5e1;pointer-events:none;white-space:nowrap');
       host.appendChild(legend);I.legend=legend;
       chart.subscribeCrosshairMove(p=>{
         const d=p&&p.seriesData?p.seriesData.get(candle):null;
         if(!d){legend.textContent=I.legendDefault||'';return}
         const f=I.fmt||defaultFmt,chg=d.open?((d.close/d.open-1)*100):0;
-        legend.textContent=`O ${f(d.open)}  H ${f(d.high)}  L ${f(d.low)}  C ${f(d.close)}  ${chg>=0?'+':''}${chg.toFixed(2)}%`;
+        const cvdPt=I.cvdBase&&p.seriesData?p.seriesData.get(I.cvdBase):null;
+        const dltPt=I.cvdDelta&&p.seriesData?p.seriesData.get(I.cvdDelta):null;
+        const flowTxt=(cvdPt&&fin(cvdPt.value))?`  ·  Δ ${dltPt&&fin(dltPt.value)?fmtShortUsd(dltPt.value):'—'}  CVD ${fmtShortUsd(cvdPt.value)}`:'';
+        legend.textContent=`O ${f(d.open)}  H ${f(d.high)}  L ${f(d.low)}  C ${f(d.close)}  ${chg>=0?'+':''}${chg.toFixed(2)}%${flowTxt}`;
       });
       TAC.inst=I;
     }
@@ -461,21 +532,32 @@
     setOverlayText(host,'lwc-msg',msg?[{text:msg}]:null,'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:4;font-size:12px;color:#8b94a9;background:rgba(13,18,28,.82);pointer-events:none');
     if(!model){
       I.candle.setData([]);I.vol.setData([]);for(const s of Object.values(I.lines))s.setData([]);
+      syncCvdPane(I,L,false);
+      wrap.classList.remove('has-cvd');
       I.overlay.set({zones:[],cloud:[],bands:[],timeZones:[],levels:[]});if(I.markers)I.markers.setMarkers([]);setPriceLines(I.candle,I.priceLines,[]);
-      setOverlayText(host,'lwc-hud',null);setOverlayText(host,'lwc-pins',null);I.key='';
+      setOverlayText(host,'lwc-hud',null);setOverlayText(host,'lwc-pins',null);setOverlayText(host,'lwc-cvd-tag',null);I.key='';
       return true;
     }
+    const showCvd=!!(model.cvd&&model.cvd.hasData);
+    wrap.classList.toggle('has-cvd',showCvd);
+    syncCvdPane(I,L,showCvd);
     I.lo=model.lo;I.hi=model.hi;I.fmt=st.fmtPx||defaultFmt;
     I.candle.applyOptions({priceFormat:priceFmt(model.precision,st.fmtPx)});
     I.candle.setData(model.candles);I.vol.setData(model.volume);
+    if(showCvd&&I.cvdBase&&I.cvdDelta){
+      I.cvdDelta.setData(model.cvd.delta);
+      I.cvdBase.setData(model.cvd.line);
+    }
     for(const [id,s] of Object.entries(I.lines))s.setData(model.lines[id]||[]);
     I.overlay.set({zones:model.zones,cloud:model.cloud,bands:model.bands,timeZones:model.timeZones,levels:model.levels});
     if(I.markers)I.markers.setMarkers(model.markers);
     setPriceLines(I.candle,I.priceLines,model.priceLines);
-    I.legendDefault=`${st.sym||''} · ${st.tf||''} · 滚轮/双指缩放 · 拖动平移 · 双击价格轴复位`;
+    const cvdDef=showCvd?` · CVD ${fmtShortUsd(model.cvd.lastCvd)} (Δ ${fmtShortUsd(model.cvd.lastDelta)})`:'';
+    I.legendDefault=`${st.sym||''} · ${st.tf||''}${cvdDef} · 滚轮/双指缩放`;
     I.legend.textContent=I.legendDefault;
     setOverlayText(host,'lwc-hud',model.hud,'position:absolute;right:62px;top:22px;z-index:3;font-size:10px;line-height:1.45;padding:5px 7px;border-radius:6px;background:rgba(11,15,24,.84);border:1px solid rgba(148,163,184,.3);pointer-events:none;max-width:70%;overflow:hidden');
-    setOverlayText(host,'lwc-pins',model.pins.length?[{text:model.pins.map(p=>p.text).join('   '),color:model.pins[0].color}]:null,'position:absolute;left:6px;bottom:30px;z-index:3;font-size:10px;pointer-events:none');
+    setOverlayText(host,'lwc-pins',model.pins.length?[{text:model.pins.map(p=>p.text).join('   '),color:model.pins[0].color}]:null,`position:absolute;left:6px;bottom:${showCvd?'116px':'30px'};z-index:3;font-size:10px;pointer-events:none`);
+    setOverlayText(host,'lwc-cvd-tag',showCvd?[{text:`CVD 累计主动净流 (${st.tf||''}) · 当前 ${fmtShortUsd(model.cvd.lastCvd)} · Δ ${fmtShortUsd(model.cvd.lastDelta)}`,color:model.cvd.lastCvd>=0?'#65e4b0':'#fda4af'}]:null,'position:absolute;left:6px;bottom:84px;z-index:3;font-size:9.5px;padding:1px 5px;border-radius:4px;background:rgba(11,15,24,.78);pointer-events:none');
     /* 换币/换周期时定位到最近 135 根；同币刷新保持用户当前缩放位置 */
     const key=(st.sym||'')+'|'+(st.tf||'');
     if(I.key!==key){I.chart.timeScale().setVisibleLogicalRange({from:Math.max(0,model.n-DAY_VIS),to:model.n+3});I.key=key}
@@ -544,5 +626,5 @@
 
   return Object.freeze({ensure,ready:()=>!!root.LightweightCharts,state:()=>loadState,
     renderTactical,hideTactical,renderOi,renderCg,
-    tacticalModel,oiModel,cgModel,pxPrecision,lineData});
+    tacticalModel,oiModel,cgModel,pxPrecision,lineData,fmtShortUsd});
 });

@@ -278,7 +278,55 @@
     return target?{picked:valid.filter(c=>c.exp===target),expiryLabel:target}:empty;
   }
 
-  function aggregateGexSlice(contracts,spot,sym,expiryKey,expiryLabel,nowMs){
+  /* 计算各到期日 ATM IV（%）及近/远端期限结构斜率（<0 为近端倒挂，>0 为正常升水） */
+  function calcTermStructureIv(contracts,spot){
+    const empty={atmIv:null,nearExp:null,nearIv:null,farExp:null,farIv:null,termSlopePct:null,termIv:[]};
+    if(!Array.isArray(contracts)||!contracts.length||!(spot>0))return empty;
+    const byExp=new Map();
+    for(const c of contracts){
+      if(!c||!c.exp||!(c.iv>0.03&&c.iv<=5.0)||!(c.k>0))continue;
+      if(c.k<spot*0.80||c.k>spot*1.25)continue;
+      let arr=byExp.get(c.exp);
+      if(!arr){arr=[];byExp.set(c.exp,arr)}
+      arr.push(c);
+    }
+    const termIv=[];
+    for(const exp of [...byExp.keys()].sort()){
+      const list=byExp.get(exp);
+      let minDist=Infinity;
+      for(const c of list){const d=Math.abs(c.k-spot);if(d<minDist)minDist=d}
+      const atms=list.filter(c=>Math.abs(c.k-spot)<=minDist+1e-9);
+      if(!atms.length)continue;
+      const avgIv=atms.reduce((a,c)=>a+c.iv,0)/atms.length;
+      const dte=Number.isFinite(atms[0].dte)?atms[0].dte:(Number.isFinite(atms[0].tYrs)?atms[0].tYrs*365:0);
+      termIv.push({exp,dte:+Math.max(0,dte).toFixed(1),atmIv:+(avgIv*100).toFixed(1)});
+    }
+    if(!termIv.length)return empty;
+    const atmNode=termIv.find(x=>x.dte>=0.5)||termIv[0];
+    const nearNode=termIv[0];
+    const farCands=termIv.filter(x=>x.dte>=nearNode.dte+5);
+    let farNode=null;
+    if(farCands.length){
+      const midRange=farCands.filter(x=>x.dte>=14&&x.dte<=90);
+      const pool=midRange.length?midRange:farCands;
+      farNode=pool.reduce((a,b)=>Math.abs(b.dte-30)<Math.abs(a.dte-30)?b:a);
+    }else{
+      const alt=termIv.filter(x=>x.dte>nearNode.dte+1.5);
+      if(alt.length)farNode=alt[alt.length-1];
+    }
+    const termSlopePct=(nearNode&&farNode&&nearNode.atmIv>0)?+((farNode.atmIv/nearNode.atmIv-1)*100).toFixed(1):null;
+    return {
+      atmIv:atmNode.atmIv,
+      nearExp:nearNode.exp,
+      nearIv:nearNode.atmIv,
+      farExp:farNode?farNode.exp:null,
+      farIv:farNode?farNode.atmIv:null,
+      termSlopePct,
+      termIv:termIv.slice(0,8)
+    };
+  }
+
+  function aggregateGexSlice(contracts,spot,sym,expiryKey,expiryLabel,nowMs,termRef){
     if(!contracts.length||!(spot>0))return null;
     /* sMap row: [callOi, putOi, netGex$, callGex$, putGex$, absGex$, netDex$] */
     const sMap=new Map(),eMap=new Map();
@@ -370,12 +418,22 @@
     byOi.slice(0,4).forEach(r=>pushSec(r,'oi','net_oi_rank'));
     byDex.slice(0,4).forEach(r=>pushSec(r,'dex','abs_net_dex_rank'));
 
+    const ivSlice=calcTermStructureIv(contracts,spot);
+    const ivTerm=termRef||ivSlice;
+
     return {
       expiry:expiryKey,expiryLabel,
       spot:+spot.toFixed(4),netGex:+(netGex/1e6).toFixed(2),
       cw,pw,maxPosGex,maxNegGex,hvl:hvl?+hvl.toFixed(4):null,
       pcr:+(totP/Math.max(1,totC)).toFixed(2),
       rr25,buy25:p25?+p25[1].toFixed(4):null,sell25:c25?+c25[1].toFixed(4):null,
+      atmIv:ivSlice.atmIv??ivTerm.atmIv??null,
+      nearExp:ivTerm.nearExp||null,
+      nearIv:ivTerm.nearIv??null,
+      farExp:ivTerm.farExp||null,
+      farIv:ivTerm.farIv??null,
+      termSlopePct:ivTerm.termSlopePct??null,
+      termIv:ivTerm.termIv||[],
       maxPain:mainExpRow?mainExpRow[5]:null,mainExp:mainExpRow?mainExpRow[0]:null,
       strikes:sks.map(k=>[k,+sMap.get(k)[0].toFixed(1),+sMap.get(k)[1].toFixed(1),+(sMap.get(k)[2]/1e6).toFixed(3)]),
       exps:expsOut,
@@ -407,12 +465,13 @@
       cs.push({exp,dte:dteDays,tYrs,k,isCall,oi,iv,gam,delta});
     }
     if(!cs.length)return null;
-    const allSlice=aggregateGexSlice(cs,spot,sym,'ALL','ALL',nowMs);
+    const allTerm=calcTermStructureIv(cs,spot);
+    const allSlice=aggregateGexSlice(cs,spot,sym,'ALL','ALL',nowMs,allTerm);
     if(!allSlice)return null;
     const byExpiry={ALL:allSlice};
     for(const expKey of ['0','1','w1','M1']){
       const {picked,expiryLabel}=selectGexExpiryContracts(cs,expKey,nowMs);
-      const sl=aggregateGexSlice(picked,spot,sym,expKey,expiryLabel,nowMs);
+      const sl=aggregateGexSlice(picked,spot,sym,expKey,expiryLabel,nowMs,allTerm);
       if(sl)byExpiry[expKey]=sl;
     }
     return {
@@ -452,6 +511,107 @@
     finally{GEX.liveBusy=false;stockRender();if(typeof dtTacticalDraw==='function')dtTacticalDraw()}
   }
 
+  /* 期权行权价走廊侧栏 HTML 生成器（单币作战室与期权看板共用，支持 GEX / OI 视图切换与 ATM IV/期限倒挂展示） */
+  function renderCorridorHtml(gx,opts){
+    opts=opts||{};
+    const mode=opts.mode==='oi'?'oi':'gex';
+    const isCrypto=!!(gx&&(String(gx.src||'').includes('Deribit')||/^(BTC|ETH|SOL|XRP)USDT$/i.test(String(gx.sym||''))));
+    const fp=v=>typeof fPrice==='function'?fPrice(v):(Number.isFinite(v)?String(+v.toFixed(v>=100?2:4)):'—');
+    const fc=v=>typeof fC==='function'?fC(v):String(Math.round(v||0));
+    if(!gx||!Array.isArray(gx.strikes)||!gx.strikes.length){
+      return `<div class="gex-corridor-empty mut">${esc(opts.emptyMsg||'当前标的暂无有效未到期期权链（美股/ETF 走定时快照，BTC/ETH/SOL/XRP 支持 Deribit 实时直连）')}</div>`;
+    }
+    const spot=gx.spot;
+    const isPosG=gx.netGex>=0;
+    const ivTxt=Number.isFinite(gx.atmIv)?gx.atmIv.toFixed(1)+'%':'—';
+    const slope=Number.isFinite(gx.termSlopePct)?gx.termSlopePct:null;
+    const slopeTxt=slope==null?'—':(slope<0?`近端倒挂 ${slope.toFixed(1)}%`:`正常升水 +${slope.toFixed(1)}%`);
+    const slopeCls=slope==null?'mut':(slope<0?'down':'up');
+    const slopeTip=(gx.nearExp&&gx.farExp&&Number.isFinite(gx.nearIv)&&Number.isFinite(gx.farIv))
+      ?`近端 ${gx.nearExp} IV ${gx.nearIv.toFixed(1)}% vs 远端 ${gx.farExp} IV ${gx.farIv.toFixed(1)}%`
+      :'近远期 ATM IV 期限斜率';
+    const rrTxt=Number.isFinite(gx.rr25)?`${gx.rr25>=0?'+':''}${gx.rr25.toFixed(1)}%`:'—';
+
+    /* 识别 C2 / P2 次级核心墙位 */
+    const posStrikes=gx.strikes.filter(r=>r[3]>0&&r[0]!==gx.cw).sort((a,b)=>b[3]-a[3]);
+    const negStrikes=gx.strikes.filter(r=>r[3]<0&&r[0]!==gx.pw).sort((a,b)=>a[3]-b[3]);
+    const c2Strike=posStrikes[0]?posStrikes[0][0]:null;
+    const p2Strike=negStrikes[0]?negStrikes[0][0]:null;
+
+    /* 聚焦现价周围 16 档核心行权价，确保关键位必在列内 */
+    const keySet=new Set([gx.cw,gx.pw,gx.hvl,gx.maxPain,gx.sell25,gx.buy25,c2Strike,p2Strike].filter(x=>Number.isFinite(x)&&x>0));
+    const nearRows=gx.strikes.slice().sort((a,b)=>Math.abs(a[0]-spot)-Math.abs(b[0]-spot));
+    const picked=[];
+    const pickedKs=new Set();
+    for(const r of gx.strikes){if(keySet.has(r[0])&&!pickedKs.has(r[0])){picked.push(r);pickedKs.add(r[0])}}
+    for(const r of nearRows){if(picked.length>=16)break;if(!pickedKs.has(r[0])){picked.push(r);pickedKs.add(r[0])}}
+    picked.sort((a,b)=>b[0]-a[0]);
+
+    const maxGex=Math.max(...picked.map(r=>Math.abs(r[3])),0.01);
+    const maxOi=Math.max(...picked.map(r=>r[1]+r[2]),1);
+    const eq=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=Math.max(1e-9,Math.abs(b)*1e-4);
+
+    let insertedSpot=false;
+    const spotLine=`<div class="gx-cor-spot"><span>◆ 现价基准 <b>${fp(spot)}</b></span><span class="${slopeCls}" title="${esc(slopeTip)}">${esc(slopeTxt)}</span></div>`;
+    const rowsHtml=[];
+    for(const r of picked){
+      const [k,cOi,pOi,ng]=r;
+      if(!insertedSpot&&k<spot){rowsHtml.push(spotLine);insertedSpot=true}
+      const dist=(k/spot-1)*100;
+      const distStr=`${dist>=0?'+':''}${dist.toFixed(1)}%`;
+      const tags=[];
+      if(eq(k,gx.cw))tags.push('<em class="gx-b cw">Call墙</em>');
+      else if(eq(k,c2Strike))tags.push('<em class="gx-b c2">C2</em>');
+      if(eq(k,gx.pw))tags.push('<em class="gx-b pw">Put墙</em>');
+      else if(eq(k,p2Strike))tags.push('<em class="gx-b p2">P2</em>');
+      if(eq(k,gx.hvl))tags.push('<em class="gx-b hvl">Zero Γ</em>');
+      if(eq(k,gx.maxPain))tags.push('<em class="gx-b mp">MaxPain</em>');
+      if(eq(k,gx.sell25))tags.push('<em class="gx-b d25">25D↑</em>');
+      if(eq(k,gx.buy25))tags.push('<em class="gx-b d25">25D↓</em>');
+      let barHtml='',valHtml='';
+      if(mode==='gex'){
+        const w=Math.min(100,Math.abs(ng)/maxGex*100);
+        const cls=ng>=0?'pos':'neg';
+        barHtml=`<span class="gx-bar"><i class="${cls}" style="width:${w.toFixed(1)}%"></i></span>`;
+        valHtml=`<span class="gx-val ${ng>=0?'up':'down'}">${ng>=0?'+':''}${ng.toFixed(2)}M</span>`;
+      }else{
+        const tot=cOi+pOi;
+        const wc=Math.min(100,cOi/maxOi*100),wp=Math.min(100,pOi/maxOi*100);
+        barHtml=`<span class="gx-bar oi"><i class="pos" style="width:${wc.toFixed(1)}%"></i><i class="neg" style="width:${wp.toFixed(1)}%"></i></span>`;
+        valHtml=`<span class="gx-val mut">${fc(tot)}</span>`;
+      }
+      rowsHtml.push(
+        `<div class="gx-cor-row">`+
+          `<span class="gx-dist">${distStr}</span>`+
+          `<span class="gx-k">${fp(k)}${tags.join('')}</span>`+
+          barHtml+valHtml+
+        `</div>`
+      );
+    }
+    if(!insertedSpot)rowsHtml.push(spotLine);
+
+    const termStrip=(Array.isArray(gx.termIv)&&gx.termIv.length>=2)
+      ?`<div class="gx-term-strip">`+gx.termIv.slice(0,5).map(t=>`<span>${esc(t.exp.slice(5))} (${t.dte}d) <b>${t.atmIv.toFixed(1)}%</b></span>`).join('')+`</div>`
+      :'';
+
+    return `<div class="gx-cor-wrap">`+
+      `<div class="gx-cor-head">`+
+        `<b>${esc((gx.sym||'').replace(/USDT$/,''))} 期权走廊 <small class="mut">${esc(gx.expiryLabel||gx.expiry||'ALL')}</small></b>`+
+        `<div class="row" style="gap:4px">`+
+          `<div class="seg gx-cor-mode"><button type="button" data-gxm="gex" class="${mode==='gex'?'on':''}">GEX</button><button type="button" data-gxm="oi" class="${mode==='oi'?'on':''}">OI</button></div>`+
+          (isCrypto?`<button type="button" class="btn mini" data-gx-live="1" title="直连 Deribit 刷新实时期权链">↻</button>`:'')+
+        `</div>`+
+      `</div>`+
+      `<div class="gx-cor-kpis">`+
+        `<div><span>Net GEX</span><b class="${isPosG?'up':'down'}">${gx.netGex>=0?'+':''}${gx.netGex}M</b></div>`+
+        `<div title="${esc(slopeTip)}"><span>ATM IV</span><b>${ivTxt}</b><small class="${slopeCls}">${esc(slopeTxt)}</small></div>`+
+        `<div><span>25D RR</span><b class="${gx.rr25>0?'up':(gx.rr25<0?'down':'')}">${rrTxt}</b><small class="mut">P/C ${gx.pcr??'—'}</small></div>`+
+      `</div>`+
+      `<div class="gx-cor-list">${rowsHtml.join('')}</div>`+
+      termStrip+
+    `</div>`;
+  }
+
   root.GexState={
     get raw(){return GEX},
     EXPIRY_ENUM:GEX_EXPIRY_ENUM,
@@ -459,7 +619,8 @@
     NAS100_QQQ_SCALE,
     loadQuiet:gexLoadQuiet,of:gexOf,freshOf:gexFreshOf,sliceOf:gexSliceOf,
     refreshCryptoLive:gexRefreshCryptoLive,
-    computeGexScale,scaleGexMetrics,selectGexExpiryContracts,buildCryptoGexPackage
+    computeGexScale,scaleGexMetrics,selectGexExpiryContracts,buildCryptoGexPackage,
+    calcTermStructureIv,renderCorridorHtml
   };
 
   function isTradFiSymbol(sym){
@@ -858,6 +1019,7 @@
           `<div class="sk-gex-kpi"><span>Put Support 期权支撑墙</span><b class="down">$${fPrice(curGx.pw)}</b><small>基于当前有效未到期期权链</small></div>`+
           `<div class="sk-gex-kpi"><span>HVL 零 Gamma 翻转点</span><b style="color:${isPosG?'#ffd666':'#fb7185'}">${curGx.hvl?'$'+fPrice(curGx.hvl):'—'} | ${isPosG?'正Γ':'负Γ'} ${curGx.netGex>=0?'+':''}${curGx.netGex}M</b><small>${hvlSide}</small></div>`+
           `<div class="sk-gex-kpi"><span>25Δ 买卖区 & RR 偏度</span><b style="font-size:14px">${curGx.buy25?'买'+fPrice(curGx.buy25):'—'} / ${curGx.sell25?'卖'+fPrice(curGx.sell25):'—'}</b><small>25Δ RR: ${curGx.rr25!=null?(curGx.rr25>=0?'+':'')+curGx.rr25.toFixed(1)+'%':'—'}</small></div>`+
+          `<div class="sk-gex-kpi"><span>ATM IV & 期限结构</span><b style="color:${curGx.termSlopePct<0?'var(--down)':'var(--txt)'}">${curGx.atmIv!=null?curGx.atmIv.toFixed(1)+'%':'—'}</b><small>${curGx.termSlopePct!=null?(curGx.termSlopePct<0?`近端倒挂 ${curGx.termSlopePct.toFixed(1)}%`:`正常升水 +${curGx.termSlopePct.toFixed(1)}%`):`主交割 ${esc(curGx.mainExp||'近期汇总')} · MP ${curGx.maxPain?'$'+fPrice(curGx.maxPain):'—'}`}</small></div>`+
           `<div class="sk-gex-kpi"><span>主力交割日 & Max Pain</span><b style="color:var(--blue)">${curGx.maxPain?'$'+fPrice(curGx.maxPain):'—'}</b><small>主交割 ${esc(curGx.mainExp||'近期汇总')}</small></div>`+
         `</div>`
       ):(
@@ -878,8 +1040,9 @@
         kpiBody+
         `<div class="sk-gex-grid">`+
           `<div class="sk-gex-panel"><h4><span>各 Strike 多空 OI 分布 (绿=Call / 红=Put)</span><small class="mut">${gexUsable?'竖线：现价 / PutWall / HVL / CallWall':'快照过期不绘制历史墙位'}</small></h4><canvas id="skGexStrikeCv"></canvas></div>`+
-          `<div class="sk-gex-panel"><h4><span>各到期日 OI / Max Pain / GEX 墙明细</span><small class="mut">定位主交割日</small></h4>`+
-            `<div class="tblwrap"><table class="tbl" style="font-size:11.5px"><thead><tr><th>到期日</th><th>总OI</th><th>P/C比</th><th>MaxPain</th><th>CallWall</th><th>PutWall</th></tr></thead><tbody>${expRows}</tbody></table></div>`+
+          `<div class="sk-gex-panel"><h4><span>行权价走廊 (GEX / OI) & 到期明细</span><small class="mut">自动标示 Call/Put 墙 · Zero Γ · MaxPain</small></h4>`+
+            (gexUsable?renderCorridorHtml(curGx,{mode:STOCK.gexCorMode||'gex'}):'')+
+            `<div class="tblwrap" style="margin-top:8px"><table class="tbl" style="font-size:11.5px"><thead><tr><th>到期日</th><th>总OI</th><th>P/C比</th><th>MaxPain</th><th>CallWall</th><th>PutWall</th></tr></thead><tbody>${expRows}</tbody></table></div>`+
           `</div>`+
         `</div>`+
       `</details>`;
@@ -916,6 +1079,8 @@
     const gSel=$('#skGexSel');if(gSel)gSel.onchange=()=>{STOCK.gexSym=gSel.value;STOCK.userPickedGex=true;stockRender()};
     const gGo=$('#skGexGoBtn');if(gGo)gGo.onclick=()=>{if(typeof jumpSym==='function')jumpSym(STOCK.gexSym)};
     const gLive=$('#skGexLiveBtn');if(gLive)gLive.onclick=()=>gexRefreshCryptoLive();
+    host.querySelectorAll('#skGexFold [data-gxm]').forEach(b=>b.onclick=()=>{STOCK.gexCorMode=b.dataset.gxm;stockRender()});
+    host.querySelectorAll('#skGexFold [data-gx-live]').forEach(b=>b.onclick=()=>gexRefreshCryptoLive());
     host.querySelectorAll('[data-sk-gx]').forEach(b=>b.onclick=()=>{STOCK.gexSym=b.dataset.skGx;STOCK.userPickedGex=true;STOCK.gexOpen=true;stockRender()});
     const sq=$('#skSearch');
     if(sq)sq.oninput=()=>{
