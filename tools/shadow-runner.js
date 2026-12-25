@@ -176,11 +176,264 @@ function createRuntime(opts){
   }
   const decisionSrc=fs.readFileSync(path.join(ROOT,'decision.js'),'utf8');
   vm.runInContext(
-    decisionSrc.replace('  root.DECIDE=DECIDE;','  root.__daemon={ledgerSummary,saveLedger,saveRiskCfg,saveStudy21,allLedgerRecords,renderDaemonShadowCard,renderLedgerSection,renderStudy21Card,resolveLedgerView};\n  root.DECIDE=DECIDE;'),
+    decisionSrc.replace('  root.DECIDE=DECIDE;','  root.__daemon={ledgerSummary,saveLedger,saveRiskCfg,saveStudy21,saveCounterfactualLedger,saveResearchEvents,allLedgerRecords,renderDaemonShadowCard,renderLedgerSection,renderStudy21Card,resolveLedgerView};\n  root.DECIDE=DECIDE;'),
     ctx,
     {filename:'decision.js'}
   );
-  return {ctx,storage,Study21,MetaLabelCore};
+  return {ctx,storage,jget,Study21,MetaLabelCore};
+}
+
+/* ================= 被动只读 GEX / Hyperliquid 特征提取（零开单干预 · 零未来泄漏） ================= */
+const PASSIVE_DERIV_VERSION='passive-deriv-v1';
+const PASSIVE_GEX_MAX_AGE_MS=6*3600000;
+const PASSIVE_WHALE_MAX_AGE_MS=2*3600000;
+const PASSIVE_WHALE_BIAS_MIN_USD=50000;
+
+function pFin(x){return typeof x==='number'&&Number.isFinite(x)}
+
+function passiveGexMainExpUtcMs(row){
+  const exp=String(row?.mainExp||'');
+  const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(exp);
+  if(!m)return null;
+  const y=+m[1],mo=+m[2]-1,d=+m[3];
+  const isCrypto=String(row?.src||'').includes('Deribit')||/^(BTC|ETH|SOL|XRP|BNB|DOGE)USDT$/i.test(String(row?.sym||''));
+  return Date.UTC(y,mo,d,isCrypto?8:21,0,0);
+}
+
+function passiveWhaleNormBase(sym){
+  return String(sym||'').toUpperCase().replace(/-USD$/,'').replace(/USDT$/,'').replace(/^(1000000|10000|1000)/,'');
+}
+
+function passiveWhaleAvgEntry(c,side){
+  const preset=side==='L'?c?.wl?.avgLongPx:c?.wl?.avgShortPx;
+  if(pFin(preset)&&preset>0)return preset;
+  let num=0,den=0;
+  for(const h of (c?.holders||[])){
+    if(!h||h.s!==side)continue;
+    const ep=+h.e;if(!(ep>0))continue;
+    const w=Math.abs(+h.sz||0)>0?Math.abs(+h.sz):(+h.v>0?(+h.v/ep):0);
+    if(w>0){num+=w*ep;den+=w}
+  }
+  return den>0?+(num/den).toFixed(6):null;
+}
+
+function passiveWhaleNearLiqPx(c,side){
+  const cur=+c?.mark;
+  if(!(cur>0))return null;
+  const list=(c?.holders||[]).filter(h=>h&&h.s===side&&+h.lq>0&&(side==='L'?+h.lq<cur:+h.lq>cur));
+  if(!list.length)return null;
+  const best=list.reduce((a,b)=>Math.abs(+b.lq-cur)<Math.abs(+a.lq-cur)?b:a);
+  return +best.lq;
+}
+
+function computePassiveFlags(gexObj,whaleObj,side){
+  const dir=side==='long'?1:(side==='short'?-1:0);
+  const gexTermRegime=(gexObj&&pFin(gexObj.termSlopePct))
+    ?(gexObj.termSlopePct<=-5?'inverted':(gexObj.termSlopePct>=5?'contango':'flat'))
+    :null;
+  const gexSpotVsHvl=gexObj?.spotVsHvl||null;
+  const gexNetRegime=(gexObj&&pFin(gexObj.netGex))
+    ?(gexObj.netGex>0?'pos_gamma':(gexObj.netGex<0?'neg_gamma':'flat'))
+    :null;
+  const alignOf=netDelta=>{
+    if(!pFin(netDelta)||!dir)return null;
+    if(Math.abs(netDelta)<PASSIVE_WHALE_BIAS_MIN_USD)return 'neutral';
+    return (netDelta*dir)>0?'aligned':'counter';
+  };
+  const whaleBias4h=alignOf(whaleObj?.rb4h?.netDelta);
+  const whaleBias1h=alignOf(whaleObj?.rb1h?.netDelta);
+  let whaleCrowding=null;
+  if(whaleObj&&pFin(whaleObj.longPct)&&dir){
+    const lp=whaleObj.longPct;
+    whaleCrowding=dir>0
+      ?(lp>=60?'aligned_crowded':(lp<=40?'contrarian':'balanced'))
+      :(lp<=40?'aligned_crowded':(lp>=60?'contrarian':'balanced'));
+  }
+  return {gexTermRegime,gexSpotVsHvl,gexNetRegime,whaleBias4h,whaleBias1h,whaleCrowding};
+}
+
+function buildPassiveDerivativesIndex(gexSnap,whaleSnap,nowMs=Date.now()){
+  const gexMap=new Map();
+  const gexRootTs=(gexSnap&&pFin(+gexSnap.updatedAt)&&+gexSnap.updatedAt>0)?+gexSnap.updatedAt:0;
+  if(gexSnap&&Array.isArray(gexSnap.symbols)){
+    for(const s of gexSnap.symbols){
+      if(!s||!s.sym||s.aliasOf)continue;
+      const sym=String(s.sym).toUpperCase();
+      const obs=(s.updatedAt!==undefined&&s.updatedAt!==null&&pFin(+s.updatedAt)&&+s.updatedAt>0)?+s.updatedAt:gexRootTs;
+      gexMap.set(sym,{...s,sym,observedAt:obs});
+    }
+  }
+  const whaleMap=new Map();
+  const whaleObservedAt=(whaleSnap&&pFin(+whaleSnap.generatedAt)&&+whaleSnap.generatedAt>0)?+whaleSnap.generatedAt:0;
+  if(whaleSnap&&Array.isArray(whaleSnap.coins)){
+    for(const c of whaleSnap.coins){
+      if(!c||!c.coin)continue;
+      const base=passiveWhaleNormBase(c.coin);
+      if(base&&!whaleMap.has(base))whaleMap.set(base,c);
+    }
+  }
+  const rbWins=whaleSnap?.rebalance?.windows;
+  const whaleRebalanceWindows=(rbWins&&typeof rbWins==='object')
+    ?Object.fromEntries(Object.entries(rbWins).map(([k,w])=>[k,!!(w&&w.available)]))
+    :{};
+  const health={
+    mode:'read_only_post_admission_no_gating',
+    version:PASSIVE_DERIV_VERSION,
+    gexUpdatedAt:gexRootTs||null,
+    gexFresh:!!(gexRootTs>0&&gexRootTs<=nowMs&&nowMs-gexRootTs<=PASSIVE_GEX_MAX_AGE_MS),
+    gexSymbolCount:gexMap.size,
+    whaleGeneratedAt:whaleObservedAt||null,
+    whaleFresh:!!(whaleObservedAt>0&&whaleObservedAt<=nowMs&&nowMs-whaleObservedAt<=PASSIVE_WHALE_MAX_AGE_MS),
+    whaleCoinCount:whaleMap.size,
+    whaleHistoryHours:pFin(+whaleSnap?.rebalance?.historyHours)?+whaleSnap.rebalance.historyHours:0,
+    whaleRebalanceWindows
+  };
+  return {gexMap,whaleMap,gexRootTs,whaleObservedAt,health};
+}
+
+function extractPassiveFeaturesForTrade(trade,passiveIdx,nowMs=Date.now()){
+  if(!trade||!passiveIdx)return null;
+  const sym=String(trade.sym||trade.symbol||'').toUpperCase();
+  if(!sym)return null;
+  const side=trade.side==='short'?'short':(trade.side==='long'?'long':null);
+  const refTs=(pFin(trade.openedAt)&&trade.openedAt>0)?trade.openedAt
+    :((pFin(trade.observedAt)&&trade.observedAt>0)?trade.observedAt
+    :((pFin(trade.signalAt)&&trade.signalAt>0)?trade.signalAt:nowMs));
+  const refPx=(pFin(trade.entry)&&trade.entry>0)?trade.entry:null;
+  const pctDist=(lv,base)=>(pFin(lv)&&lv>0&&pFin(base)&&base>0)?+(((lv/base)-1)*100).toFixed(3):null;
+
+  let gexObj=null;
+  const gx=passiveIdx.gexMap?.get(sym)||null;
+  if(gx&&!gx.aliasOf){
+    const obs=Number(gx.observedAt);
+    const expMs=passiveGexMainExpUtcMs(gx);
+    if(pFin(obs)&&obs>0&&obs<=refTs&&(refTs-obs)<=PASSIVE_GEX_MAX_AGE_MS&&(expMs===null||expMs>refTs)){
+      const spot=pFin(+gx.spot)&&+gx.spot>0?+gx.spot:null;
+      const pxBase=refPx||spot;
+      const spotRef=spot||refPx;
+      const hvl=pFin(+gx.hvl)&&+gx.hvl>0?+gx.hvl:null;
+      const cw=pFin(+gx.cw)&&+gx.cw>0?+gx.cw:null;
+      const pw=pFin(+gx.pw)&&+gx.pw>0?+gx.pw:null;
+      const maxPain=pFin(+gx.maxPain)&&+gx.maxPain>0?+gx.maxPain:null;
+      gexObj={
+        observedAt:obs,
+        ageMin:+((refTs-obs)/60000).toFixed(1),
+        src:String(gx.src||''),
+        mainExp:gx.mainExp||null,
+        spot,
+        netGex:pFin(+gx.netGex)?+gx.netGex:null,
+        cw,pw,hvl,maxPain,
+        buy25:pFin(+gx.buy25)&&+gx.buy25>0?+gx.buy25:null,
+        sell25:pFin(+gx.sell25)&&+gx.sell25>0?+gx.sell25:null,
+        rr25:pFin(+gx.rr25)?+gx.rr25:null,
+        pcr:pFin(+gx.pcr)?+gx.pcr:null,
+        atmIv:pFin(+gx.atmIv)?+gx.atmIv:null,
+        nearExp:gx.nearExp||null,
+        nearIv:pFin(+gx.nearIv)?+gx.nearIv:null,
+        farExp:gx.farExp||null,
+        farIv:pFin(+gx.farIv)?+gx.farIv:null,
+        termSlopePct:pFin(+gx.termSlopePct)?+gx.termSlopePct:null,
+        spotVsHvl:(spotRef&&hvl)?(spotRef>=hvl?'above':'below'):null,
+        distCwPct:pctDist(cw,pxBase),
+        distPwPct:pctDist(pw,pxBase),
+        distMaxPainPct:pctDist(maxPain,pxBase)
+      };
+    }
+  }
+
+  let whaleObj=null;
+  const base=passiveWhaleNormBase(sym||trade.base||'');
+  const wc=base?(passiveIdx.whaleMap?.get(base)||null):null;
+  const wObs=Number(passiveIdx.whaleObservedAt);
+  if(wc&&pFin(wObs)&&wObs>0&&wObs<=refTs&&(refTs-wObs)<=PASSIVE_WHALE_MAX_AGE_MS){
+    const mark=pFin(+wc.mark)&&+wc.mark>0?+wc.mark:null;
+    const pxBase=refPx||mark;
+    const vL=pFin(+wc.wl?.vL)?+wc.wl.vL:0;
+    const vS=pFin(+wc.wl?.vS)?+wc.wl.vS:0;
+    const tot=vL+vS;
+    const longPct=tot>0?+(vL/tot*100).toFixed(2):null;
+    const avgLongPx=passiveWhaleAvgEntry(wc,'L');
+    const avgShortPx=passiveWhaleAvgEntry(wc,'S');
+    const pickRb=(rbWin,withTop)=>{
+      if(!rbWin||typeof rbWin!=='object')return null;
+      const out={
+        netDelta:pFin(+rbWin.netDelta)?Math.round(+rbWin.netDelta):null,
+        lAdd:pFin(+rbWin.lAdd)?Math.round(+rbWin.lAdd):0,
+        lSub:pFin(+rbWin.lSub)?Math.round(+rbWin.lSub):0,
+        sAdd:pFin(+rbWin.sAdd)?Math.round(+rbWin.sAdd):0,
+        sSub:pFin(+rbWin.sSub)?Math.round(+rbWin.sSub):0,
+        whalesChanged:pFin(+rbWin.whalesChanged)?Math.round(+rbWin.whalesChanged):0,
+        spanMin:pFin(+rbWin.spanMin)?+(+rbWin.spanMin).toFixed(1):null
+      };
+      if(withTop){
+        out.topLongAddPx=pFin(+rbWin.topLongAdd?.px)?+rbWin.topLongAdd.px:null;
+        out.topLongAddUsd=pFin(+rbWin.topLongAdd?.v)?Math.round(+rbWin.topLongAdd.v):null;
+        out.topShortAddPx=pFin(+rbWin.topShortAdd?.px)?+rbWin.topShortAdd.px:null;
+        out.topShortAddUsd=pFin(+rbWin.topShortAdd?.v)?Math.round(+rbWin.topShortAdd.v):null;
+      }
+      return out;
+    };
+    whaleObj={
+      observedAt:wObs,
+      ageMin:+((refTs-wObs)/60000).toFixed(1),
+      coin:String(wc.coin||base),
+      mark,
+      longPct,
+      vL:Math.round(vL),
+      vS:Math.round(vS),
+      cov:(pFin(+wc.oi)&&+wc.oi>0&&tot>0)?+(tot/+wc.oi*100).toFixed(2):null,
+      avgLongPx,
+      avgShortPx,
+      distAvgLongPct:pctDist(avgLongPx,pxBase),
+      distAvgShortPct:pctDist(avgShortPx,pxBase),
+      nearLongPx:passiveWhaleNearLiqPx(wc,'L'),
+      nearShortPx:passiveWhaleNearLiqPx(wc,'S'),
+      rb1h:pickRb(wc.rebalance?.['1h'],true),
+      rb4h:pickRb(wc.rebalance?.['4h'],true),
+      rb24h:pickRb(wc.rebalance?.['24h'],false)
+    };
+  }
+
+  if(!gexObj&&!whaleObj)return null;
+  return {
+    version:PASSIVE_DERIV_VERSION,
+    mode:'read_only_no_gating',
+    capturedAt:nowMs,
+    gex:gexObj,
+    whale:whaleObj,
+    flags:computePassiveFlags(gexObj,whaleObj,side)
+  };
+}
+
+function mergePassiveFeatures(existing,incoming,side){
+  if(!incoming)return existing||null;
+  if(!existing)return incoming;
+  const gex=existing.gex||incoming.gex||null;
+  const whale=existing.whale||incoming.whale||null;
+  if(!gex&&!whale)return null;
+  return {
+    version:PASSIVE_DERIV_VERSION,
+    mode:'read_only_no_gating',
+    capturedAt:existing.capturedAt||incoming.capturedAt||Date.now(),
+    gex,
+    whale,
+    flags:computePassiveFlags(gex,whale,side)
+  };
+}
+
+function stampNewPassiveRecords(records,beforeIds,idKey,passiveIdx,nowMs){
+  if(!Array.isArray(records)||!passiveIdx)return 0;
+  let stamped=0;
+  for(const rec of records){
+    if(!rec)continue;
+    const id=rec[idKey];
+    if(id&&beforeIds&&beforeIds.has(id))continue;
+    const pf=extractPassiveFeaturesForTrade(rec,passiveIdx,nowMs);
+    if(!pf)continue;
+    const merged=mergePassiveFeatures(rec.passiveFeatures,pf,rec.side);
+    if(merged){rec.passiveFeatures=merged;stamped++}
+  }
+  return stamped;
 }
 
 function slimTrade(t){
@@ -203,6 +456,7 @@ function slimTrade(t){
     freezeEpoch:fin(t.freezeEpoch)?t.freezeEpoch:null,
     regime:t.regime||t.marketState?.ltf?.key||'unknown',
     marketState:t.marketState?JSON.parse(JSON.stringify(t.marketState)):null,
+    passiveFeatures:t.passiveFeatures?JSON.parse(JSON.stringify(t.passiveFeatures)):null,
     sameBarFillTp1Ambiguous:!!t.sameBarFillTp1Ambiguous,
     sameBarAmbiguityReason:t.sameBarAmbiguityReason||null,
     note:t.note||''
@@ -293,7 +547,8 @@ function buildSnapshot(runtime,meta){
     inputHealth:{
       runtime:'headless_node',
       unavailableBrowserModules:['capview','whale','gex'],
-      note:'无头守护仅运行加密永续引擎，不加载浏览器端市值/巨鲸/GEX模块；外部快照过期时优先拉取 data 分支'
+      passiveDerivatives:meta.passiveDerivatives||null,
+      note:'无头守护仅运行加密永续决策引擎，不将 HL 巨鲸或新衍生品接入评分/门控；新开单后会以只读方式随单冻结因果有效的 GEX/HL 被动特征'
     },
     policy:{
       policySha256:policySha,
@@ -392,6 +647,10 @@ async function runCycle(cfg,overrides={}){
   ctx.__daemon.saveRiskCfg();
 
   const beforeS21=(D.study21||[]).length;
+  const beforeMainIds=new Set((D.ledger||[]).map(t=>t&&t.id).filter(Boolean));
+  const beforeS21Ids=new Set((D.study21||[]).map(t=>t&&t.id).filter(Boolean));
+  const beforeCfIds=new Set((D.counterfactualLedger||[]).map(t=>t&&t.id).filter(Boolean));
+  const beforeResIds=new Set((D.researchEvents||[]).map(t=>t&&t.eventId).filter(Boolean));
   if(cfg.auditOnly){
     await ctx.auditLedgerTrades(false);
   }else{
@@ -401,6 +660,37 @@ async function runCycle(cfg,overrides={}){
   if(D.err&&((D.ledger||[]).some(t=>t.status==='open'||t.status==='pending')||(D.study21||[]).some(t=>t.status==='open'||t.status==='pending'))){
     await ctx.auditLedgerTrades(false);
   }
+  /* 只读被动记录 GEX / HL 调仓特征：严格在 decideScan 决策完成之后、仅对本轮新生成的记录打标，
+     不改动任何现有开单规则/评分/门控/政策指纹，也不回填历史旧单；快照离线时静默降级绝不报错 */
+  let passiveDerivatives=null;
+  if(!cfg.auditOnly||overrides.passiveSnapshots){
+    try{
+      const nowPassive=Date.now();
+      let gexSnap=null,whaleSnap=null;
+      if(overrides.passiveSnapshots){
+        gexSnap=overrides.passiveSnapshots.gex||null;
+        whaleSnap=overrides.passiveSnapshots.whale||null;
+      }else{
+        [gexSnap,whaleSnap]=await Promise.all([
+          runtime.jget('gex-snapshot.json',10000).catch(()=>null),
+          runtime.jget('hl-whale-cache.json',10000).catch(()=>null)
+        ]);
+      }
+      const pIdx=buildPassiveDerivativesIndex(gexSnap,whaleSnap,nowPassive);
+      const mainStamped=stampNewPassiveRecords(D.ledger,beforeMainIds,'id',pIdx,nowPassive);
+      const s21Stamped=stampNewPassiveRecords(D.study21,beforeS21Ids,'id',pIdx,nowPassive);
+      const cfStamped=stampNewPassiveRecords(D.counterfactualLedger,beforeCfIds,'id',pIdx,nowPassive);
+      const resStamped=stampNewPassiveRecords(D.researchEvents,beforeResIds,'eventId',pIdx,nowPassive);
+      if(cfStamped>0&&typeof ctx.__daemon.saveCounterfactualLedger==='function')ctx.__daemon.saveCounterfactualLedger();
+      if(resStamped>0&&typeof ctx.__daemon.saveResearchEvents==='function')ctx.__daemon.saveResearchEvents();
+      passiveDerivatives={
+        ...pIdx.health,
+        stampedThisCycle:{main:mainStamped,study21:s21Stamped,counterfactual:cfStamped,research:resStamped}
+      };
+    }catch(_){
+      passiveDerivatives={mode:'read_only_post_admission_no_gating',version:PASSIVE_DERIV_VERSION,error:'passive_capture_failed'};
+    }
+  }
   ctx.__daemon.saveLedger();
   ctx.__daemon.saveStudy21();
   const afterS21=(D.study21||[]).length;
@@ -408,7 +698,8 @@ async function runCycle(cfg,overrides={}){
   const finishedAt=Date.now();
   const snap=buildSnapshot(runtime,{
     startedAt,finishedAt,auditOnly:cfg.auditOnly,
-    newStudy21Added:Math.max(0,afterS21-beforeS21),runsTotal
+    newStudy21Added:Math.max(0,afterS21-beforeS21),runsTotal,
+    passiveDerivatives
   });
 
   if(!overrides.noWrite){
@@ -498,4 +789,4 @@ if(require.main===module){
   });
 }
 
-module.exports={parseArgs,createRuntime,runCycle,buildSnapshot,loadStateFile,selfTest};
+module.exports={parseArgs,createRuntime,runCycle,buildSnapshot,loadStateFile,selfTest,buildPassiveDerivativesIndex,extractPassiveFeaturesForTrade,slimTrade};

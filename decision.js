@@ -528,6 +528,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       netR:null,pnlUsd:null,
       direction1h:null,direction4h:null,direction48h:null
     };
+    const passiveEv=captureBrowserPassiveFeatures(plan.sym,plan.side,plan.entry,now);
+    if(passiveEv)rec.passiveFeatures=passiveEv;
     const idx=DECIDE.researchEvents.findIndex(x=>x&&x.eventId===evId);
     if(idx>=0)DECIDE.researchEvents[idx]=rec;
     else DECIDE.researchEvents.unshift(rec);
@@ -2779,6 +2781,107 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     };
   }
 
+  /* 只读被动衍生品快照采集（零网络请求、零开单门控、零政策指纹影响、严格 obs <= refTs 防未来泄漏） */
+  function captureBrowserPassiveFeatures(sym,side,entry,refTs){
+    const s=String(sym||'').toUpperCase();
+    if(!s)return null;
+    const ts=fin(refTs)&&refTs>0?refTs:Date.now();
+    const refPx=(fin(entry)&&entry>0)?entry:null;
+    const pctDist=(lv,base)=>(fin(lv)&&lv>0&&fin(base)&&base>0)?+(((lv/base)-1)*100).toFixed(3):null;
+    let gexObj=null;
+    if(typeof GexState!=='undefined'&&typeof GexState.freshOf==='function'){
+      const gx=GexState.freshOf(s,6*3600000,ts);
+      const obs=Number(gx?.updatedAt);
+      if(gx&&!gx.aliasOf&&fin(obs)&&obs>0&&obs<=ts&&(ts-obs)<=6*3600000){
+        const spot=fin(+gx.spot)&&+gx.spot>0?+gx.spot:null;
+        const pxBase=refPx||spot,spotRef=spot||refPx;
+        const hvl=fin(+gx.hvl)&&+gx.hvl>0?+gx.hvl:null;
+        const cw=fin(+gx.cw)&&+gx.cw>0?+gx.cw:null;
+        const pw=fin(+gx.pw)&&+gx.pw>0?+gx.pw:null;
+        const maxPain=fin(+gx.maxPain)&&+gx.maxPain>0?+gx.maxPain:null;
+        gexObj={
+          observedAt:obs,ageMin:+((ts-obs)/60000).toFixed(1),
+          src:String(gx.src||''),mainExp:gx.mainExp||null,spot,
+          netGex:fin(+gx.netGex)?+gx.netGex:null,cw,pw,hvl,maxPain,
+          buy25:fin(+gx.buy25)&&+gx.buy25>0?+gx.buy25:null,
+          sell25:fin(+gx.sell25)&&+gx.sell25>0?+gx.sell25:null,
+          rr25:fin(+gx.rr25)?+gx.rr25:null,pcr:fin(+gx.pcr)?+gx.pcr:null,
+          atmIv:fin(+gx.atmIv)?+gx.atmIv:null,
+          nearExp:gx.nearExp||null,nearIv:fin(+gx.nearIv)?+gx.nearIv:null,
+          farExp:gx.farExp||null,farIv:fin(+gx.farIv)?+gx.farIv:null,
+          termSlopePct:fin(+gx.termSlopePct)?+gx.termSlopePct:null,
+          spotVsHvl:(spotRef&&hvl)?(spotRef>=hvl?'above':'below'):null,
+          distCwPct:pctDist(cw,pxBase),distPwPct:pctDist(pw,pxBase),distMaxPainPct:pctDist(maxPain,pxBase)
+        };
+      }
+    }
+    let whaleObj=null;
+    if(typeof whaleGetCoinSummary==='function'&&typeof WHALE!=='undefined'&&WHALE&&WHALE.data){
+      const wObs=Number(WHALE.data.generatedAt);
+      if(fin(wObs)&&wObs>0&&wObs<=ts&&(ts-wObs)<=2*3600000){
+        const ws=whaleGetCoinSummary(s);
+        if(ws){
+          const mark=fin(+ws.mark)&&+ws.mark>0?+ws.mark:null;
+          const pxBase=refPx||mark;
+          const vL=fin(+ws.wl?.vL)?+ws.wl.vL:0,vS=fin(+ws.wl?.vS)?+ws.wl.vS:0;
+          const pickRb=(rbWin,withTop)=>{
+            if(!rbWin||typeof rbWin!=='object')return null;
+            const out={
+              netDelta:fin(+rbWin.netDelta)?Math.round(+rbWin.netDelta):null,
+              lAdd:fin(+rbWin.lAdd)?Math.round(+rbWin.lAdd):0,
+              lSub:fin(+rbWin.lSub)?Math.round(+rbWin.lSub):0,
+              sAdd:fin(+rbWin.sAdd)?Math.round(+rbWin.sAdd):0,
+              sSub:fin(+rbWin.sSub)?Math.round(+rbWin.sSub):0,
+              whalesChanged:fin(+rbWin.whalesChanged)?Math.round(+rbWin.whalesChanged):0,
+              spanMin:fin(+rbWin.spanMin)?+(+rbWin.spanMin).toFixed(1):null
+            };
+            if(withTop){
+              out.topLongAddPx=fin(+rbWin.topLongAdd?.px)?+rbWin.topLongAdd.px:null;
+              out.topLongAddUsd=fin(+rbWin.topLongAdd?.v)?Math.round(+rbWin.topLongAdd.v):null;
+              out.topShortAddPx=fin(+rbWin.topShortAdd?.px)?+rbWin.topShortAdd.px:null;
+              out.topShortAddUsd=fin(+rbWin.topShortAdd?.v)?Math.round(+rbWin.topShortAdd.v):null;
+            }
+            return out;
+          };
+          whaleObj={
+            observedAt:wObs,ageMin:+((ts-wObs)/60000).toFixed(1),
+            coin:String(ws.coin||ws.base||''),mark,
+            longPct:fin(ws.longPct)?+ws.longPct.toFixed(2):null,
+            vL:Math.round(vL),vS:Math.round(vS),cov:null,
+            avgLongPx:fin(ws.avgLongPx)?ws.avgLongPx:null,
+            avgShortPx:fin(ws.avgShortPx)?ws.avgShortPx:null,
+            distAvgLongPct:pctDist(ws.avgLongPx,pxBase),
+            distAvgShortPct:pctDist(ws.avgShortPx,pxBase),
+            nearLongPx:fin(ws.nearLongPx)?ws.nearLongPx:null,
+            nearShortPx:fin(ws.nearShortPx)?ws.nearShortPx:null,
+            rb1h:pickRb(ws.rebalance?.['1h'],true),
+            rb4h:pickRb(ws.rebalance?.['4h'],true),
+            rb24h:pickRb(ws.rebalance?.['24h'],false)
+          };
+        }
+      }
+    }
+    if(!gexObj&&!whaleObj)return null;
+    const dir=side==='long'?1:(side==='short'?-1:0);
+    const alignOf=nd=>(!fin(nd)||!dir)?null:(Math.abs(nd)<50000?'neutral':((nd*dir)>0?'aligned':'counter'));
+    const whaleCrowding=(whaleObj&&fin(whaleObj.longPct)&&dir)
+      ?(dir>0?(whaleObj.longPct>=60?'aligned_crowded':(whaleObj.longPct<=40?'contrarian':'balanced'))
+        :(whaleObj.longPct<=40?'aligned_crowded':(whaleObj.longPct>=60?'contrarian':'balanced')))
+      :null;
+    return {
+      version:'passive-deriv-v1',mode:'read_only_no_gating',capturedAt:ts,
+      gex:gexObj,whale:whaleObj,
+      flags:{
+        gexTermRegime:(gexObj&&fin(gexObj.termSlopePct))?(gexObj.termSlopePct<=-5?'inverted':(gexObj.termSlopePct>=5?'contango':'flat')):null,
+        gexSpotVsHvl:gexObj?.spotVsHvl||null,
+        gexNetRegime:(gexObj&&fin(gexObj.netGex))?(gexObj.netGex>0?'pos_gamma':(gexObj.netGex<0?'neg_gamma':'flat')):null,
+        whaleBias4h:alignOf(whaleObj?.rb4h?.netDelta),
+        whaleBias1h:alignOf(whaleObj?.rb1h?.netDelta),
+        whaleCrowding
+      }
+    };
+  }
+
   /* P1-N1 统一最终入账门：所有自动扫描、自动模式补录、手动加入与作战室返回路径必须经此唯一门禁。
      临写账前依次校验：1) 几何与方向合法性；2) 市价源时钟与计划时钟；3) 政策指纹/模型同快照一致性；
      4) 按当前 sizingMode/margin/leverage/cost/maxLoss 重算仓位与含费风险，fixed_margin 严格阻断 >maxLoss；
@@ -2942,6 +3045,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
       note:(isAutoShadow?'[自动前向验真] ':'')+(execMode==='market'?`市价建仓盯盘中（达TP1平${tp1PctLabel}%推保本）`:'限价挂单等待回踩确认成交')
     };
     if(frozenState)rec.marketState=frozenState;
+    const passiveSnap=captureBrowserPassiveFeatures(plan.sym,side,plan.entry,now);
+    if(passiveSnap)rec.passiveFeatures=passiveSnap;
     DECIDE.ledger.unshift(rec);
     saveLedger();
     const okRes={ok:true,reason:'admitted',isAutoShadow,record:rec,sizing:sz,policySha256:rec.policySha256};
@@ -3019,6 +3124,8 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         note:'[门控反事实纸面观察 · 未建仓] 1h high/trend 拦截信号纸面追踪中'
       };
       if(frozenState)rec.marketState=frozenState;
+      const passiveCf=captureBrowserPassiveFeatures(plan.sym,plan.side,plan.entry,now);
+      if(passiveCf)rec.passiveFeatures=passiveCf;
       DECIDE.counterfactualLedger.unshift(rec);
       added++;
     }
@@ -3676,7 +3783,10 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         const now21=Date.now(),rows21=[];
         for(const p of div.plans){
           const sz21=calcSizing(p);
-          rows21.push(...Study21.createRows(p,now21,DECIDE.style,scanPolicySha,sz21?{...sz21,freezeEpoch:DECIDE.freezeEpoch}:{freezeEpoch:DECIDE.freezeEpoch}));
+          const created=Study21.createRows(p,now21,DECIDE.style,scanPolicySha,sz21?{...sz21,freezeEpoch:DECIDE.freezeEpoch}:{freezeEpoch:DECIDE.freezeEpoch});
+          const passive21=captureBrowserPassiveFeatures(p.sym,p.side,p.entry,now21);
+          if(passive21)for(const r21 of created)if(r21&&!r21.passiveFeatures)r21.passiveFeatures=JSON.parse(JSON.stringify(passive21));
+          rows21.push(...created);
         }
         const merged=Study21.append(DECIDE.study21,rows21);
         if(merged.added){DECIDE.study21=merged.next;saveStudy21()}

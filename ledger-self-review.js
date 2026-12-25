@@ -322,6 +322,27 @@
       usdPf:cfSummary.usdPf
     };
 
+    /* 5b) 被动只读 GEX / Hyperliquid 衍生品观察分层（严格只读描述，绝不影响 readiness/stage 或触发调参告警） */
+    const pfTrades=closedAll.filter(t=>t&&t.passiveFeatures&&t.passiveFeatures.version==='passive-deriv-v1');
+    const pfGexTrades=pfTrades.filter(t=>t.passiveFeatures.gex);
+    const pfWhaleTrades=pfTrades.filter(t=>t.passiveFeatures.whale);
+    const labelTerm=v=>v==='inverted'?'近端IV倒挂 (≤-5%)':(v==='contango'?'正常升水 (≥+5%)':(v==='flat'?'期限平坦 (-5%~+5%)':'无IV期限数据'));
+    const labelHvl=v=>v==='above'?'现价在 HVL 上方':(v==='below'?'现价在 HVL 下方':'无HVL数据');
+    const labelWhBias=v=>v==='aligned'?'HL大户调仓同向 (≥$50K)':(v==='counter'?'HL大户调仓逆向 (≥$50K)':(v==='neutral'?'HL大户调仓中性 (<$50K)':'无调仓窗口数据'));
+    const passiveFactorAudit={
+      version:'passive-deriv-v1',
+      mode:'read_only_descriptive',
+      coveredCnt:pfTrades.length,
+      totalClosedCnt:closedAll.length,
+      gexCoveredCnt:pfGexTrades.length,
+      whaleCoveredCnt:pfWhaleTrades.length,
+      byGexTermRegime:groupByKey(pfGexTrades.filter(t=>t.passiveFeatures.flags&&t.passiveFeatures.flags.gexTermRegime),t=>labelTerm(t.passiveFeatures.flags.gexTermRegime)),
+      byGexSpotVsHvl:groupByKey(pfGexTrades.filter(t=>t.passiveFeatures.flags&&t.passiveFeatures.flags.gexSpotVsHvl),t=>labelHvl(t.passiveFeatures.flags.gexSpotVsHvl)),
+      byWhaleBias4h:groupByKey(pfWhaleTrades.filter(t=>t.passiveFeatures.flags&&t.passiveFeatures.flags.whaleBias4h),t=>labelWhBias(t.passiveFeatures.flags.whaleBias4h)),
+      byWhaleBias1h:groupByKey(pfWhaleTrades.filter(t=>t.passiveFeatures.flags&&t.passiveFeatures.flags.whaleBias1h),t=>labelWhBias(t.passiveFeatures.flags.whaleBias1h)),
+      note:'仅被动只读观察分层，未参与任何开单评分或门控；单组样本未满 30 笔严禁据此调参'
+    };
+
     /* 6) UTC 日块 Bootstrap 置信区间（当前政策优先，不足时另报全量参考） */
     const bootCurrent=utcDayBlockBootstrap(closedCur,t=>t.realizedR);
     const bootAll=utcDayBlockBootstrap(closedAll,t=>t.realizedR);
@@ -466,6 +487,7 @@
       closedDetails,
       openSnapshot,
       counterfactualAudit,
+      passiveFactorAudit,
       findings
     };
   }
@@ -526,6 +548,15 @@
       ``,
       `## ${missedRows.length?'6':'5'}. 在途持仓观察（未计入已结战绩）`,
       ...(a.openSnapshot.length?a.openSnapshot.map(o=>`- ${o.base} ${o.side==='long'?'多':'空'} ${o.leverage}x ${o.execMode==='limit'?'限':'市'} (${o.status})：SL -${o.stopPct??'—'}% · 浮动 ${o.floatUsd>=0?'+$':'-$'}${Math.abs(Math.round(o.floatUsd))} (${o.floatR>=0?'+':''}${o.floatR}R)`):['- 当前无在途持仓']),
+      ...(a.passiveFactorAudit&&a.passiveFactorAudit.coveredCnt>0?[
+        ``,
+        `## ${missedRows.length?'7':'6'}. 被动衍生品只读观察分层（未参与开单 · 覆盖 ${a.passiveFactorAudit.coveredCnt}/${a.passiveFactorAudit.totalClosedCnt} 笔）`,
+        ...a.passiveFactorAudit.byGexTermRegime.map(g=>`- GEX期限「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd}`),
+        ...a.passiveFactorAudit.byGexSpotVsHvl.map(g=>`- GEX位置「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd}`),
+        ...a.passiveFactorAudit.byWhaleBias4h.map(g=>`- HL 4h「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd}`),
+        ...a.passiveFactorAudit.byWhaleBias1h.map(g=>`- HL 1h「${g.key}」：n=${g.n} · 胜率 ${g.wr}% · 均 ${g.meanNetR}R · 美元 $${g.totUsd}`),
+        `- 说明：${a.passiveFactorAudit.note}`
+      ]:[]),
       ``,
       `> 使用说明：将本复盘包直接发送给 AI 助手，即可结合离线 \`offline-validator.py\` 多政策配对验证开展下一轮代码迭代（改后生成新 \`policySha256\` 与 \`freezeEpoch\`）。`
     ];
@@ -542,6 +573,19 @@
       return `<li style="margin:4px 0;line-height:1.45"><b style="color:${col}">${esc(f.title)}</b><br><span class="mut">证据：${esc(f.evidence)} · ${esc(f.suggestion)}</span></li>`;
     }).join('');
     const tagRow=a.breakdowns.byTag.slice(0,5).map(g=>`<span class="dc-setup-tag" style="margin:0;font-size:11px">${esc(g.key)}: ${g.n}笔 · 胜率${g.wr}% · ${g.meanNetR>=0?'+':''}${g.meanNetR}R · $${Math.round(g.totUsd)}</span>`).join('');
+    const pfa=a.passiveFactorAudit;
+    const pfGroups=pfa&&pfa.coveredCnt>0?[
+      ...pfa.byGexTermRegime.map(g=>({grp:'GEX期限',g})),
+      ...pfa.byGexSpotVsHvl.map(g=>({grp:'HVL位置',g})),
+      ...pfa.byWhaleBias4h.map(g=>({grp:'HL 4h',g})),
+      ...pfa.byWhaleBias1h.map(g=>({grp:'HL 1h',g}))
+    ]:[];
+    const pfHtml=pfa&&pfa.coveredCnt>0
+      ?`<details style="margin-top:6px;font-size:11px"><summary class="mut" style="cursor:pointer">🛰️ 被动 GEX/HL 观察分层（只读 · 已覆盖 ${pfa.coveredCnt}/${pfa.totalClosedCnt} 笔 · 未参与开单门控）</summary>`+
+        `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:5px">`+
+          (pfGroups.length?pfGroups.map(({grp,g})=>`<span class="dc-setup-tag" style="margin:0;font-size:10.5px">${esc(grp)}·${esc(g.key)}: ${g.n}笔 · 胜率${g.wr}% · ${g.meanNetR>=0?'+':''}${g.meanNetR}R</span>`).join(''):`<span class="mut">已记录基础 GEX/HL 均价与多空占比，等待 1h/4h 调仓或期限倒挂样本积累</span>`)+
+        `</div></details>`
+      :'';
     return `<div style="margin-top:8px;padding:8px 10px;background:rgba(13,18,28,.65);border:1px solid var(--line);border-radius:8px" id="dcSelfReviewBox">`+
       `<div class="row" style="justify-content:space-between;gap:6px;flex-wrap:wrap;align-items:center">`+
         `<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">`+
@@ -553,6 +597,7 @@
       `</div>`+
       (polLine?`<p class="mut" style="margin:4px 0 0;font-size:11px">当前冻结政策：${esc(polLine)}</p>`:'')+
       (tagRow?`<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:6px"><span class="mut" style="font-size:11px">战法归因：</span>${tagRow}</div>`:'')+
+      pfHtml+
       `<ul style="margin:6px 0 0 16px;padding:0;font-size:11.5px">${findHtml}</ul>`+
     `</div>`;
   }
