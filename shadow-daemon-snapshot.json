@@ -2,12 +2,12 @@
   "schema": "oi-shadow-daemon-v1",
   "source": "tokyo-systemd-shadow-runner",
   "mode": "paper_shadow_only_no_live_orders",
-  "updatedAt": 1798211766592,
-  "updatedAtIso": "2026-12-25T15:16:06.592Z",
+  "updatedAt": 1798212673068,
+  "updatedAtIso": "2026-12-25T15:31:13.068Z",
   "run": {
-    "startedAt": 1798211764401,
-    "finishedAt": 1798211766592,
-    "durationMs": 2191,
+    "startedAt": 1798212670943,
+    "finishedAt": 1798212673068,
+    "durationMs": 2125,
     "auditOnly": false,
     "style": "swing",
     "scope": "crypto",
@@ -19,15 +19,15 @@
     "microVetoed": 0,
     "plansFound": 1,
     "newMainAdded": 0,
-    "newStudy21Added": 2,
-    "auditActive": 11,
-    "auditComplete": 11,
+    "newStudy21Added": 0,
+    "auditActive": 8,
+    "auditComplete": 8,
     "auditWaiting": 0,
     "auditFailed": 0,
     "auditErrors": [],
-    "lastAuditedBarEnd": 1798211699999,
+    "lastAuditedBarEnd": 1798212599999,
     "err": "",
-    "runsTotal": 1041
+    "runsTotal": 1042
   },
   "inputHealth": {
     "runtime": "headless_node",
@@ -36,7 +36,29 @@
       "whale",
       "gex"
     ],
-    "note": "无头守护仅运行加密永续引擎，不加载浏览器端市值/巨鲸/GEX模块；外部快照过期时优先拉取 data 分支"
+    "passiveDerivatives": {
+      "mode": "read_only_post_admission_no_gating",
+      "version": "passive-deriv-v1",
+      "gexUpdatedAt": 1798212566832,
+      "gexFresh": true,
+      "gexSymbolCount": 59,
+      "whaleGeneratedAt": 1798209930605,
+      "whaleFresh": true,
+      "whaleCoinCount": 49,
+      "whaleHistoryHours": 1,
+      "whaleRebalanceWindows": {
+        "1h": false,
+        "4h": false,
+        "24h": false
+      },
+      "stampedThisCycle": {
+        "main": 0,
+        "study21": 0,
+        "counterfactual": 0,
+        "research": 0
+      }
+    },
+    "note": "无头守护仅运行加密永续决策引擎，不将 HL 巨鲸或新衍生品接入评分/门控；新开单后会以只读方式随单冻结因果有效的 GEX/HL 被动特征"
   },
   "policy": {
     "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
@@ -141,7 +163,7 @@
   },
   "mainSelfReview": {
     "schemaVersion": "self-review-v2",
-    "generatedAt": "2026-12-25T15:16:06.610Z",
+    "generatedAt": "2026-12-25T15:31:13.084Z",
     "currentPolicySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
     "policySnapshot": {
       "policySchemaVersion": 3,
@@ -805,8 +827,8 @@
         "sizingMode": "fixed_margin",
         "assetClass": "加密核心主流",
         "stopPct": 1.78,
-        "floatR": 0.74,
-        "floatUsd": 69.43,
+        "floatR": 0.73,
+        "floatUsd": 68.49,
         "hitTp1": true
       },
       {
@@ -819,8 +841,8 @@
         "sizingMode": "fixed_margin",
         "assetClass": "加密核心主流",
         "stopPct": 1.65,
-        "floatR": -0.04,
-        "floatUsd": -3.5,
+        "floatR": -0.25,
+        "floatUsd": -21.86,
         "hitTp1": false
       }
     ],
@@ -833,6 +855,19 @@
       "meanNetR": 0.501,
       "totUsd": 561.2,
       "usdPf": 2.88
+    },
+    "passiveFactorAudit": {
+      "version": "passive-deriv-v1",
+      "mode": "read_only_descriptive",
+      "coveredCnt": 0,
+      "totalClosedCnt": 21,
+      "gexCoveredCnt": 0,
+      "whaleCoveredCnt": 0,
+      "byGexTermRegime": [],
+      "byGexSpotVsHvl": [],
+      "byWhaleBias4h": [],
+      "byWhaleBias1h": [],
+      "note": "仅被动只读观察分层，未参与任何开单评分或门控；单组样本未满 30 笔严禁据此调参"
     },
     "findings": [
       {
@@ -1230,20 +1265,20 @@
       "execMode": "limit",
       "tier": "A",
       "tag": "山顶力竭破线回调空",
-      "score": 78,
+      "score": 76,
       "estExpR": -0.0103,
-      "entry": 465.9315417111702,
+      "entry": 465.93154350051304,
       "sl": 474.2874627398835,
       "tp1": 456.42,
       "tp2": 445.34,
       "signalAt": 1798210800000,
-      "quoteSourceAt": 1798211765000,
+      "quoteSourceAt": 1798212671000,
       "study21": {
         "grade": "C",
-        "score": 48,
+        "score": 40,
         "selected": false,
         "state": "样本不足",
-        "behavior": "回补减仓",
+        "behavior": "顺向增仓",
         "confidence": "低",
         "n": 15
       }
@@ -1280,18 +1315,18 @@
       "tp1": 60.71358492111285,
       "tp2": 59.54,
       "costPct": 0.09624299520831318,
-      "lastPx": 60.8,
+      "lastPx": 60.86,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": true,
       "realizedR": null,
-      "floatR": 0.74,
+      "floatR": 0.73,
       "pnlUsd": null,
       "unitRiskAtFill": 93.81860496307938,
       "openedAt": 1798207286377,
       "filledAt": 1798207500000,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
@@ -1408,6 +1443,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "已达TP1(平72%)，余仓止损已推至保本价"
@@ -1442,18 +1478,18 @@
       "tp1": 43.03,
       "tp2": 43.66,
       "costPct": 0.10371635242500918,
-      "lastPx": 42.19,
+      "lastPx": 42.04,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": false,
       "realizedR": null,
-      "floatR": -0.04,
+      "floatR": -0.25,
       "pnlUsd": null,
       "unitRiskAtFill": 87.44697012359161,
       "openedAt": 1798124486427,
       "filledAt": 1798124486427,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
@@ -1570,6 +1606,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "[自动前向验真] 市价建仓盯盘中（达TP1平72%推保本）"
@@ -1606,18 +1643,18 @@
       "tp1": 60.71358492111285,
       "tp2": 59.54,
       "costPct": 0.09624299520831318,
-      "lastPx": 60.8,
+      "lastPx": 60.86,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": true,
       "realizedR": null,
-      "floatR": 0.74,
+      "floatR": 0.73,
       "pnlUsd": null,
       "unitRiskAtFill": 93.81860496307938,
       "openedAt": 1798207286377,
       "filledAt": 1798207500000,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
@@ -1734,6 +1771,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "已达TP1(平72%)，余仓止损已推至保本价"
@@ -1768,18 +1806,18 @@
       "tp1": 43.03,
       "tp2": 43.66,
       "costPct": 0.10371635242500918,
-      "lastPx": 42.19,
+      "lastPx": 42.04,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": false,
       "realizedR": null,
-      "floatR": -0.04,
+      "floatR": -0.25,
       "pnlUsd": null,
       "unitRiskAtFill": 87.44697012359161,
       "openedAt": 1798124486427,
       "filledAt": 1798124486427,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
@@ -1896,6 +1934,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "[自动前向验真] 市价建仓盯盘中（达TP1平72%推保本）"
@@ -2058,6 +2097,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.16R)"
@@ -2220,6 +2260,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "挂单超时8小时未成交，已自动撤单（边界蜡烛不推断tick）"
@@ -2382,6 +2423,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -2544,6 +2586,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -2706,6 +2749,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -2868,6 +2912,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -3030,6 +3075,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -3192,6 +3238,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -3354,6 +3401,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -3516,6 +3564,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -3678,6 +3727,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -3840,6 +3890,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -4002,6 +4053,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.3R)"
@@ -4164,6 +4216,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -4326,6 +4379,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -4488,6 +4542,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -4650,6 +4705,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.78R)"
@@ -4812,6 +4868,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.06R)"
@@ -4974,6 +5031,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -5136,6 +5194,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.67R)"
@@ -5298,6 +5357,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -5460,6 +5520,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -5622,6 +5683,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -5784,6 +5846,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -5946,6 +6009,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -6108,6 +6172,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -6270,6 +6335,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -6432,6 +6498,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -6594,6 +6661,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.09R)"
@@ -6756,6 +6824,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -6918,6 +6987,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.77R)"
@@ -7080,6 +7150,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -7242,6 +7313,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -7404,6 +7476,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -7566,6 +7639,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -7728,6 +7802,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -7890,6 +7965,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -8054,6 +8130,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.16R)"
@@ -8216,6 +8293,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -8378,6 +8456,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -8540,6 +8619,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -8702,6 +8782,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -8864,6 +8945,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -9026,6 +9108,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -9188,6 +9271,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.3R)"
@@ -9350,6 +9434,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -9512,6 +9597,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -9674,6 +9760,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.78R)"
@@ -9836,6 +9923,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.06R)"
@@ -9998,6 +10086,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -10160,6 +10249,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.67R)"
@@ -10322,6 +10412,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -10484,6 +10575,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -10646,6 +10738,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.09R)"
@@ -10808,6 +10901,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -10970,6 +11064,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.77R)"
@@ -11132,6 +11227,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -11294,6 +11390,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -11321,34 +11418,35 @@
       "tier": null,
       "grade": "C",
       "score": 48,
-      "status": "pending",
+      "status": "open",
       "replayVersion": 1,
-      "auditComplete": false,
+      "auditComplete": true,
       "auditError": "",
       "entry": 465.9315417111702,
       "sl": 474.2874627398835,
       "tp1": 456.42,
       "tp2": 445.34,
       "costPct": 0.0821494051521222,
-      "lastPx": null,
+      "lastPx": 465.21,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": false,
       "realizedR": null,
-      "floatR": 0,
+      "floatR": 0.04,
       "pnlUsd": null,
       "unitRiskAtFill": 93.77644821545701,
       "openedAt": 1798211766576,
-      "filledAt": null,
+      "filledAt": 1798212300000,
       "closedAt": null,
-      "auditedThrough": null,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
-      "note": ""
+      "note": "完整挂单后K线触及入场价（仅bar级成交时间）"
     },
     {
       "id": "s21_base50_BNBUSDT_1798210800000_44a41c52",
@@ -11371,34 +11469,35 @@
       "tier": null,
       "grade": "C",
       "score": 48,
-      "status": "pending",
+      "status": "open",
       "replayVersion": 1,
-      "auditComplete": false,
+      "auditComplete": true,
       "auditError": "",
       "entry": 465.9315417111702,
       "sl": 474.2874627398835,
       "tp1": 456.42,
       "tp2": 445.34,
       "costPct": 0.0821494051521222,
-      "lastPx": null,
+      "lastPx": 465.21,
       "tp1Weight": 0.5,
       "maxHoldMs": 86400000,
       "hitTp1": false,
       "realizedR": null,
-      "floatR": 0,
+      "floatR": 0.04,
       "pnlUsd": null,
       "unitRiskAtFill": 93.77644821545701,
       "openedAt": 1798211766576,
-      "filledAt": null,
+      "filledAt": 1798212300000,
       "closedAt": null,
-      "auditedThrough": null,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
-      "note": ""
+      "note": "完整挂单后K线触及入场价（仅bar级成交时间）"
     },
     {
       "id": "s21_base72_SOLUSDT_1798207200000_31443dfc",
@@ -11430,22 +11529,23 @@
       "tp1": 60.71358492111285,
       "tp2": 59.54,
       "costPct": 0.09624299520831318,
-      "lastPx": 60.8,
+      "lastPx": 60.86,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": true,
       "realizedR": null,
-      "floatR": 0.74,
+      "floatR": 0.73,
       "pnlUsd": null,
       "unitRiskAtFill": 93.81860496307938,
       "openedAt": 1798207286373,
       "filledAt": 1798207500000,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "已达TP1(平72%)，余仓止损已推至保本价"
@@ -11480,22 +11580,23 @@
       "tp1": 60.71358492111285,
       "tp2": 59.54,
       "costPct": 0.09624299520831318,
-      "lastPx": 60.8,
+      "lastPx": 60.86,
       "tp1Weight": 0.5,
       "maxHoldMs": 86400000,
       "hitTp1": true,
       "realizedR": null,
-      "floatR": 0.72,
+      "floatR": 0.7,
       "pnlUsd": null,
       "unitRiskAtFill": 93.81860496307938,
       "openedAt": 1798207286373,
       "filledAt": 1798207500000,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "已达TP1(平50%)，余仓止损已推至保本价"
@@ -11530,22 +11631,23 @@
       "tp1": 43.03,
       "tp2": 43.66,
       "costPct": 0.10371635242500918,
-      "lastPx": 42.19,
+      "lastPx": 42.04,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": false,
       "realizedR": null,
-      "floatR": -0.04,
+      "floatR": -0.25,
       "pnlUsd": null,
       "unitRiskAtFill": 87.44697012359161,
       "openedAt": 1798124486423,
       "filledAt": 1798124486423,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": ""
@@ -11573,34 +11675,35 @@
       "tier": null,
       "grade": "C",
       "score": 48,
-      "status": "pending",
+      "status": "open",
       "replayVersion": 1,
-      "auditComplete": false,
+      "auditComplete": true,
       "auditError": "",
       "entry": 465.9315417111702,
       "sl": 474.2874627398835,
       "tp1": 456.42,
       "tp2": 445.34,
       "costPct": 0.0821494051521222,
-      "lastPx": null,
+      "lastPx": 465.21,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": false,
       "realizedR": null,
-      "floatR": 0,
+      "floatR": 0.04,
       "pnlUsd": null,
       "unitRiskAtFill": 93.77644821545701,
       "openedAt": 1798211766576,
-      "filledAt": null,
+      "filledAt": 1798212300000,
       "closedAt": null,
-      "auditedThrough": null,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
-      "note": ""
+      "note": "完整挂单后K线触及入场价（仅bar级成交时间）"
     },
     {
       "id": "s21_base50_BNBUSDT_1798210800000_44a41c52",
@@ -11623,34 +11726,35 @@
       "tier": null,
       "grade": "C",
       "score": 48,
-      "status": "pending",
+      "status": "open",
       "replayVersion": 1,
-      "auditComplete": false,
+      "auditComplete": true,
       "auditError": "",
       "entry": 465.9315417111702,
       "sl": 474.2874627398835,
       "tp1": 456.42,
       "tp2": 445.34,
       "costPct": 0.0821494051521222,
-      "lastPx": null,
+      "lastPx": 465.21,
       "tp1Weight": 0.5,
       "maxHoldMs": 86400000,
       "hitTp1": false,
       "realizedR": null,
-      "floatR": 0,
+      "floatR": 0.04,
       "pnlUsd": null,
       "unitRiskAtFill": 93.77644821545701,
       "openedAt": 1798211766576,
-      "filledAt": null,
+      "filledAt": 1798212300000,
       "closedAt": null,
-      "auditedThrough": null,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
-      "note": ""
+      "note": "完整挂单后K线触及入场价（仅bar级成交时间）"
     },
     {
       "id": "s21_base72_SOLUSDT_1798207200000_31443dfc",
@@ -11682,22 +11786,23 @@
       "tp1": 60.71358492111285,
       "tp2": 59.54,
       "costPct": 0.09624299520831318,
-      "lastPx": 60.8,
+      "lastPx": 60.86,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": true,
       "realizedR": null,
-      "floatR": 0.74,
+      "floatR": 0.73,
       "pnlUsd": null,
       "unitRiskAtFill": 93.81860496307938,
       "openedAt": 1798207286373,
       "filledAt": 1798207500000,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "已达TP1(平72%)，余仓止损已推至保本价"
@@ -11732,22 +11837,23 @@
       "tp1": 60.71358492111285,
       "tp2": 59.54,
       "costPct": 0.09624299520831318,
-      "lastPx": 60.8,
+      "lastPx": 60.86,
       "tp1Weight": 0.5,
       "maxHoldMs": 86400000,
       "hitTp1": true,
       "realizedR": null,
-      "floatR": 0.72,
+      "floatR": 0.7,
       "pnlUsd": null,
       "unitRiskAtFill": 93.81860496307938,
       "openedAt": 1798207286373,
       "filledAt": 1798207500000,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "已达TP1(平50%)，余仓止损已推至保本价"
@@ -11798,6 +11904,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -11848,6 +11955,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -11898,6 +12006,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.57R)"
@@ -11948,6 +12057,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -11998,6 +12108,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.57R)"
@@ -12048,6 +12159,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -12098,6 +12210,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.26R)"
@@ -12148,6 +12261,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.44R)"
@@ -12198,6 +12312,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.25R)"
@@ -12248,6 +12363,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.52R)"
@@ -12298,6 +12414,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.57R)"
@@ -12348,6 +12465,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -12398,6 +12516,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.76R)"
@@ -12448,6 +12567,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.54R)"
@@ -12498,6 +12618,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.58R)"
@@ -12548,6 +12669,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -12598,6 +12720,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.09R)"
@@ -12648,6 +12771,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.35R)"
@@ -12698,6 +12822,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.09R)"
@@ -12748,6 +12873,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.35R)"
@@ -12782,22 +12908,23 @@
       "tp1": 43.03,
       "tp2": 43.66,
       "costPct": 0.10371635242500918,
-      "lastPx": 42.19,
+      "lastPx": 42.04,
       "tp1Weight": 0.72,
       "maxHoldMs": 172800000,
       "hitTp1": false,
       "realizedR": null,
-      "floatR": -0.04,
+      "floatR": -0.25,
       "pnlUsd": null,
       "unitRiskAtFill": 87.44697012359161,
       "openedAt": 1798124486423,
       "filledAt": 1798124486423,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": ""
@@ -12848,6 +12975,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "持仓满24h时间止损按收盘平仓 (0.04R)"
@@ -12898,6 +13026,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.13R)"
@@ -12948,6 +13077,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.41R)"
@@ -12998,6 +13128,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.13R)"
@@ -13048,6 +13179,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.41R)"
@@ -13098,6 +13230,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.16R)"
@@ -13148,6 +13281,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.43R)"
@@ -13198,6 +13332,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.16R)"
@@ -13248,6 +13383,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.43R)"
@@ -13298,6 +13434,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.57R)"
@@ -13348,6 +13485,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -13398,6 +13536,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.14R)"
@@ -13448,6 +13587,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.31R)"
@@ -13498,6 +13638,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -13548,6 +13689,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -13598,6 +13740,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.11R)"
@@ -13648,6 +13791,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.39R)"
@@ -13698,6 +13842,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -13748,6 +13893,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -13798,6 +13944,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "挂单超时8小时未成交，已自动撤单（边界蜡烛不推断tick）"
@@ -13848,6 +13995,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "挂单超时8小时未成交，已自动撤单（边界蜡烛不推断tick）"
@@ -13898,6 +14046,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -13948,6 +14097,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -13998,6 +14148,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14048,6 +14199,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14098,6 +14250,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14148,6 +14301,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14198,6 +14352,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14248,6 +14403,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14298,6 +14454,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14348,6 +14505,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14398,6 +14556,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14448,6 +14607,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14498,6 +14658,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14548,6 +14709,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -14598,6 +14760,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14648,6 +14811,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14698,6 +14862,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14748,6 +14913,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14798,6 +14964,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14848,6 +15015,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14898,6 +15066,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14948,6 +15117,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -14998,6 +15168,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -15048,6 +15219,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -15098,6 +15270,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -15148,6 +15321,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -15198,6 +15372,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -15248,6 +15423,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -15298,6 +15474,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -15348,6 +15525,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -15398,6 +15576,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -15448,6 +15627,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -15498,6 +15678,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -15548,6 +15729,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -15600,6 +15782,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -15650,6 +15833,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -15700,6 +15884,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.57R)"
@@ -15750,6 +15935,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -15800,6 +15986,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.57R)"
@@ -15850,6 +16037,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -15900,6 +16088,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.26R)"
@@ -15950,6 +16139,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.44R)"
@@ -16000,6 +16190,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.25R)"
@@ -16050,6 +16241,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.52R)"
@@ -16100,6 +16292,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.57R)"
@@ -16150,6 +16343,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -16200,6 +16394,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.76R)"
@@ -16250,6 +16445,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.54R)"
@@ -16300,6 +16496,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.58R)"
@@ -16350,6 +16547,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -16400,6 +16598,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.09R)"
@@ -16450,6 +16649,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.35R)"
@@ -16500,6 +16700,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.09R)"
@@ -16550,6 +16751,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.35R)"
@@ -16600,6 +16802,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "持仓满24h时间止损按收盘平仓 (0.04R)"
@@ -16650,6 +16853,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.13R)"
@@ -16700,6 +16904,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.41R)"
@@ -16750,6 +16955,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.13R)"
@@ -16800,6 +17006,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.41R)"
@@ -16850,6 +17057,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.16R)"
@@ -16900,6 +17108,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.43R)"
@@ -16950,6 +17159,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.16R)"
@@ -17000,6 +17210,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.43R)"
@@ -17050,6 +17261,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.57R)"
@@ -17100,6 +17312,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.41R)"
@@ -17150,6 +17363,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.14R)"
@@ -17200,6 +17414,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.31R)"
@@ -17250,6 +17465,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.11R)"
@@ -17300,6 +17516,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.39R)"
@@ -17350,6 +17567,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17400,6 +17618,7 @@
       "freezeEpoch": 1798040784446,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17450,6 +17669,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17500,6 +17720,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17550,6 +17771,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17600,6 +17822,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17650,6 +17873,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17700,6 +17924,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17750,6 +17975,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17800,6 +18026,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17850,6 +18077,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17900,6 +18128,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -17950,6 +18179,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18000,6 +18230,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18050,6 +18281,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -18100,6 +18332,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -18150,6 +18383,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -18200,6 +18434,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -18250,6 +18485,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18300,6 +18536,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18350,6 +18587,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.93R)"
@@ -18400,6 +18638,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.66R)"
@@ -18450,6 +18689,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18500,6 +18740,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.79R)"
@@ -18550,6 +18791,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18600,6 +18842,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18650,6 +18893,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (1.12R)"
@@ -18700,6 +18944,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.79R)"
@@ -18750,6 +18995,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18800,6 +19046,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18850,6 +19097,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18900,6 +19148,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -18950,6 +19199,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19000,6 +19250,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19050,6 +19301,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -19100,6 +19352,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -19150,6 +19403,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.16R)"
@@ -19200,6 +19454,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.36R)"
@@ -19250,6 +19505,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (1.15R)"
@@ -19300,6 +19556,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.81R)"
@@ -19350,6 +19607,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -19400,6 +19658,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -19450,6 +19709,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.48R)"
@@ -19500,6 +19760,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.68R)"
@@ -19550,6 +19811,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19600,6 +19862,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19650,6 +19913,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19700,6 +19964,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19750,6 +20015,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19800,6 +20066,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19850,6 +20117,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19900,6 +20168,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -19950,6 +20219,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -20000,6 +20270,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.55R)"
@@ -20050,6 +20321,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -20100,6 +20372,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -20150,6 +20423,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -20200,6 +20474,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -20250,6 +20525,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.18R)"
@@ -20300,6 +20576,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.5R)"
@@ -20350,6 +20627,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -20400,6 +20678,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -20450,6 +20729,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -20500,6 +20780,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -20550,6 +20831,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -20600,6 +20882,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -20650,6 +20933,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.11R)"
@@ -20700,6 +20984,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.38R)"
@@ -20750,6 +21035,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -20800,6 +21086,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -20850,6 +21137,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.38R)"
@@ -20900,6 +21188,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.57R)"
@@ -20950,6 +21239,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.24R)"
@@ -21000,6 +21290,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.44R)"
@@ -21050,6 +21341,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.39R)"
@@ -21100,6 +21392,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.42R)"
@@ -21150,6 +21443,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "持仓满24h时间止损按收盘平仓 (1.49R)"
@@ -21200,6 +21494,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (2.12R)"
@@ -21250,6 +21545,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (2.36R)"
@@ -21300,6 +21596,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -21350,6 +21647,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -21400,6 +21698,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -21450,6 +21749,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.3R)"
@@ -21500,6 +21800,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.5R)"
@@ -21550,6 +21851,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.26R)"
@@ -21600,6 +21902,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.47R)"
@@ -21650,6 +21953,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -21700,6 +22004,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -21750,6 +22055,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -21800,6 +22106,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -21850,6 +22157,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -21900,6 +22208,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -21950,6 +22259,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -22000,6 +22310,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -22050,6 +22361,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -22100,6 +22412,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -22150,6 +22463,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -22200,6 +22514,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -22250,6 +22565,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -22300,6 +22616,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.59R)"
@@ -22350,6 +22667,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.42R)"
@@ -22400,6 +22718,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "持仓满48h时间止损按收盘平仓 (1.29R)"
@@ -22450,6 +22769,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "持仓满24h时间止损按收盘平仓 (-0.19R)"
@@ -22500,6 +22820,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -22550,6 +22871,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -22600,6 +22922,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -22650,6 +22973,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "持仓满24h时间止损按收盘平仓 (0.71R)"
@@ -22700,6 +23024,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.78R)"
@@ -22750,6 +23075,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "持仓满24h时间止损按收盘平仓 (1.1R)"
@@ -22800,6 +23126,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.06R)"
@@ -22850,6 +23177,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.29R)"
@@ -22900,6 +23228,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -22950,6 +23279,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23000,6 +23330,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23050,6 +23381,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23100,6 +23432,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23150,6 +23483,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23200,6 +23534,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23250,6 +23585,7 @@
       "freezeEpoch": null,
       "regime": "low/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23300,6 +23636,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23350,6 +23687,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23400,6 +23738,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23450,6 +23789,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23500,6 +23840,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.67R)"
@@ -23550,6 +23891,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.48R)"
@@ -23600,6 +23942,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.4R)"
@@ -23650,6 +23993,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.6R)"
@@ -23700,6 +24044,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23750,6 +24095,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -23800,6 +24146,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.18R)"
@@ -23850,6 +24197,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.45R)"
@@ -23900,6 +24248,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -23950,6 +24299,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -24000,6 +24350,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.83R)"
@@ -24050,6 +24401,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.59R)"
@@ -24100,6 +24452,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.08R)"
@@ -24150,6 +24503,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.33R)"
@@ -24200,6 +24554,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.08R)"
@@ -24250,6 +24605,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.29R)"
@@ -24300,6 +24656,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.22R)"
@@ -24350,6 +24707,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.57R)"
@@ -24400,6 +24758,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (1.27R)"
@@ -24450,6 +24809,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.9R)"
@@ -24500,6 +24860,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.61R)"
@@ -24550,6 +24911,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.88R)"
@@ -24600,6 +24962,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -24650,6 +25013,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -24700,6 +25064,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.52R)"
@@ -24750,6 +25115,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.82R)"
@@ -24800,6 +25166,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.62R)"
@@ -24850,6 +25217,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.44R)"
@@ -24900,6 +25268,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -24950,6 +25319,7 @@
       "freezeEpoch": null,
       "regime": "high/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -25000,6 +25370,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.77R)"
@@ -25050,6 +25421,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.55R)"
@@ -25100,6 +25472,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.42R)"
@@ -25150,6 +25523,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.72R)"
@@ -25200,6 +25574,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.29R)"
@@ -25250,6 +25625,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.69R)"
@@ -25300,6 +25676,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.97R)"
@@ -25350,6 +25727,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (2.53R)"
@@ -25400,6 +25778,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -25450,6 +25829,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -25500,6 +25880,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.08R)"
@@ -25550,6 +25931,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.32R)"
@@ -25600,6 +25982,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.52R)"
@@ -25650,6 +26033,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.71R)"
@@ -25700,6 +26084,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.23R)"
@@ -25750,6 +26135,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.47R)"
@@ -25800,6 +26186,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -25850,6 +26237,7 @@
       "freezeEpoch": null,
       "regime": "mid/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -25900,6 +26288,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -25950,6 +26339,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -26000,6 +26390,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (0.56R)"
@@ -26050,6 +26441,7 @@
       "freezeEpoch": null,
       "regime": "low/range",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平50%后余仓保本出局 (0.4R)"
@@ -26100,6 +26492,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -26150,6 +26543,7 @@
       "freezeEpoch": null,
       "regime": "mid/trend",
       "marketState": null,
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -26197,7 +26591,7 @@
       "openedAt": 1798207286363,
       "filledAt": 1798207500000,
       "closedAt": null,
-      "auditedThrough": 1798211699999,
+      "auditedThrough": 1798212599999,
       "policySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
       "freezeEpoch": 1798040784446,
       "regime": "high/trend",
@@ -26314,6 +26708,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "完整挂单后K线触及入场价（仅bar级成交时间）"
@@ -26476,6 +26871,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -26638,6 +27034,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.15R)"
@@ -26800,6 +27197,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -26962,6 +27360,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -27124,6 +27523,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -27286,6 +27686,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.47R)"
@@ -27448,6 +27849,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.65R)"
@@ -27610,6 +28012,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -27772,6 +28175,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -27934,6 +28338,7 @@
           "label": "中波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.12R)"
@@ -28096,6 +28501,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -28258,6 +28664,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.21R)"
@@ -28420,6 +28827,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "触及硬止损离场 (-1R)"
@@ -28582,6 +28990,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -28744,6 +29153,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -28906,6 +29316,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -29068,6 +29479,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.29R)"
@@ -29230,6 +29642,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1平72%后余仓保本出局 (1.04R)"
@@ -29392,6 +29805,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -29554,6 +29968,7 @@
           "label": "低波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -29716,6 +30131,7 @@
           "label": "低波/趋势效率低"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "未成交先达TP1，已自动撤单"
@@ -29878,6 +30294,7 @@
           "label": "中波/趋势效率高"
         }
       },
+      "passiveFeatures": null,
       "sameBarFillTp1Ambiguous": false,
       "sameBarAmbiguityReason": null,
       "note": "TP1+TP2 全目标止盈 (1.08R)"
