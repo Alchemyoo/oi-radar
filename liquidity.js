@@ -74,8 +74,11 @@ function mount(doc){
     panel.hidden=!enabled;
     const visible=enabled&&panel.open&&!doc.hidden&&!!panel.getClientRects().length;
     if(last!==sym||visible!==active){
-      pending?.abort();pending=null;last=sym;active=visible;next=0;
-      clear(visible?'正在核对数据…':'按需加载 · 只读');
+      pending?.abort();pending=null;
+      const changed=last!==sym;
+      last=sym;active=visible;next=0;
+      if(visible)clear('正在核对数据…');
+      else if(changed)clear('按需加载 · 只读');
     }
     if(!visible)return;
     if(expiry&&now>expiry)clear('快照过期 · 等待恢复');
