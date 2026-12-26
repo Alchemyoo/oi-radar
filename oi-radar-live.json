@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "generatedAt": 1798288884326,
+  "generatedAt": 1798289166775,
   "expiresAt": 1798289700000,
-  "serverTime": 1798288883549,
+  "serverTime": 1798289165847,
   "window": {
     "start": 1798285200000,
     "end": 1798288800000
   },
-  "publicationLagMs": 83549,
+  "publicationLagMs": 365847,
   "scope": {
     "type": "quoteVolumeTop",
     "limit": 50,
@@ -38,8 +38,8 @@
       "TAOUSDT",
       "SUIUSDT",
       "PLAYUSDT",
-      "LINKUSDT",
       "RIVERUSDT",
+      "LINKUSDT",
       "XMRUSDT",
       "EVAAUSDT",
       "PUMPUSDT",
@@ -52,16 +52,16 @@
       "ICNTUSDT",
       "SUPERUSDT",
       "LITUSDT",
-      "LTCUSDT",
       "IDUSDT",
+      "LTCUSDT",
       "ONDOUSDT",
       "BCHUSDT",
       "WETUSDT",
       "RECALLUSDT",
       "FILUSDT",
       "USELESSUSDT",
-      "BIRBUSDT",
-      "4USDT"
+      "4USDT",
+      "ARBUSDT"
     ]
   },
   "sources": {
@@ -76,9 +76,9 @@
       "coinStart": 116729.24,
       "coinEnd": 116791.829,
       "sym": "BTCUSDT",
-      "ratio": 0.5805475028717307,
-      "marketCap": 990200875516.8412,
-      "capTime": 1798288864000.0,
+      "ratio": 0.5803287968001339,
+      "marketCap": 990574048353.9812,
+      "capTime": 1798289153000.0,
       "capId": "bitcoin",
       "source": "Binance openInterestHist"
     },
@@ -88,9 +88,9 @@
       "coinStart": 2749696.292,
       "coinEnd": 2749879.067,
       "sym": "ETHUSDT",
-      "ratio": 2.2483306950374256,
-      "marketCap": 192182476373.86765,
-      "capTime": 1798288864000.0,
+      "ratio": 2.2478666612072753,
+      "marketCap": 192222149176.5915,
+      "capTime": 1798289141000.0,
       "capId": "ethereum",
       "source": "Binance openInterestHist"
     },
@@ -112,9 +112,9 @@
       "coinStart": 9743098.98,
       "coinEnd": 9757887.27,
       "sym": "SOLUSDT",
-      "ratio": 1.6357311398793415,
-      "marketCap": 35745602028.43895,
-      "capTime": 1798288864000.0,
+      "ratio": 1.6360246614786875,
+      "marketCap": 35739188857.217255,
+      "capTime": 1798289153000.0,
       "capId": "solana",
       "source": "Binance openInterestHist"
     },
@@ -136,9 +136,9 @@
       "coinStart": 253286304.1,
       "coinEnd": 254234941.5,
       "sym": "XRPUSDT",
-      "ratio": 0.39897167025433056,
-      "marketCap": 51137308227.58187,
-      "capTime": 1798288879000.0,
+      "ratio": 0.39874746022892693,
+      "marketCap": 51166062008.659744,
+      "capTime": 1798289141000.0,
       "capId": "ripple",
       "source": "Binance openInterestHist"
     },
@@ -208,9 +208,9 @@
       "coinStart": 2144378254.0,
       "coinEnd": 2138978650.0,
       "sym": "DOGEUSDT",
-      "ratio": 1.3608995123535153,
-      "marketCap": 7721401345.622804,
-      "capTime": 1798288879000.0,
+      "ratio": 1.3612232232560322,
+      "marketCap": 7719565128.200426,
+      "capTime": 1798289153000.0,
       "capId": "dogecoin",
       "source": "Binance openInterestHist"
     },
@@ -220,9 +220,9 @@
       "coinStart": 531094.03,
       "coinEnd": 531220.26,
       "sym": "BNBUSDT",
-      "ratio": 0.4044572910109228,
-      "marketCap": 61213018006.6191,
-      "capTime": 1798288879000.0,
+      "ratio": 0.4043876533136847,
+      "marketCap": 61223559212.76139,
+      "capTime": 1798289153000.0,
       "capId": "binancecoin",
       "source": "Binance openInterestHist"
     },
@@ -268,9 +268,9 @@
       "coinStart": 45486209.0,
       "coinEnd": 45502505.0,
       "sym": "NEARUSDT",
-      "ratio": 3.460669639586004,
-      "marketCap": 2921428794.5044327,
-      "capTime": 1798288879000.0,
+      "ratio": 3.4650566644735488,
+      "marketCap": 2917730043.785553,
+      "capTime": 1798289141000.0,
       "capId": "near",
       "source": "Binance openInterestHist"
     },
@@ -328,9 +328,9 @@
       "coinStart": 216653836.0,
       "coinEnd": 216238386.0,
       "sym": "WLDUSDT",
-      "ratio": 5.610773201570194,
-      "marketCap": 999319171.9490417,
-      "capTime": 1798288879000.0,
+      "ratio": 5.60976004848627,
+      "marketCap": 999499654.4103475,
+      "capTime": 1798289162000.0,
       "capId": "worldcoin-wld",
       "source": "Binance openInterestHist"
     },
@@ -340,9 +340,9 @@
       "coinStart": 389363962.0,
       "coinEnd": 389303861.0,
       "sym": "ADAUSDT",
-      "ratio": 1.0339266740878714,
-      "marketCap": 4774393659.8162155,
-      "capTime": 1798288879000.0,
+      "ratio": 1.0343410830717084,
+      "marketCap": 4772480797.939816,
+      "capTime": 1798289153000.0,
       "capId": "cardano",
       "source": "Binance openInterestHist"
     },
@@ -364,9 +364,9 @@
       "coinStart": 90690932.5,
       "coinEnd": 91408607.7,
       "sym": "SUIUSDT",
-      "ratio": 2.1974726144285777,
-      "marketCap": 2369202244.926195,
-      "capTime": 1798288879000.0,
+      "ratio": 2.1977785521682973,
+      "marketCap": 2368872444.465163,
+      "capTime": 1798289141000.0,
       "capId": "sui",
       "source": "Binance openInterestHist"
     },
@@ -383,18 +383,6 @@
       "source": "Binance openInterestHist"
     },
     {
-      "growth": -0.004728312244084432,
-      "notional": 52123414.20208673,
-      "coinStart": 6681453.84,
-      "coinEnd": 6681137.92,
-      "sym": "LINKUSDT",
-      "ratio": 0.8585382109073747,
-      "marketCap": 6071181636.400127,
-      "capTime": 1798288879000.0,
-      "capId": "chainlink",
-      "source": "Binance openInterestHist"
-    },
-    {
       "growth": -0.5474816243833946,
       "notional": 10115332.89811594,
       "coinStart": 8380263.0,
@@ -404,6 +392,18 @@
       "marketCap": null,
       "capTime": null,
       "capId": null,
+      "source": "Binance openInterestHist"
+    },
+    {
+      "growth": -0.004728312244084432,
+      "notional": 52123414.20208673,
+      "coinStart": 6681453.84,
+      "coinEnd": 6681137.92,
+      "sym": "LINKUSDT",
+      "ratio": 0.858629826268038,
+      "marketCap": 6070533844.44339,
+      "capTime": 1798289141000.0,
+      "capId": "chainlink",
       "source": "Binance openInterestHist"
     },
     {
@@ -460,9 +460,9 @@
       "coinStart": 458494.8,
       "coinEnd": 457930.8,
       "sym": "AAVEUSDT",
-      "ratio": 2.9656270596482806,
-      "marketCap": 1444046721.7443585,
-      "capTime": 1798288879000.0,
+      "ratio": 2.966241769108832,
+      "marketCap": 1443747464.5527909,
+      "capTime": 1798289141000.0,
       "capId": "aave",
       "source": "Binance openInterestHist"
     },
@@ -484,9 +484,9 @@
       "coinStart": 15662123.0,
       "coinEnd": 15684366.0,
       "sym": "UNIUSDT",
-      "ratio": 2.5904734346325182,
-      "marketCap": 2665302888.4310484,
-      "capTime": 1798288879000.0,
+      "ratio": 2.59014384380356,
+      "marketCap": 2665642043.104069,
+      "capTime": 1798289141000.0,
       "capId": "uniswap",
       "source": "Binance openInterestHist"
     },
@@ -496,9 +496,9 @@
       "coinStart": 7634616.0,
       "coinEnd": 7644173.0,
       "sym": "AVAXUSDT",
-      "ratio": 1.7097999469046505,
-      "marketCap": 2556821410.2425475,
-      "capTime": 1798288864000.0,
+      "ratio": 1.709999718330961,
+      "marketCap": 2556522708.5208635,
+      "capTime": 1798289153000.0,
       "capId": "avalanche-2",
       "source": "Binance openInterestHist"
     },
@@ -551,18 +551,6 @@
       "source": "Binance openInterestHist"
     },
     {
-      "growth": 0.03828655758717492,
-      "notional": 41503351.59063501,
-      "coinStart": 989947.971,
-      "coinEnd": 990326.988,
-      "sym": "LTCUSDT",
-      "ratio": 1.2708601960957826,
-      "marketCap": 3265768470.6892004,
-      "capTime": 1798288879000.0,
-      "capId": "litecoin",
-      "source": "Binance openInterestHist"
-    },
-    {
       "growth": 36.86298848522283,
       "notional": 3845880.33825918,
       "coinStart": 131719440.0,
@@ -572,6 +560,18 @@
       "marketCap": null,
       "capTime": null,
       "capId": null,
+      "source": "Binance openInterestHist"
+    },
+    {
+      "growth": 0.03828655758717492,
+      "notional": 41503351.59063501,
+      "coinStart": 989947.971,
+      "coinEnd": 990326.988,
+      "sym": "LTCUSDT",
+      "ratio": 1.270093177091851,
+      "marketCap": 3267740693.298249,
+      "capTime": 1798289153000.0,
+      "capId": "litecoin",
       "source": "Binance openInterestHist"
     },
     {
@@ -592,9 +592,9 @@
       "coinStart": 177510.511,
       "coinEnd": 177979.41,
       "sym": "BCHUSDT",
-      "ratio": 0.8842709772726923,
-      "marketCap": 3720267614.8944306,
-      "capTime": 1798288879000.0,
+      "ratio": 0.8840973450923353,
+      "marketCap": 3720998256.357241,
+      "capTime": 1798289162000.0,
       "capId": "bitcoin-cash",
       "source": "Binance openInterestHist"
     },
@@ -628,9 +628,9 @@
       "coinStart": 58809149.9,
       "coinEnd": 58793294.5,
       "sym": "FILUSDT",
-      "ratio": 6.811035917131063,
-      "marketCap": 379508887.3373098,
-      "capTime": 1798288879000.0,
+      "ratio": 6.814181912664405,
+      "marketCap": 379333674.3359944,
+      "capTime": 1798289141000.0,
       "capId": "filecoin",
       "source": "Binance openInterestHist"
     },
@@ -647,18 +647,6 @@
       "source": "Binance openInterestHist"
     },
     {
-      "growth": 0.3553284271770485,
-      "notional": 5294727.57016,
-      "coinStart": 51059523.0,
-      "coinEnd": 51240952.0,
-      "sym": "BIRBUSDT",
-      "ratio": null,
-      "marketCap": null,
-      "capTime": null,
-      "capId": null,
-      "source": "Binance openInterestHist"
-    },
-    {
       "growth": -1.0768728850191422,
       "notional": 5419672.751912,
       "coinStart": 577675145.0,
@@ -668,6 +656,18 @@
       "marketCap": null,
       "capTime": null,
       "capId": null,
+      "source": "Binance openInterestHist"
+    },
+    {
+      "growth": 0.028026475217712843,
+      "notional": 23109717.9154502,
+      "coinStart": 217765521.8,
+      "coinEnd": 217826553.8,
+      "sym": "ARBUSDT",
+      "ratio": 3.02669421638583,
+      "marketCap": 763529985.6305099,
+      "capTime": 1798289162000.0,
+      "capId": "arbitrum",
       "source": "Binance openInterestHist"
     }
   ],
