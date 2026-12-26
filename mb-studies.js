@@ -101,16 +101,36 @@ function real(data,inst){
 }
 const history=new Map();
 function book(d,sym,key){
-  const t=num(d.T||d.E);check(positive(t)&&d.bids?.length&&d.asks?.length,'深度快照不完整');
-  const all=[d.bids,d.asks].map(a=>a.filter(r=>positive(r[0])&&positive(r[1])).map(([p,q])=>({p:+p,q:+q,v:p*q})));
-  check(all.every(a=>a.length)&&all[0][0].p<all[1][0].p);
-  const [b,a]=all.map(side=>sum(side.map(x=>x.v))),ratio=(b-a)/(a+b)*100,mid=(all[0][0].p+all[1][0].p)/2;
+  const t=num(d?.T||d?.E);
+  check(Number.isSafeInteger(t)&&t>0&&t<=8640000000000000,'深度快照时间缺失或异常');
+  const core=root.OrderFlowCore||(typeof require==='function'?require('./orderflow.js'):null);
+  check(core?.bookCoverageLabel,'深度口径不可用，请刷新页面');
+  const bp=core.computeOrderbookPressure(d,null,{symbol:sym});
+  // 价差过宽时范围内缺测；保留原始大额挂单榜，不拿榜外或范围外档位填补统计。
+  check(bp.usable||bp.reason==='outside_band','盘口缺测：深度快照不完整、档位异常或标的不符');
   if(!history.has(sym)){if(history.size>=20)history.delete(history.keys().next().value);history.set(sym,[])}
-  const h=history.get(sym);if(!h.length||t>h.at(-1).t)h.push({t,b,a,ratio});if(h.length>120)h.shift();
-  const stats=[['买盘 U',short(b)],['卖盘 U',short(a)],['深度失衡',fmt(ratio)+'%']];
-  if(key==='depth')return {ts:t,stats,lines:[['买盘',h.map(x=>x.b)],['卖盘',h.map(x=>x.a)]],headers:['UTC','买盘','卖盘','失衡率'],rows:h.slice().reverse().map(x=>[new Date(x.t).toISOString().slice(11,19),short(x.b),short(x.a),fmt(x.ratio)+'%']),note:'Binance 永续买卖各前 500 档，自打开面板开始在本页采样，最多保留 120 次。'};
-  const top=all.flatMap((side,i)=>side.map(x=>({...x,i}))).sort((x,y)=>y.v-x.v).slice(0,30);
-  return {ts:t,stats,headers:['盘口','价格','距中间价','挂单 U'],rows:top.map(x=>[x.i?'卖':'买',px(x.p),fmt((x.p/mid-1)*100,4)+'%',{text:short(x.v),weight:x.v/top[0].v,up:!x.i}]),note:'Binance 永续买卖各前 500 档，按同价位汇总名义额取前 30。可撤单，无法据此识别单个账户。'};
+  const h=history.get(sym);
+  check(!h.length||t>=h.at(-1).t,'深度快照时间倒退');
+  if(!h.length||t>h.at(-1).t)h.push({t,bp});
+  if(h.length>120)h.shift();
+  const values=x=>x.usable?[short(x.bidQuote),short(x.askQuote),fmt(x.ratio*100)+'%']:['—','—','—'];
+  const latest=key==='depth'?h.at(-1).bp:bp;
+  const [b,a,r]=values(latest),label=core.bookCoverageLabel(latest);
+  const stats=[['买盘 U',b],['卖盘 U',a],['深度失衡',r]];
+  const note=`Binance 永续 · 各最多 500 档。统计取中间价双边共同范围（上限 ±2.5%），范围内无双边挂单时缺测。`;
+  const ratioStamp=`统计范围：${label}`;
+  if(key==='depth'){
+    // 比较原始半径而非四舍五入后的标签，半径变化或缺测即断开。
+    let start=h.length;
+    while(start&&latest.usable&&h[start-1].bp.actualBandPct===latest.actualBandPct)start--;
+    const same=h.slice(start);
+    return {ts:t,stats,ratioStamp,lines:same.length?[['买盘',same.map(x=>x.bp.bidQuote)],['卖盘',same.map(x=>x.bp.askQuote)]]:[],
+      headers:['UTC','买盘','卖盘','失衡率','统计范围'],rows:h.slice().reverse().map(x=>[new Date(x.t).toISOString().slice(11,19),...values(x.bp),core.bookCoverageLabel(x.bp)]),
+      note:note+'本页最多保留 120 次。图仅显示最近连续同半径样本，不同范围的表格行不可直接比较。'};
+  }
+  const mid=bp.mid;
+  const top=[d.bids,d.asks].flatMap((side,i)=>side.map(([p,q])=>({p:+p,v:p*q,i}))).sort((x,y)=>y.v-x.v).slice(0,30);
+  return {ts:t,stats,ratioStamp,headers:['盘口','价格','距中间价','挂单 U'],rows:top.map(x=>[x.i?'卖':'买',px(x.p),fmt((x.p/mid-1)*100,4)+'%',{text:short(x.v),weight:x.v/top[0].v,up:!x.i}]),note:note+'下表另按快照全部价位的挂单名义额取前 30，不限统计范围。挂单可撤，无法识别单个账户。'};
 }
 async function load(sym,key,opts,signal){
   const now=Date.now(),base=sym.replace(/USDT$/,''),pair=encodeURIComponent(sym),step=periods[opts.period];

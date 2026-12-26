@@ -170,7 +170,7 @@
       }else if(!st.gxReady)hud.push({text:'期权GEX：正在读取期权快照…',color:'#94a3b8'});
       else hud.push({text:`期权GEX：${st.isPreIpo?'未上市 Pre-IPO 无公开期权链':'该合约暂无公开上市期权链'}`,color:'#fbbf24'});
     }
-    /* Megaboard 盘口/主动压力带（利用闭线 tbq/q 计算，零额外请求） */
+    /* 历史色带只按 K 线主动成交推断；盘口仅是一张快照，单独显示。 */
     const ofCore=resolveOrderFlow();
     if(layers.pressure&&ofCore&&typeof ofCore.computePressure==='function'){
       const pSec=st.tf==='4h'?14400:(st.tf==='1h'?3600:(st.tf==='5m'?300:900));
@@ -184,20 +184,21 @@
           curBand=null;continue;
         }
         const key=`${pr.side}|${pr.tier}`;
-        if(!curBand||curBand.key!==key){
+        if(!curBand||curBand.key!==key||pr.ts-curBand.pts.at(-1).time!==pSec){
           if(curBand&&curBand.pts.length>=2)bands.push(curBand);
-          curBand={key,side:pr.side,tier:pr.tier,color:hexAlpha(pr.color,0.11+pr.tier*0.04),pts:[]};
+          curBand={key,source:'kline',side:pr.side,tier:pr.tier,color:hexAlpha(pr.color,0.11+pr.tier*0.04),pts:[]};
         }
         curBand.pts.push({time:pr.ts,lower:pr.lower,upper:pr.upper});
       }
       if(curBand&&curBand.pts.length>=2)bands.push(curBand);
-      const lastP=[...pRes].reverse().find(x=>x&&x.state==='band');
-      const bp=st.ofPlus?.bookPressure;
-      if(lastP||bp?.state==='band'){
-        const ref=bp?.state==='band'?bp:lastP;
-        const srcTag=bp?.state==='band'?'盘口±2.5%':'K线主动';
-        hud.push({text:`${srcTag}压力：${ref.side==='bid'?'买盘':'卖盘'}${ref.tier}档 (r=${ref.ratio>=0?'+':''}${ref.ratio.toFixed(2)}) · 带${fmt(ref.lower)}–${fmt(ref.upper)}`,color:ref.side==='bid'?'#86efac':'#f0abfc'});
-      }
+      const bp=st.ofPlus?.sym&&st.sym&&st.ofPlus.sym!==st.sym?null:st.ofPlus?.bookPressure;
+      const pressureColor=x=>x?.side==='bid'?'#86efac':x?.side==='ask'?'#f0abfc':'#94a3b8';
+      hud.push({text:ofCore.bookPressureLabel?.(bp)||'盘口缺测',color:pressureColor(bp?.usable?bp:null)});
+      // 最新闭线未达阈值或缺测时，不把较早一次命中当作当前信号。
+      const lastP=pRes.at(-1);
+      const signal=lastP?.state==='band'?`${lastP.side==='bid'?'主买':'主卖'}${lastP.tier}档 r=${lastP.ratio.toFixed(2)}`:
+        (fin(lastP?.ratio)?'无压力带':'缺测');
+      hud.push({text:`色带：K线主动成交推断 · 最新${signal}`,color:pressureColor(lastP)});
     }
     /* Megaboard 逐笔完全吸收 L() 带 / 大单延展带 / 六周期关键位 */
     if(layers.oflow&&ofCore&&st.ofPlus){

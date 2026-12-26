@@ -220,7 +220,7 @@ input[type=number]{text-align:right}
           <button type="button" class="btn mini on" id="dtCvdBtn" title="主图正下方联动展示逐根主动净量与累计 CVD 面积副图">CVD副图</button>
           <button type="button" class="btn mini" id="dtCorridorBtn" title="展开/收起右侧期权行权价走廊侧栏">期权走廊</button>
           <details id="dtOptions"><summary>自选图层</summary>
-          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex">GEX墙</button><button type="button" data-ly="rs">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on" title="叠加滚动VWAP、零前视多空波段锚定AVWAP与72柱成交量分布POC/VAH/VAL">AVWAP/筹码</button><button type="button" data-ly="wh" title="叠加 Hyperliquid 大户多/空加权入场均价线与最近强平价">HL巨鲸线</button><button type="button" data-ly="pressure" title="叠加 Megaboard 盘口/主动买卖压力带 (1%~2.5%)">压力带</button><button type="button" data-ly="oflow" title="叠加逐笔完全吸收 L() 带、大单扩展带与六周期关键位">吸收/大单</button><button type="button" data-ly="rk" class="on">算仓线</button><button type="button" data-ly="liq" title="叠加币安 !forceOrder@arr 实时强平气泡（单柱 ≥$10K，统计下限）">爆仓流</button></div>
+          <div class="seg" id="dtTacLayers"><button type="button" data-ly="gex">GEX墙</button><button type="button" data-ly="rs">波动轨/吊灯</button><button type="button" data-ly="smc" class="on">SMC</button><button type="button" data-ly="vwap" class="on" title="叠加滚动VWAP、零前视多空波段锚定AVWAP与72柱成交量分布POC/VAH/VAL">AVWAP/筹码</button><button type="button" data-ly="wh" title="叠加 Hyperliquid 大户多/空加权入场均价线与最近强平价">HL巨鲸线</button><button type="button" data-ly="pressure" title="色带按闭线主动成交推断；盘口快照单列实测双边覆盖范围">压力带</button><button type="button" data-ly="oflow" title="叠加逐笔完全吸收 L() 带、大单扩展带与六周期关键位">吸收/大单</button><button type="button" data-ly="rk" class="on">算仓线</button><button type="button" data-ly="liq" title="叠加币安 !forceOrder@arr 实时强平气泡（单柱 ≥$10K，统计下限）">爆仓流</button></div>
           <div class="seg" id="dtGexExp" title="Deribit 期权 GEX 到期口径切换"><button type="button" data-gexp="ALL" class="on">ALL</button><button type="button" data-gexp="0">最近</button><button type="button" data-gexp="1">次近</button><button type="button" data-gexp="w1">≤7天</button><button type="button" data-gexp="M1">≤30天</button></div>
           </details>
         </div>
@@ -231,6 +231,7 @@ input[type=number]{text-align:right}
       </div>
       <div id="dtFocus" aria-live="polite"></div>
     </div>
+    <details class="fold" id="liqP0" hidden><summary>流动性验证 <span id="liqStatus">BTC / ETH · 只读</span></summary><div id="liqBody" class="fold-body"></div></details>
     <details class="fold" id="mbStudies"><summary>MegaBoard · 资金与清算 <span>展开查看</span></summary><div class="fold-body"></div></details>
     <details id="lsFold" class="fold"><summary>多空比与背离 <span id="lsStamp">近 72 小时 · 按需加载</span></summary><div id="lsBody" class="fold-body"></div></details>
     <details id="dtEvidence" class="fold"><summary>单币证据摘要 <span>已有数据 · 不混合时间窗口</span></summary><div id="dtEvidenceBody" class="fold-body"></div></details>
@@ -456,13 +457,13 @@ input[type=number]{text-align:right}
 <script src="live-liq.js?v=20261213-mb1"></script>
 <script src="cg.js?v=20261115-cg34-r203"></script>
 <script src="smc.js?v=20261223-accfix1"></script>
-<script src="tac-chart.js?v=20261225-cvd1"></script>
+<script src="tac-chart.js?v=20261226-p0"></script>
 <script src="market-state.js?v=20261206-state1"></script>
 <script src="market-state-ui.js?v=20261223-accfix1"></script>
 <script src="ledger-replay.js?v=20261223-accfix1"></script>
 <script src="ledger-audit.js?v=20261213-v21"></script>
 <script src="ledger-self-review.js?v=20261225-passive1"></script>
-<script src="orderflow.js?v=20261213-mb1-r203"></script>
+<script src="orderflow.js?v=20261226-p0"></script>
 <script src="meta-label.js?v=20261208-p0opt1-r203"></script>
 <script src="study21.js?v=20261223-accfix1"></script>
 <script src="decision.js?v=20261225-passive1"></script>
@@ -2828,6 +2829,8 @@ try{
 <script src="coin-evidence.js?v=20261125-rolling2"></script>
 <script src="ls-ratio.js?v=20261207-acc4-r203"></script>
 <script>stBind(false);layoutInit();window.capRadar=OiCapRadar.init(document.querySelector('#oiMarketCapRadar'),{cacheURL:'oi-radar-live.json',fetchJSON:(u,sig)=>jget(u,18000,sig?{signal:sig}:undefined),onCollect:true,getUniverse:()=>S.ov.list,relaySymbols:()=>[...S.ov.list].sort((a,b)=>b.vol-a.vol).slice(0,50).map(x=>x.sym),onSymbol:jumpSym});</script>
-<script src="mb-studies.js?v=20261213-v112-r203"></script>
+<script src="mb-studies.js?v=20261226-p0"></script>
+<script>window.OI_LIQUIDITY_URL='https://wb.shen123lan.us.ci/v1/liquidity';</script>
+<script src="liquidity.js?v=20261226-p0"></script>
 </body>
 </html>

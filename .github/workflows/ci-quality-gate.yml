@@ -52,6 +52,11 @@ jobs:
             tools/gen_smc_golden.py
           bash -n tools/push_data_branch.sh tools/tokyo/*.sh
 
+      - name: Test liquidity collector (offline)
+        run: |
+          python3 -m pip install -r tools/liquidity/requirements.txt
+          python3 -m unittest discover -s tools/liquidity -p 'test_*.py'
+
       - name: Run full Node.js regression test suite
         run: |
           node --test *.test.js

@@ -1,0 +1,22 @@
+[Unit]
+Description=OI Radar public spot and perpetual liquidity (read only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=oi-radar-liquidity
+WorkingDirectory=/opt/oi-radar-liquidity
+ExecStart=/opt/oi-radar-liquidity/.venv/bin/python -B -u collector.py --db /var/lib/oi-radar-liquidity/history.db --port 8766
+Restart=always
+RestartSec=8
+TimeoutStopSec=25
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

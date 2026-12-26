@@ -483,25 +483,78 @@
     return out;
   }
 
-  /** 基于实时盘口深度快照（±2.5% 近端挂单名义额）直接计算瞬时盘口压力带。 */
-  function computeOrderbookPressure(depth,midPx,cfg){
-    if(!depth||!Array.isArray(depth.bids)||!Array.isArray(depth.asks))return null;
-    const b0=+(depth.bids[0]?.[0]||0),a0=+(depth.asks[0]?.[0]||0);
-    const mid=fin(midPx)&&midPx>0?midPx:((b0>0&&a0>0)?(b0+a0)/2:0);
-    if(!(mid>0))return null;
-    const bandPct=fin(cfg?.bandPct)&&cfg.bandPct>0?cfg.bandPct:0.025;
-    let bidQuote=0,askQuote=0;
-    for(const it of depth.bids){
-      const px=+it[0],qty=+it[1];
-      if(px>0&&qty>0&&px>=mid*(1-bandPct))bidQuote+=px*qty;
+  // Binance 快照按价格严格有序，允许跳价（空价位），不能跳过坏档再用更远档证明覆盖。
+  function validBookSide(rows,dir){
+    const number=v=>typeof v==='number'||(typeof v==='string'&&/^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(v.trim()))?Number(v):NaN;
+    let prev;
+    for(const row of rows){
+      if(!Array.isArray(row))return false;
+      const p=number(row[0]),q=number(row[1]);
+      if(!(fin(p)&&p>0&&fin(q)&&q>0&&fin(p*q)&&p*q>0))return false;
+      if(prev!==undefined&&(p-prev)*dir<=0)return false;
+      prev=p;
     }
-    for(const it of depth.asks){
-      const px=+it[0],qty=+it[1];
-      if(px>0&&qty>0&&px<=mid*(1+bandPct))askQuote+=px*qty;
+    return true;
+  }
+
+  /** 按同一快照买一/卖一中价测量双边共同半径。*BandPct、*ReachPct 沿用 bandPct 的小数口径。 */
+  function computeOrderbookPressure(depth,_legacyMidPx,cfg){
+    const cap=PRESSURE_DEFAULTS.outerPct/100;
+    const targetBandPct=fin(cfg?.bandPct)&&cfg.bandPct>0?Math.min(cap,cfg.bandPct):cap;
+    const time=numOrNull(depth?.T||depth?.E);
+    const base={source:'orderbook',ts:time>0?Math.floor(time/1000):null,targetBandPct};
+    const missing=(reason,mid=null)=>({...base,state:'hidden',reason,mid,usable:false,ratio:null,
+      actualBandPct:null,fullCoverage:false,partial:false,bidQuote:null,askQuote:null});
+    const bids=depth?.bids,asks=depth?.asks;
+    if(!Array.isArray(bids)||!bids.length||!Array.isArray(asks)||!asks.length)return missing('missing');
+    if(cfg?.symbol&&[depth.symbol,depth.s].some(s=>s!=null&&s!==cfg.symbol))return missing('wrong_symbol');
+    if(!validBookSide(bids,-1)||!validBookSide(asks,1))return missing('invalid');
+    const b0=+bids[0][0],a0=+asks[0][0];
+    if(b0>=a0)return missing('crossed');
+    // 不能拿异步的最新成交价当中价，否则一侧档位会被错误纳入或排除。
+    const mid=b0+(a0-b0)/2;
+    if(!(b0<mid&&mid<a0))return missing('invalid');
+    const bidReachPct=(mid-bids.at(-1)[0])/mid,askReachPct=(asks.at(-1)[0]-mid)/mid;
+    const reach=Math.min(bidReachPct,askReachPct);
+    // 只容忍价格相减造成的浮点误差，确保刚好落在边界的档位双边都计入。
+    const eps=4*Number.EPSILON;
+    const fullCoverage=reach+eps>=targetBandPct;
+    const actualBandPct=fullCoverage?targetBandPct:reach;
+    function notional(rows){
+      let total=0;
+      for(const [p,q] of rows){
+        if(Math.abs(p-mid)/mid>actualBandPct+eps)break;
+        total+=p*q;
+      }
+      return total;
     }
-    const ts=Math.floor((fin(+(depth.T||depth.E))?+(depth.T||depth.E):Date.now())/1000);
-    const res=computePressure([{ts,close:mid,bidQuote,askQuote,complete:bidQuote>0||askQuote>0}],60,cfg);
-    return {...res[0],bidQuote,askQuote,mid};
+    const bidQuote=notional(bids),askQuote=notional(asks);
+    if(!(bidQuote>0&&askQuote>0))return missing('outside_band',mid);
+    if(!fin(bidQuote)||!fin(askQuote))return missing('invalid');
+    // 仅收窄瞬时盘口的可视带；不改 K 线压力公式、分档或交易规则。
+    const outerPct=Math.min(actualBandPct*100,fin(cfg?.outerPct)&&cfg.outerPct>0?cfg.outerPct:PRESSURE_DEFAULTS.outerPct);
+    const innerPct=fin(cfg?.innerPct)&&cfg.innerPct>=0?cfg.innerPct:PRESSURE_DEFAULTS.innerPct;
+    const style={...cfg,outerPct,innerPct:innerPct<outerPct?innerPct:outerPct*PRESSURE_DEFAULTS.innerPct/PRESSURE_DEFAULTS.outerPct};
+    const [pressure]=computePressure([{ts:base.ts,close:mid,bidQuote,askQuote}],60,style);
+    return {...base,...pressure,mid,bidQuote,askQuote,bidReachPct,askReachPct,actualBandPct,
+      usable:true,fullCoverage,partial:!fullCoverage};
+  }
+
+  function bookCoverageLabel(bp){
+    if(!bp?.usable||!(fin(bp.actualBandPct)&&bp.actualBandPct>0)||!fin(bp.ratio))return '缺测';
+    // 向下显示至百分数小数点后四位，避免把临界部分覆盖四舍五入成目标值。
+    const pct=Math.floor((bp.actualBandPct+4*Number.EPSILON)*1e6)/1e4;
+    return `±${pct||'<0.0001'}%（${bp.fullCoverage?'完整':'部分'}覆盖）`;
+  }
+
+  function bookPressureLabel(bp){
+    const label=bookCoverageLabel(bp);
+    if(label==='缺测'){
+      const why={outside_band:'范围内无双边挂单',wrong_symbol:'标的不符',crossed:'买卖交叉或锁盘',invalid:'档位异常'};
+      return `盘口缺测（${why[bp?.reason]||'无有效双边快照'}）`;
+    }
+    const desc=bp.state==='band'?`${bp.side==='bid'?'买':'卖'}压${bp.tier}档`:(bp.reason==='balanced'?'平衡':'未达阈值');
+    return `盘口${label} ${desc} r=${bp.ratio>=0?'+':''}${bp.ratio.toFixed(2)}`;
   }
 
   /** 将 Binance /fapi/v1/aggTrades 或标准逐笔结构规整为升序去重列表。 */
@@ -1004,7 +1057,7 @@
     const today5m=toObjs(rawToday5m,FIVE_M_MS);
     const tick=tickResolved||inferTickSize(trades.length?trades:today5m);
     const keyLevels=computeMultiPeriodKeyLevels(dayBars,today5m,now);
-    const bookPressure=computeOrderbookPressure(depth,trades.length?trades[trades.length-1].px:null);
+    const bookPressure=computeOrderbookPressure(depth,null,{symbol:sym});
     const data={sym,fetchedAt:now,tick,trades,depth,bookPressure,dayBars,today5m,keyLevels};
     UI.plusCache.set(sym,data);
     while(UI.plusCache.size>24)UI.plusCache.delete(UI.plusCache.keys().next().value);
@@ -1074,7 +1127,7 @@
     let subHtml='';
     if(UI.subTab==='absorb'){
       const bp=plus.bookPressure;
-      const bpTxt=bp?(bp.state==='band'?`${bp.side==='bid'?'买方':'卖方'}压力 ${bp.tier} 档 (r=${bp.ratio>=0?'+':''}${bp.ratio.toFixed(2)}) · 带 ${fmtPx(bp.lower)}–${fmtPx(bp.upper)}`:`中性/平衡 (${bp.reason||'—'}${fin(bp.ratio)?' r='+bp.ratio.toFixed(2):''})`):'盘口深度未返回';
+      const bpTxt=bookPressureLabel(bp)+(bp?.usable&&bp.state==='band'?` · 模型带 ${fmtPx(bp.lower)}–${fmtPx(bp.upper)}`:'');
       const tierBtns=[['auto','自适应'],['l1','500K'],['l2','2M'],['l3','10M']].map(([k,n])=>`<button type="button" data-abs-tier="${k}" class="${UI.absTier===k?'on':''}">${n}</button>`).join('');
       const denBtns=[['wide','宽松'],['medium','中等'],['strict','严格']].map(([k,n])=>`<button type="button" data-abs-den="${k}" class="${UI.absDensity===k?'on':''}">${n}</button>`).join('');
       let sigHtml='';
@@ -1093,7 +1146,7 @@
         bigTrades.slice(-6).reverse().map(b=>`<span style="font-size:10.5px;padding:2px 7px;border-radius:6px;border:1px solid var(--line);background:var(--card2)"><b class="${b.side===1?'up':'down'}">${b.side===1?'主买':'主卖'} ${fmtUsd(b.notional)}</b> @ ${fmtPx(b.vwap)}</span>`).join('')+'</div></div>'):'';
       subHtml=`<div class="row" style="gap:6px;flex-wrap:wrap;justify-content:space-between;margin-top:6px">`+
         `<div class="row" style="gap:5px"><span class="mut" style="font-size:11px">规模:</span><div class="seg">${tierBtns}</div><span class="mut" style="font-size:11px">密度:</span><div class="seg">${denBtns}</div></div>`+
-        `<span class="mut" style="font-size:11px">盘口(±2.5%): <b class="${bp?.side==='bid'?'up':(bp?.side==='ask'?'down':'')}">${esc(bpTxt)}</b></span>`+
+        `<span class="mut" style="font-size:11px">买卖各最多100档 · <b class="${bp?.usable?(bp.side==='bid'?'up':(bp.side==='ask'?'down':'')):''}">${esc(bpTxt)}</b></span>`+
       `</div>`+sigHtml+bigHtml;
     }else if(UI.subTab==='footprint'){
       const modeBtns=[['bidAsk','买卖对照'],['delta','净量 Delta'],['volume','总量']].map(([k,n])=>`<button type="button" data-fp-mode="${k}" class="${UI.fpMode===k?'on':''}">${n}</button>`).join('');
@@ -1373,6 +1426,8 @@
     pressureSamplesFromKlines,
     computePressure,
     computeOrderbookPressure,
+    bookCoverageLabel,
+    bookPressureLabel,
     normalizeAggTrades,
     inferTickSize,
     aggregateBigTrades,
