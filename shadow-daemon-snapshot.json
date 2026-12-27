@@ -2,12 +2,12 @@
   "schema": "oi-shadow-daemon-v1",
   "source": "tokyo-systemd-shadow-runner",
   "mode": "paper_shadow_only_no_live_orders",
-  "updatedAt": 1798409786380,
-  "updatedAtIso": "2026-12-27T22:16:26.380Z",
+  "updatedAt": 1798410676560,
+  "updatedAtIso": "2026-12-27T22:31:16.560Z",
   "run": {
-    "startedAt": 1798409784387,
-    "finishedAt": 1798409786380,
-    "durationMs": 1993,
+    "startedAt": 1798410674389,
+    "finishedAt": 1798410676560,
+    "durationMs": 2171,
     "auditOnly": false,
     "style": "swing",
     "scope": "crypto",
@@ -27,7 +27,7 @@
     "auditErrors": [],
     "lastAuditedBarEnd": 1798405799999,
     "err": "",
-    "runsTotal": 1260
+    "runsTotal": 1261
   },
   "inputHealth": {
     "runtime": "headless_node",
@@ -39,7 +39,7 @@
     "passiveDerivatives": {
       "mode": "read_only_post_admission_no_gating",
       "version": "passive-deriv-v1",
-      "gexUpdatedAt": 1798403367116,
+      "gexUpdatedAt": 1798410567388,
       "gexFresh": true,
       "gexSymbolCount": 58,
       "whaleGeneratedAt": 1798407927306,
@@ -163,7 +163,7 @@
   },
   "mainSelfReview": {
     "schemaVersion": "self-review-v2",
-    "generatedAt": "2026-12-27T22:16:26.399Z",
+    "generatedAt": "2026-12-27T22:31:16.580Z",
     "currentPolicySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
     "policySnapshot": {
       "policySchemaVersion": 3,
