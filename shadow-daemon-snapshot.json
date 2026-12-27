@@ -2,12 +2,12 @@
   "schema": "oi-shadow-daemon-v1",
   "source": "tokyo-systemd-shadow-runner",
   "mode": "paper_shadow_only_no_live_orders",
-  "updatedAt": 1798407087851,
-  "updatedAtIso": "2026-12-27T21:31:27.851Z",
+  "updatedAt": 1798407976441,
+  "updatedAtIso": "2026-12-27T21:46:16.441Z",
   "run": {
-    "startedAt": 1798407085959,
-    "finishedAt": 1798407087851,
-    "durationMs": 1892,
+    "startedAt": 1798407974436,
+    "finishedAt": 1798407976441,
+    "durationMs": 2005,
     "auditOnly": false,
     "style": "swing",
     "scope": "crypto",
@@ -27,7 +27,7 @@
     "auditErrors": [],
     "lastAuditedBarEnd": 1798405799999,
     "err": "",
-    "runsTotal": 1257
+    "runsTotal": 1258
   },
   "inputHealth": {
     "runtime": "headless_node",
@@ -42,9 +42,9 @@
       "gexUpdatedAt": 1798403367116,
       "gexFresh": true,
       "gexSymbolCount": 58,
-      "whaleGeneratedAt": 1798404328150,
+      "whaleGeneratedAt": 1798407927306,
       "whaleFresh": true,
-      "whaleCoinCount": 50,
+      "whaleCoinCount": 49,
       "whaleHistoryHours": 29,
       "whaleRebalanceWindows": {
         "1h": true,
@@ -163,7 +163,7 @@
   },
   "mainSelfReview": {
     "schemaVersion": "self-review-v2",
-    "generatedAt": "2026-12-27T21:31:27.870Z",
+    "generatedAt": "2026-12-27T21:46:16.460Z",
     "currentPolicySha256": "5b0397fd08059ef207317237f6875580963c466168def6cce7d2458d6f6c5191",
     "policySnapshot": {
       "policySchemaVersion": 3,
