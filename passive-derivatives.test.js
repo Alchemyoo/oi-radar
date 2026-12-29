@@ -56,8 +56,8 @@ function mkWhaleSnap(ts,overrides={}){
         coin:'BTC',mark:95000,oi:600000000,
         wl:{n:50,l:32,s:18,vL:32000000,vS:18000000,avgLongPx:93200,avgShortPx:96800},
         rebalance:{
-          '1h':{netDelta:-320000,lAdd:120000,lSub:90000,sAdd:400000,sSub:50000,whalesChanged:7,spanMin:60,topLongAdd:{px:94800,v:120000},topShortAdd:{px:95200,v:400000}},
-          '4h':{netDelta:1800000,lAdd:2400000,lSub:200000,sAdd:500000,sSub:100000,whalesChanged:18,spanMin:240,topLongAdd:{px:94100,v:1100000},topShortAdd:{px:95600,v:300000}}
+          '1h':{netDelta:-320000,lAdd:120000,lSub:90000,sAdd:400000,sSub:50000,whalesChanged:7,spanMin:60,topLongAdd:{px:94800,usd:120000},topShortAdd:{px:95200,usd:400000}},
+          '4h':{netDelta:1800000,lAdd:2400000,lSub:200000,sAdd:500000,sSub:100000,whalesChanged:18,spanMin:240,topLongAdd:{px:94100,usd:1100000},topShortAdd:{px:95600,usd:300000}}
         },
         holders:[
           {a:'0x1',s:'L',sz:10,v:950000,e:93200,lq:84000},
@@ -111,6 +111,11 @@ test('不变量 2：被动特征提取严格遵守因果零未来泄漏、过期
   a.equal(pfLong.whale.nearShortPx,106000);
   a.equal(pfLong.whale.rb4h.netDelta,1800000);
   a.equal(pfLong.whale.rb4h.topLongAddPx,94100);
+  a.equal(pfLong.whale.rb4h.topLongAddUsd,1100000,'必须按真实采集器字段 topLongAdd.usd 正确提取金额');
+  a.equal(pfLong.whale.rb4h.topShortAddPx,95600);
+  a.equal(pfLong.whale.rb4h.topShortAddUsd,300000,'必须按真实采集器字段 topShortAdd.usd 正确提取金额');
+  a.equal(pfLong.whale.rb1h.topLongAddUsd,120000);
+  a.equal(pfLong.whale.rb1h.topShortAddUsd,400000);
   a.equal(pfLong.flags.gexTermRegime,'inverted');
   a.equal(pfLong.flags.gexSpotVsHvl,'below');
   a.equal(pfLong.flags.gexNetRegime,'neg_gamma');
@@ -128,6 +133,8 @@ test('不变量 2：被动特征提取严格遵守因果零未来泄漏、过期
   const pfPepe=runner.extractPassiveFeaturesForTrade({sym:'1000PEPEUSDT',side:'long',entry:0.02,openedAt},idx,openedAt);
   a.equal(pfPepe.gex,null);
   a.ok(Math.abs(pfPepe.whale.avgLongPx-0.0195)<1e-6,'holders 加权均价 (10M*0.018+30M*0.020)/40M = 0.0195');
+  a.equal(pfPepe.whale.rb4h.topLongAddPx,null,'缺失 topLongAdd 时必须为 null 而非 0');
+  a.equal(pfPepe.whale.rb4h.topLongAddUsd,null,'缺失 topLongAdd.usd 时必须为 null 而非 0');
   a.equal(pfPepe.flags.whaleBias4h,'neutral','绝对值 <$50K 调仓不得归为同向/逆向');
 
   /* 零未来泄漏：哪怕只比 openedAt 晚 1ms 也必须彻底拒绝 */
@@ -266,6 +273,8 @@ test('不变量 5：浏览器端 decision.js 入账只读记录 GEX/HL 特征，
   a.equal(resOk.record.passiveFeatures.version,'passive-deriv-v1');
   a.equal(resOk.record.passiveFeatures.flags.gexTermRegime,'inverted');
   a.equal(resOk.record.passiveFeatures.flags.whaleBias4h,'aligned');
+  a.equal(resOk.record.passiveFeatures.whale.rb4h.topLongAddUsd,1100000,'浏览器端同样按 .usd 正确冻结 topLongAddUsd');
+  a.equal(resOk.record.passiveFeatures.whale.rb4h.topShortAddUsd,300000);
   a.equal(cOk.DECIDE.researchEvents[0].passiveFeatures.flags.whaleBias4h,'aligned');
 
   /* 未来时间戳快照：浏览器端同样严禁写入未来数据 */

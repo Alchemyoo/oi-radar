@@ -72,6 +72,32 @@ test('升级 1 & 2：主图叠加 Max Pain / 25D 上下行 / HL 多空均价线�
   const mOff=TacChart.tacticalModel({bars,tf:'15m',sym:'BTCUSDT',layers:{wh:false,cvd:false},wh});
   a.equal(mOff.cvd,null);
   a.equal(mOff.priceLines.some(p=>p.title.startsWith('HL')),false);
+
+  /* P1-1 深色主题保护：传入 layout.panes 时绝不浅覆盖抹除深色背景与文字色 */
+  const opts=TacChart.baseOptions({CrosshairMode:{Normal:0}},{layout:{panes:{separatorColor:'rgba(35,44,63,.95)',enableResize:true}}});
+  a.equal(opts.layout.background.type,'solid');
+  a.equal(opts.layout.background.color,'#0d121c','传入 panes 配置时必须保留深色背景，严禁退化为白底');
+  a.equal(opts.layout.textColor,'#8b94a9');
+  a.equal(opts.layout.panes.enableResize,true);
+
+  /* P2-1 移动端窄屏价签去堆叠：超过 6 条参考线时仅核心价位显示右轴标签，次要参考线保持虚线不遮挡画布 */
+  const manyDefs=[
+    {price:100,color:'#f0b90b',title:'入场'},
+    {price:98,color:'#f6465d',title:'止损'},
+    {price:103,color:'#2ebd85',title:'TP1'},
+    {price:101,color:'#fbbf24',title:'HVL零Γ'},
+    {price:105,color:'#60a5fa',title:'Max Pain'},
+    {price:108,color:'#38bdf8',title:'25D上行'},
+    {price:93,color:'#a78bfa',title:'25D下行'},
+    {price:92,color:'#a78bfa',title:'HL多强平'}
+  ];
+  const desktopLines=TacChart.mapPriceLineDefs(manyDefs,false);
+  a.equal(desktopLines.filter(x=>x.axisLabelVisible).length,8);
+  const compactLines=TacChart.mapPriceLineDefs(manyDefs,true);
+  a.equal(compactLines.length,8,'所有参考线仍须保留绘制');
+  a.deepEqual(compactLines.filter(x=>x.axisLabelVisible).map(x=>x.title),['入场','止损','TP1','HVL零Γ']);
+  a.equal(compactLines.find(x=>x.price===105).axisLabelVisible,false);
+  a.equal(compactLines.find(x=>x.price===105).title,'');
 });
 
 test('升级 3：Deribit 与 Python 期权均正确计算 ATM IV、近远端期限倒挂，并输出行权价走廊 HTML',()=>{

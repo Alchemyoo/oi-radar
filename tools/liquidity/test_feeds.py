@@ -127,6 +127,61 @@ class Lifetime(unittest.IsolatedAsyncioTestCase):
                 await feeds.run(None, 'binance', 'spot', 'BTCUSDT', Mock())
         self.assertTrue(stopped.is_set())
 
+    async def test_perp_range_exhausted_resyncs_in_place_without_dropping_stream(self):
+        snap1 = dict(
+            lastUpdateId=100,
+            bids=[[str(100 - i), '1'] for i in range(8)],
+            asks=[[str(101 + i), '1'] for i in range(8)],
+        )
+        snap2 = dict(
+            lastUpdateId=108,
+            bids=[[str(100 - i), '2'] for i in range(8)],
+            asks=[[str(101 + i), '2'] for i in range(8)],
+        )
+        snaps = iter([snap1, snap2])
+
+        class FakeResp:
+            def __init__(self, data):
+                self._data = data
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+            def raise_for_status(self):
+                pass
+            async def json(self):
+                return self._data
+
+        class FakeSession:
+            def __init__(self):
+                self.get_calls = 0
+            def get(self, url, params=None, timeout=None):
+                self.get_calls += 1
+                return FakeResp(next(snaps))
+
+        ws = AsyncMock()
+        ws.__aenter__.return_value = ws
+        sink = Mock()
+        # Diff 1 bridges snap1 and deletes 7 bid levels so len(bids)==1 < minimum(2) -> triggers in-place resync
+        d1 = dict(e='depthUpdate', s='BTCUSDT', T=10000, U=98, u=100, pu=97,
+                  b=[[str(99 - i), '0'] for i in range(7)], a=[])
+        # Diff 2 arrives after book=None, triggers snap2 REST fetch (lastUpdateId=108), discarded since u(105) < 108
+        d2 = dict(e='depthUpdate', s='BTCUSDT', T=10100, U=101, u=105, pu=100, b=[], a=[])
+        # Diff 3 bridges snap2 (U=106 <= 108 <= u=110) and publishes refreshed full book
+        d3 = dict(e='depthUpdate', s='BTCUSDT', T=10200, U=106, u=110, pu=105, b=[['100', '3']], a=[])
+        sess = FakeSession()
+        with patch.object(feeds, '_connect', return_value=ws), patch.object(
+                feeds, '_ms', return_value=10200), patch.object(
+                feeds, '_recv', side_effect=[d1, d2, d3, ConnectionError('done')]):
+            with self.assertRaisesRegex(ConnectionError, 'done'):
+                await feeds._bin_depth(sess, True, 'BTCUSDT', sink)
+        self.assertEqual(sess.get_calls, 2)
+        self.assertEqual(sink.book.call_count, 2)
+        self.assertEqual(sink.book.call_args_list[0].args[0], 10000)
+        self.assertEqual(sink.book.call_args_list[1].args[0], 10200)
+        self.assertEqual(len(sink.book.call_args_list[1].args[1]), 8)
+        self.assertEqual(sink.book.call_args_list[1].args[1][100.0], 3.0)
+
 
 class Probe:
     def __init__(self, key):

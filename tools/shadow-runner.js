@@ -366,10 +366,12 @@ function extractPassiveFeaturesForTrade(trade,passiveIdx,nowMs=Date.now()){
         spanMin:pFin(+rbWin.spanMin)?+(+rbWin.spanMin).toFixed(1):null
       };
       if(withTop){
-        out.topLongAddPx=pFin(+rbWin.topLongAdd?.px)?+rbWin.topLongAdd.px:null;
-        out.topLongAddUsd=pFin(+rbWin.topLongAdd?.v)?Math.round(+rbWin.topLongAdd.v):null;
-        out.topShortAddPx=pFin(+rbWin.topShortAdd?.px)?+rbWin.topShortAdd.px:null;
-        out.topShortAddUsd=pFin(+rbWin.topShortAdd?.v)?Math.round(+rbWin.topShortAdd.v):null;
+        const tlPx=rbWin.topLongAdd?.px,tlUsd=rbWin.topLongAdd?.usd??rbWin.topLongAdd?.v;
+        const tsPx=rbWin.topShortAdd?.px,tsUsd=rbWin.topShortAdd?.usd??rbWin.topShortAdd?.v;
+        out.topLongAddPx=(tlPx!=null&&pFin(+tlPx))?+tlPx:null;
+        out.topLongAddUsd=(tlUsd!=null&&pFin(+tlUsd))?Math.round(+tlUsd):null;
+        out.topShortAddPx=(tsPx!=null&&pFin(+tsPx))?+tsPx:null;
+        out.topShortAddUsd=(tsUsd!=null&&pFin(+tsUsd))?Math.round(+tsUsd):null;
       }
       return out;
     };

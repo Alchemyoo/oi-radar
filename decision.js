@@ -2836,10 +2836,12 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
               spanMin:fin(+rbWin.spanMin)?+(+rbWin.spanMin).toFixed(1):null
             };
             if(withTop){
-              out.topLongAddPx=fin(+rbWin.topLongAdd?.px)?+rbWin.topLongAdd.px:null;
-              out.topLongAddUsd=fin(+rbWin.topLongAdd?.v)?Math.round(+rbWin.topLongAdd.v):null;
-              out.topShortAddPx=fin(+rbWin.topShortAdd?.px)?+rbWin.topShortAdd.px:null;
-              out.topShortAddUsd=fin(+rbWin.topShortAdd?.v)?Math.round(+rbWin.topShortAdd.v):null;
+              const tlPx=rbWin.topLongAdd?.px,tlUsd=rbWin.topLongAdd?.usd??rbWin.topLongAdd?.v;
+              const tsPx=rbWin.topShortAdd?.px,tsUsd=rbWin.topShortAdd?.usd??rbWin.topShortAdd?.v;
+              out.topLongAddPx=(tlPx!=null&&fin(+tlPx))?+tlPx:null;
+              out.topLongAddUsd=(tlUsd!=null&&fin(+tlUsd))?Math.round(+tlUsd):null;
+              out.topShortAddPx=(tsPx!=null&&fin(+tsPx))?+tsPx:null;
+              out.topShortAddUsd=(tsUsd!=null&&fin(+tsUsd))?Math.round(+tsUsd):null;
             }
             return out;
           };
@@ -3149,7 +3151,7 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
         const [raw5,raw1,rawOi]=await Promise.all([
           decisionGet(`${API}/fapi/v1/klines?symbol=${symEnc}&interval=5m&limit=72`,12000).catch(()=>null),
           decisionGet(`${API}/fapi/v1/klines?symbol=${symEnc}&interval=1m&limit=90`,12000).catch(()=>null),
-          (typeof Study21!=='undefined'&&!p.isStock)?decisionGet(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${symEnc}&period=5m&limit=4`,8000).catch(()=>decisionGet(`${API}/futures/data/openInterestHist?symbol=${symEnc}&period=5m&limit=4`,8000)).catch(()=>null):Promise.resolve(null)
+          (typeof Study21!=='undefined'&&!p.isStock)?decisionGet(`${API}/futures/data/openInterestHist?symbol=${symEnc}&period=5m&limit=4`,8000).catch(()=>null):Promise.resolve(null)
         ]);
         const nowMs=Date.now();
         const exp5End=Math.floor(nowMs/ofCore.FIVE_M_MS)*ofCore.FIVE_M_MS-1;

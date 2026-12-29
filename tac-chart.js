@@ -354,9 +354,10 @@
   /* ---------------- 渲染工具 ---------------- */
   function el(tag,cls,css){const e=document.createElement(tag);if(cls)e.className=cls;if(css)e.style.cssText=css;return e}
   function baseOptions(L,extra){
+    const ex=extra||{};
+    const baseLayout={background:{type:'solid',color:COL.bg},textColor:COL.txt,fontSize:10,fontFamily:'-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif'};
     return Object.assign({
       autoSize:true,
-      layout:{background:{type:'solid',color:COL.bg},textColor:COL.txt,fontSize:10,fontFamily:'-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif'},
       grid:{vertLines:{color:COL.grid},horzLines:{color:COL.grid}},
       rightPriceScale:{borderColor:COL.axis},
       timeScale:{borderColor:COL.axis,timeVisible:true,secondsVisible:false,rightOffset:3},
@@ -364,14 +365,23 @@
       /* 移动端：竖向拖动交给页面滚动，横向拖动/双指缩放交给图表 */
       handleScroll:{vertTouchDrag:false},
       localization:{locale:'zh-CN'}
-    },extra||{});
+    },ex,{layout:Object.assign(baseLayout,ex.layout||{})});
   }
   function lineOpts(color,width,style,extra){
     return Object.assign({color,lineWidth:width||1,lineStyle:style||0,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false},extra||{});
   }
-  function setPriceLines(series,store,defs){
+  const COMPACT_PRIORITY_LINES=new Set(['入场','止损','TP1','TP2','HVL零Γ','GEX压力','GEX支撑','72柱POC']);
+  function mapPriceLineDefs(defs,compact){
+    if(!Array.isArray(defs))return [];
+    const thin=!!(compact&&defs.length>6);
+    return defs.map(d=>{
+      const keepLabel=!thin||COMPACT_PRIORITY_LINES.has(d.title||'');
+      return {price:d.price,color:d.color,lineWidth:d.width||1,lineStyle:d.style??2,axisLabelVisible:keepLabel,title:keepLabel?(d.title||''):''};
+    });
+  }
+  function setPriceLines(series,store,defs,compact){
     for(const h of store.splice(0))try{series.removePriceLine(h)}catch(e){}
-    for(const d of defs)store.push(series.createPriceLine({price:d.price,color:d.color,lineWidth:d.width||1,lineStyle:d.style??2,axisLabelVisible:true,title:d.title||''}));
+    for(const opts of mapPriceLineDefs(defs,compact))store.push(series.createPriceLine(opts));
   }
   function priceFmt(precision,fmt){
     const minMove=Math.pow(10,-precision);
@@ -454,11 +464,24 @@
     if(host)host.style.display='none';
     if(canvas)canvas.style.visibility='';
   }
-  function setOverlayText(box,cls,items,css){
+  function setOverlayText(box,cls,items,css,wrapText){
     let d=box.querySelector(':scope > .'+cls);
     if(!items||!items.length){if(d)d.remove();return}
     if(!d){d=el('div',cls,css);box.appendChild(d)}
-    d.replaceChildren(...items.map(it=>{const s=el('div','',`color:${it.color||COL.txt};${it.bold?'font-weight:700;':''}white-space:nowrap`);s.textContent=it.text;return s}));
+    else if(css)d.style.cssText=css;
+    const itemCss=wrapText?'white-space:normal;word-break:break-word;':'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+    d.replaceChildren(...items.map(it=>{const s=el('div','',`color:${it.color||COL.txt};${it.bold?'font-weight:700;':''}${itemCss}`);s.textContent=it.text;return s}));
+  }
+  function setExternalHudBar(wrap,items){
+    const parent=wrap&&wrap.parentElement;
+    if(!parent)return;
+    let bar=parent.querySelector(':scope > .lwc-hud-bar');
+    if(!items||!items.length){if(bar)bar.remove();return}
+    if(!bar){
+      bar=el('div','lwc-hud-bar','font-size:10.5px;line-height:1.45;padding:5px 8px;margin-bottom:6px;border-radius:6px;background:rgba(11,15,24,.78);border:1px solid rgba(148,163,184,.28)');
+      parent.insertBefore(bar,wrap);
+    }
+    bar.replaceChildren(...items.map(it=>{const s=el('div','',`color:${it.color||COL.txt};${it.bold?'font-weight:700;':''}white-space:normal;word-break:break-word`);s.textContent=it.text;return s}));
   }
 
   /* ---------------- 实战 K 线 ---------------- */
@@ -515,7 +538,7 @@
       I.overlay=makeOverlay();candle.attachPrimitive(I.overlay.api);
       I.markers=L.createSeriesMarkers?L.createSeriesMarkers(candle,[]):null;
       /* 十字光标 OHLC + CVD 图例 */
-      const legend=el('div','lwc-legend','position:absolute;left:6px;top:4px;z-index:3;font-size:10.5px;color:#cbd5e1;pointer-events:none;white-space:nowrap');
+      const legend=el('div','lwc-legend','position:absolute;left:6px;top:4px;z-index:3;font-size:10.5px;color:#cbd5e1;pointer-events:none;white-space:nowrap;max-width:calc(100% - 82px);overflow:hidden;text-overflow:ellipsis');
       host.appendChild(legend);I.legend=legend;
       chart.subscribeCrosshairMove(p=>{
         const d=p&&p.seriesData?p.seriesData.get(candle):null;
@@ -536,12 +559,14 @@
       syncCvdPane(I,L,false);
       wrap.classList.remove('has-cvd');
       I.overlay.set({zones:[],cloud:[],bands:[],timeZones:[],levels:[]});if(I.markers)I.markers.setMarkers([]);setPriceLines(I.candle,I.priceLines,[]);
-      setOverlayText(host,'lwc-hud',null);setOverlayText(host,'lwc-pins',null);setOverlayText(host,'lwc-cvd-tag',null);I.key='';
+      setOverlayText(host,'lwc-hud',null);setExternalHudBar(wrap,null);setOverlayText(host,'lwc-pins',null);setOverlayText(host,'lwc-cvd-tag',null);I.key='';
       return true;
     }
     const showCvd=!!(model.cvd&&model.cvd.hasData);
     wrap.classList.toggle('has-cvd',showCvd);
     syncCvdPane(I,L,showCvd);
+    const chartW=(host.clientWidth||wrap.clientWidth||0);
+    const compact=chartW>0&&chartW<520;
     I.lo=model.lo;I.hi=model.hi;I.fmt=st.fmtPx||defaultFmt;
     I.candle.applyOptions({priceFormat:priceFmt(model.precision,st.fmtPx)});
     I.candle.setData(model.candles);I.vol.setData(model.volume);
@@ -552,11 +577,17 @@
     for(const [id,s] of Object.entries(I.lines))s.setData(model.lines[id]||[]);
     I.overlay.set({zones:model.zones,cloud:model.cloud,bands:model.bands,timeZones:model.timeZones,levels:model.levels});
     if(I.markers)I.markers.setMarkers(model.markers);
-    setPriceLines(I.candle,I.priceLines,model.priceLines);
+    setPriceLines(I.candle,I.priceLines,model.priceLines,compact);
     const cvdDef=showCvd?` · CVD ${fmtShortUsd(model.cvd.lastCvd)} (Δ ${fmtShortUsd(model.cvd.lastDelta)})`:'';
-    I.legendDefault=`${st.sym||''} · ${st.tf||''}${cvdDef} · 滚轮/双指缩放`;
+    I.legendDefault=`${st.sym||''} · ${st.tf||''}${cvdDef}${compact?'':' · 滚轮/双指缩放'}`;
     I.legend.textContent=I.legendDefault;
-    setOverlayText(host,'lwc-hud',model.hud,'position:absolute;right:62px;top:22px;z-index:3;font-size:10px;line-height:1.45;padding:5px 7px;border-radius:6px;background:rgba(11,15,24,.84);border:1px solid rgba(148,163,184,.3);pointer-events:none;max-width:70%;overflow:hidden');
+    if(compact){
+      setOverlayText(host,'lwc-hud',null);
+      setExternalHudBar(wrap,model.hud);
+    }else{
+      setExternalHudBar(wrap,null);
+      setOverlayText(host,'lwc-hud',model.hud,'position:absolute;right:68px;top:22px;z-index:3;font-size:10px;line-height:1.45;padding:5px 7px;border-radius:6px;background:rgba(11,15,24,.84);border:1px solid rgba(148,163,184,.3);pointer-events:none;max-width:66%;overflow:hidden');
+    }
     setOverlayText(host,'lwc-pins',model.pins.length?[{text:model.pins.map(p=>p.text).join('   '),color:model.pins[0].color}]:null,`position:absolute;left:6px;bottom:${showCvd?'116px':'30px'};z-index:3;font-size:10px;pointer-events:none`);
     setOverlayText(host,'lwc-cvd-tag',showCvd?[{text:`CVD 累计主动净流 (${st.tf||''}) · 当前 ${fmtShortUsd(model.cvd.lastCvd)} · Δ ${fmtShortUsd(model.cvd.lastDelta)}`,color:model.cvd.lastCvd>=0?'#65e4b0':'#fda4af'}]:null,'position:absolute;left:6px;bottom:84px;z-index:3;font-size:9.5px;padding:1px 5px;border-radius:4px;background:rgba(11,15,24,.78);pointer-events:none');
     /* 换币/换周期时定位到最近 135 根；同币刷新保持用户当前缩放位置 */
@@ -564,7 +595,7 @@
     if(I.key!==key){I.chart.timeScale().setVisibleLogicalRange({from:Math.max(0,model.n-DAY_VIS),to:model.n+3});I.key=key}
     return true;
   }
-  function hideTactical(){const cv=document.getElementById('dtTacCanvas');if(cv)unmount(cv.parentElement,cv,'tac')}
+  function hideTactical(){const cv=document.getElementById('dtTacCanvas');if(cv){setExternalHudBar(cv.parentElement,null);unmount(cv.parentElement,cv,'tac')}}
 
   /* ---------------- 详情页 OI × 价格 ---------------- */
   const OI={inst:null};
@@ -627,5 +658,5 @@
 
   return Object.freeze({ensure,ready:()=>!!root.LightweightCharts,state:()=>loadState,
     renderTactical,hideTactical,renderOi,renderCg,
-    tacticalModel,oiModel,cgModel,pxPrecision,lineData,fmtShortUsd});
+    tacticalModel,oiModel,cgModel,pxPrecision,lineData,fmtShortUsd,baseOptions,mapPriceLineDefs});
 });

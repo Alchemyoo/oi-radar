@@ -56,17 +56,22 @@ class _Book:
 
 
 class _BinanceBook(_Book):
-    def __init__(self, snapshot, perp):
+    def __init__(self, snapshot, perp, prev_ts=None):
         super().__init__()
         self.perp = perp
         self.u = snapshot['lastUpdateId']
+        self.ts = prev_ts
         _patch(self.bids, snapshot['bids'])
         _patch(self.asks, snapshot['asks'])
         # Diffs outside the snapshot have unknown neighbours. Only publish
-        # the continuous known range, and force a fresh sync before depletion.
+        # the continuous known range, and trigger an in-place REST resync
+        # before depletion so normal price drift never kills the trade tape.
         self.floor, self.ceiling = min(self.bids), max(self.asks)
         self.minimum = max(1, min(len(self.bids), len(self.asks)) // 4)
         self.synced = False
+
+    def needs_resync(self):
+        return min(len(self.bids), len(self.asks)) < self.minimum
 
     def update(self, d):
         first, last = d['U'], d['u']
@@ -89,8 +94,6 @@ class _BinanceBook(_Book):
             raise ValueError(f'Binance depth gap after {self.u}: {first}..{last}')
         _patch(self.bids, d['b'], lo=self.floor)
         _patch(self.asks, d['a'], hi=self.ceiling)
-        if min(len(self.bids), len(self.asks)) < self.minimum:
-            raise ValueError('Binance snapshot range exhausted')
         self.u, self.synced = last, True
         return True
 
@@ -175,6 +178,7 @@ async def _bin_depth(session, perp, symbol, sink):
     async with await _connect(session, base + symbol.lower() + '@depth@100ms') as ws:
         deadline = clock() + _BOOK_TIMEOUT
         book = None
+        last_ts = None
         while True:
             d = await _recv(ws, deadline)
             if d['e'] != 'depthUpdate' or d['s'] != symbol:
@@ -185,10 +189,20 @@ async def _bin_depth(session, perp, symbol, sink):
                 params = {'symbol': symbol, 'limit': _LEVELS}
                 async with session.get(rest, params=params, timeout=6) as r:
                     r.raise_for_status()
-                    book = _BinanceBook(await r.json(), perp)
+                    book = _BinanceBook(await r.json(), perp, prev_ts=last_ts)
             if book.update(d):
-                book.publish(sink, d['T'] if perp else d['E'])
-                deadline = clock() + _BOOK_TIMEOUT
+                ts = d['T'] if perp else d['E']
+                if book.needs_resync():
+                    # 行情滑出旧 REST 1000 档覆盖窗：保留现有 WS 与成交流，原地重新拉取居中快照续接
+                    if book.bids and book.asks and max(book.bids) < min(book.asks):
+                        book.publish(sink, ts)
+                        last_ts = book.ts
+                        deadline = clock() + _BOOK_TIMEOUT
+                    book = None
+                else:
+                    book.publish(sink, ts)
+                    last_ts = book.ts
+                    deadline = clock() + _BOOK_TIMEOUT
 
 
 async def _bin_trades(session, perp, symbol, trades):
