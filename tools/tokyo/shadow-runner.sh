@@ -31,6 +31,7 @@ node tools/shadow-runner.js \
   --out "$TMP_OUT" \
   --style "${SHADOW_STYLE:-swing}" \
   --scope "${SHADOW_SCOPE:-crypto}" \
+  --sl-policy "${SHADOW_SL_POLICY:-structural_auto_lev}" \
   --auto-track "${SHADOW_AUTO_TRACK:-bucket_cap}"
 
 # Step 3: acquire repo lock briefly only to copy output and push to data branch.

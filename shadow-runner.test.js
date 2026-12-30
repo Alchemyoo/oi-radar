@@ -17,6 +17,7 @@ test('shadow-runner systemd units, shell script, and frontend snapshot wiring ex
   a.ok(dec.includes('dcDaemonShadow'));
   a.ok(dec.includes('shadow-daemon-snapshot.json'));
   a.ok(sh.includes('tools/shadow-runner.js'));
+  a.ok(sh.includes('--sl-policy "${SHADOW_SL_POLICY:-structural_auto_lev}"'));
   a.ok(sh.includes('push_data_branch.sh'));
   a.ok(svc.includes('shadow-runner.sh'));
   a.ok(tmr.includes('*:01,16,31,46:00'));
@@ -148,4 +149,74 @@ test('模拟账本·前向验证、自我纠错体检与 2.1 策略健康度自�
   a.ok(!localHtml.includes('Tokyo 24h · 已跑 841 轮'));
   const s21LocalHtml=rtUi.ctx.__daemon.renderStudy21Card();
   a.ok(s21LocalHtml.includes('已录 0 笔'));
+});
+
+test('Tokyo 守护默认启用 C1 结构优先·自选杠杆（支持 --sl-policy 覆写、严格隔离旧政策）且加密扫描池扩容至 64 币',async()=>{
+  const os=require('node:os');
+  /* 1) CLI 参数默认启用 structural_auto_lev，且允许显式切回 precision_tight */
+  const defCfg=runner.parseArgs([]);
+  a.equal(defCfg.slPolicyMode,'structural_auto_lev');
+  a.equal(runner.parseArgs(['--sl-policy','precision_tight']).slPolicyMode,'precision_tight');
+
+  /* 2) 从旧 precision_tight 状态切换至 C1 时生成新政策指纹与新冻结纪元，旧 9 笔严格隔离不计入新进度 */
+  const tmpDir=fs.mkdtempSync(path.join(os.tmpdir(),'oi-c1-switch-'));
+  const statePath=path.join(tmpDir,'state.json');
+  const outPath=path.join(tmpDir,'snap.json');
+  const now=Date.UTC(2026,11,30,15,0,0);
+  const probe=runner.createRuntime({});
+  const oldSha=probe.ctx.currentPolicySha256();
+  const oldTrades=Array.from({length:9},(_,i)=>({
+    id:'old_'+i,sym:'BTCUSDT',base:'BTC',tag:'顺势回踩闭线确认',side:'long',execMode:'limit',style:'swing',
+    sizingMode:'fixed_margin',slPolicyMode:'precision_tight',accountUsd:500,marginUsd:500,leverage:10,
+    unitRiskAtFill:90,riskUsd:90,entry:48000,sl:47200,tp1:49000,tp2:50000,costPct:0.1,
+    replayVersion:1,auditComplete:true,auditError:'',status:i<5?'be_win':'sl_loss',
+    realizedR:i<5?0.6:-1.0,pnlUsd:i<5?54:-90,
+    policySha256:oldSha,freezeEpoch:now-7*86400000,openedAt:now-3600000*(i+2),filledAt:now-3600000*(i+2),closedAt:now-3600000*(i+1)
+  }));
+  fs.writeFileSync(statePath,JSON.stringify({
+    schema:'oi-shadow-state-v1',updatedAt:now-60000,meta:{runsTotal:1496},
+    storage:{
+      oif_risk_cfg:JSON.stringify({slPolicyMode:'precision_tight',policySha256:oldSha,freezeEpoch:now-7*86400000}),
+      oif_live_ledger_v3:JSON.stringify(oldTrades)
+    }
+  }),'utf8');
+  try{
+    const {snap}=await runner.runCycle(
+      {state:statePath,out:outPath,style:'swing',scope:'crypto',slPolicyMode:'structural_auto_lev',autoTrackMode:'bucket_cap',auditOnly:true},
+      {noWrite:true,jget:async()=>[]}
+    );
+    a.equal(snap.run.slPolicyMode,'structural_auto_lev');
+    a.equal(snap.policy.snapshot.slPolicyMode,'structural_auto_lev');
+    a.notEqual(snap.policy.policySha256,oldSha,'切换 C1 必须生成新政策指纹');
+    a.equal(snap.mainSummary.verifiedCnt,9,'历史已结总笔数完整保留');
+    a.equal(snap.mainSummary.currentPolicyVerifiedCnt,0,'旧 precision_tight 9 笔严禁混入新 C1 0/30 进度');
+    const rtCard=runner.createRuntime({});
+    rtCard.ctx.DECIDE.daemonSnap=snap;
+    a.ok(rtCard.ctx.__daemon.renderDaemonShadowCard().includes('🛡️C1自选杠杆'));
+  }finally{
+    fs.rmSync(tmpDir,{recursive:true,force:true});
+  }
+
+  /* 3) 加密扫描池扩容校验：80 个合格 USDT 永续中，crypto 范围取满 64 币、all 范围加密切片取满 52 币 */
+  const exSyms=Array.from({length:80},(_,i)=>({symbol:`ALT${i}USDT`,status:'TRADING',contractType:'PERPETUAL',quoteAsset:'USDT'}));
+  exSyms.push({symbol:'BTCUSDT',status:'TRADING',contractType:'PERPETUAL',quoteAsset:'USDT'});
+  const tickers=exSyms.map((s,i)=>({symbol:s.symbol,lastPrice:'10',priceChangePercent:String((80-i)*0.2),quoteVolume:String(30e6+(80-i)*1e6),closeTime:now}));
+  const prems=exSyms.map(s=>({symbol:s.symbol,markPrice:'10',indexPrice:'10',lastFundingRate:'0.0001',nextFundingTime:now+3600000,time:now}));
+  const books=exSyms.map(s=>({symbol:s.symbol,bidPrice:'9.999',askPrice:'10.001',time:now}));
+  const mkBars=()=>Array.from({length:80},(_,i)=>[now-(80-i)*3600000,'10','10.1','9.9','10','1000',now-(79-i)*3600000-1,'10000',50,'500','5000']);
+  const jgetMock=async u=>{
+    if(u.includes('exchangeInfo'))return {symbols:exSyms};
+    if(u.includes('ticker/24hr'))return tickers;
+    if(u.includes('premiumIndex'))return prems;
+    if(u.includes('bookTicker'))return books;
+    if(u.includes('klines'))return mkBars();
+    return null;
+  };
+  const rtPool=runner.createRuntime({jget:jgetMock});
+  rtPool.ctx.DECIDE.scope='crypto';
+  const cryptoPool=await rtPool.ctx.__daemon.gatherUniverse();
+  a.equal(cryptoPool.length,64,'crypto 范围扫描池必须扩容至 64 币');
+  rtPool.ctx.DECIDE.scope='all';
+  const allPool=await rtPool.ctx.__daemon.gatherUniverse();
+  a.equal(allPool.filter(x=>!x.isStock).length,52,'all 范围加密切片必须扩容至 52 币');
 });

@@ -16,6 +16,7 @@ function parseArgs(argv){
     out:DEFAULT_OUT,
     style:'swing',
     scope:'crypto',
+    slPolicyMode:'structural_auto_lev',
     autoTrackMode:'bucket_cap',
     auditOnly:false,
     selfTest:false,
@@ -27,6 +28,7 @@ function parseArgs(argv){
     else if(k==='--out'&&argv[i+1])cfg.out=argv[++i];
     else if(k==='--style'&&argv[i+1])cfg.style=argv[++i];
     else if(k==='--scope'&&argv[i+1])cfg.scope=argv[++i];
+    else if(k==='--sl-policy'&&argv[i+1])cfg.slPolicyMode=argv[++i];
     else if(k==='--auto-track'&&argv[i+1])cfg.autoTrackMode=argv[++i];
     else if(k==='--audit-only')cfg.auditOnly=true;
     else if(k==='--self-test')cfg.selfTest=true;
@@ -176,7 +178,7 @@ function createRuntime(opts){
   }
   const decisionSrc=fs.readFileSync(path.join(ROOT,'decision.js'),'utf8');
   vm.runInContext(
-    decisionSrc.replace('  root.DECIDE=DECIDE;','  root.__daemon={ledgerSummary,saveLedger,saveRiskCfg,saveStudy21,saveCounterfactualLedger,saveResearchEvents,allLedgerRecords,renderDaemonShadowCard,renderLedgerSection,renderStudy21Card,resolveLedgerView};\n  root.DECIDE=DECIDE;'),
+    decisionSrc.replace('  root.DECIDE=DECIDE;','  root.__daemon={ledgerSummary,saveLedger,saveRiskCfg,saveStudy21,saveCounterfactualLedger,saveResearchEvents,allLedgerRecords,gatherUniverse,renderDaemonShadowCard,renderLedgerSection,renderStudy21Card,resolveLedgerView};\n  root.DECIDE=DECIDE;'),
     ctx,
     {filename:'decision.js'}
   );
@@ -445,7 +447,7 @@ function slimTrade(t){
     id:t.id,sym:t.sym,base:t.base||t.sym,arm:t.arm||null,version:t.version||null,tag:t.tag||'',side:t.side,
     execMode:t.execMode,style:t.style||'swing',isStock:!!t.isStock,
     counterfactual:!!t.counterfactual,gateDecision:t.gateDecision||null,
-    sizingMode:t.sizingMode||null,marginUsd:t.marginUsd??null,leverage:t.leverage??null,riskScale:t.riskScale??1,
+    sizingMode:t.sizingMode||null,slPolicyMode:t.slPolicyMode||null,marginUsd:t.marginUsd??null,leverage:t.leverage??null,riskScale:t.riskScale??1,
     autoTrackMode:t.autoTrackMode||null,
     tier:t.tier||null,grade:t.grade||null,score:t.score??null,
     status:t.status,replayVersion:fin(t.replayVersion)?t.replayVersion:null,auditComplete:!!t.auditComplete,auditError:t.auditError||'',
@@ -528,6 +530,7 @@ function buildSnapshot(runtime,meta){
       auditOnly:!!meta.auditOnly,
       style:D.style,
       scope:D.scope,
+      slPolicyMode:D.slPolicyMode,
       autoTrackMode:D.autoTrackMode,
       scanned:D.scanned||0,
       failed:D.failed||0,
@@ -619,6 +622,7 @@ async function runCycle(cfg,overrides={}){
       run:{
         startedAt,finishedAt,durationMs:finishedAt-startedAt,
         auditOnly:!!cfg.auditOnly,style:cfg.style||'swing',scope:cfg.scope||'crypto',
+        slPolicyMode:cfg.slPolicyMode||null,
         autoTrackMode:cfg.autoTrackMode||'bucket_cap',
         scanned:0,failed:0,rejected:0,stateBlocked:0,microVetoed:0,plansFound:0,
         newMainAdded:0,newStudy21Added:0,
@@ -645,6 +649,7 @@ async function runCycle(cfg,overrides={}){
   const D=ctx.DECIDE;
   D.style=cfg.style||'swing';
   D.scope=cfg.scope||'crypto';
+  if(cfg.slPolicyMode==='structural_auto_lev'||cfg.slPolicyMode==='precision_tight')D.slPolicyMode=cfg.slPolicyMode;
   D.autoTrackMode=cfg.autoTrackMode||'bucket_cap';
   ctx.__daemon.saveRiskCfg();
 
@@ -772,6 +777,7 @@ if(require.main===module){
       stateCorrupt:!!stateCorrupt,
       updatedAt:snap.updatedAtIso,
       durationMs:snap.run.durationMs,
+      slPolicyMode:snap.run.slPolicyMode||null,
       scanned:snap.run.scanned,
       failed:snap.run.failed,
       auditFailed:snap.run.auditFailed||0,

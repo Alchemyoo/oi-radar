@@ -1674,10 +1674,10 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     };
 
     if(DECIDE.scope==='all'){
-      return [...pickFrom(all.filter(x=>!x.isStock),38,99),...pickFrom(all.filter(x=>x.isStock),14,4)];
+      return [...pickFrom(all.filter(x=>!x.isStock),52,99),...pickFrom(all.filter(x=>x.isStock),14,4)];
     }
     if(DECIDE.scope==='stock')return pickFrom(all,28,6);
-    return pickFrom(all,44,99);
+    return pickFrom(all,64,99);
   }
 
   /* ---------- 阶段 2：v6 闭线高胜率三支柱战法 + 订单流验真 + 0.85R 锁利数学期望 ---------- */
@@ -4026,12 +4026,13 @@ const C1_LEV_LADDER=[1,2,3,5,10,15,20];
     const recent=(d.recentMain||[]).slice(0,8).map(t=>`<tr><td>${esc(t.base||t.sym)}</td><td>${t.side==='long'?'多':'空'}/${t.execMode==='limit'?'限':'市'}</td><td>${esc(t.status||'')}</td><td>${fin(t.entry)?fmtScale(t.entry,t.entry):'—'}</td><td>${fin(t.realizedR)?(t.realizedR>=0?'+':'')+t.realizedR.toFixed(2)+'R':(fin(t.floatR)?(t.floatR>=0?'+':'')+t.floatR.toFixed(2)+'R':'—')}</td><td>${esc(t.tag||'')}</td></tr>`).join('')
       ||'<tr><td colspan="6" class="mut">Tokyo 守护进程已启动，正在等待首个合格信号触发</td></tr>';
     const pol=String(d.policy?.policySha256||'').slice(0,8)||'—';
+    const slBadge=d.policy?.snapshot?.slPolicyMode==='structural_auto_lev'?' · 🛡️C1自选杠杆':'';
     const auditWarn=run.auditFailed?` · ⚠️ 核验失败 ${run.auditFailed} 笔`:'';
     const lastBarTxt=fin(run.lastAuditedBarEnd)?` · 闭线至 ${new Date(run.lastAuditedBarEnd).toISOString().slice(11,16)} UTC`:'';
     return `<details class="card" id="dcDaemonShadow" open style="margin-top:10px;padding:10px 13px">`+
       `<summary><b>🛰️ Tokyo 24h 自动影子收集（纯模拟）</b> · 更新于 ${fmtAgo(d.updatedAt)} · 已跑 ${run.runsTotal||1} 轮 · 主账本已结 ${ms.verifiedCnt||0} / 活跃 ${ms.activeCnt||0} · 2.1 对照 ${s21.total||0} 笔</summary>`+
       `<div class="row" style="justify-content:space-between;align-items:center;margin:8px 0;gap:8px;flex-wrap:wrap">`+
-        `<span class="mut" style="font-size:11.5px">时间 ${esc((d.updatedAtIso||'').replace('T',' ').slice(0,16))} UTC · 政策 <code>${esc(pol)}</code> · 本轮扫描 ${run.scanned||0} 币 / 失败 ${run.failed||0} / 合格 ${run.plansFound||0} · 主账本胜率 ${fmt(msWinRate,'%')} / PF ${fmt(ms.usdPf)} / 策略 ${fin(ms.strategyTotR)?(ms.strategyTotR>=0?'+':'')+ms.strategyTotR.toFixed(2)+'R':'—'}${lastBarTxt}${auditWarn}${run.err?` · ⚠️ ${esc(run.err)}`:''}</span>`+
+        `<span class="mut" style="font-size:11.5px">时间 ${esc((d.updatedAtIso||'').replace('T',' ').slice(0,16))} UTC · 政策 <code>${esc(pol)}</code>${slBadge} · 本轮扫描 ${run.scanned||0} 币 / 失败 ${run.failed||0} / 合格 ${run.plansFound||0} · 主账本胜率 ${fmt(msWinRate,'%')} / PF ${fmt(ms.usdPf)} / 策略 ${fin(ms.strategyTotR)?(ms.strategyTotR>=0?'+':'')+ms.strategyTotR.toFixed(2)+'R':'—'}${lastBarTxt}${auditWarn}${run.err?` · ⚠️ ${esc(run.err)}`:''}</span>`+
         `<button type="button" class="btn mini" id="dcRefreshDaemon" ${DECIDE.daemonSnapLoading?'disabled':''}>↻ 刷新远程进度</button>`+
       `</div>`+
       `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Tokyo 2.1 对照队列</th><th>已结</th><th>净胜率</th><th>均期望</th><th>PF</th><th>最大回撤</th></tr></thead><tbody>${armRows}</tbody></table></div>`+
